@@ -1,0 +1,208 @@
+import {
+  mkdirSync,
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  copyFileSync,
+  constants,
+  openSync,
+  closeSync,
+  readSync,
+  fstatSync,
+  ftruncateSync,
+  writeSync,
+  fsyncSync,
+} from "node:fs";
+import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import { Worker } from "node:worker_threads";
+import { writeAtomicFile } from "../storage/atomicFile.js";
+
+export function writeJsonRecords(filePath, records) {
+  const content = filePath.endsWith(".jsonl")
+    ? records.map((record) => JSON.stringify(record) + "\n").join("")
+    : `${JSON.stringify(records, null, 2)}\n`;
+  writeAtomicFile(filePath, content);
+}
+
+export function readJsonRecords(filePath) {
+  let content;
+  try {
+    content = readFileSync(filePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  const records = filePath.endsWith(".jsonl")
+    ? parseJsonLines(content)
+    : JSON.parse(content);
+  if (!Array.isArray(records)) throw new Error("Journal must be a JSON array");
+  return records;
+}
+
+// 마지막 쓰기 중단만 허용하며 중간 레코드 손상은 숨기지 않는다.
+export function parseJsonLines(content) {
+  const lines = content.split(/\r?\n/);
+  const records = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (!line.trim()) continue;
+    try {
+      records.push(JSON.parse(line));
+    } catch (error) {
+      if (index !== lines.length - 1 || content.endsWith("\n")) throw error;
+    }
+  }
+  return records;
+}
+
+function repairJournalTail(filePath) {
+  let descriptor;
+  try {
+    descriptor = openSync(filePath, "r+");
+    const size = fstatSync(descriptor).size;
+    if (!size) return;
+    const lastByte = Buffer.alloc(1);
+    readSync(descriptor, lastByte, 0, 1, size - 1);
+    if (lastByte[0] === 10) return;
+    const content = readFileSync(filePath);
+    const boundary = content.lastIndexOf(10) + 1;
+    const tail = content.subarray(boundary);
+    try {
+      JSON.parse(tail.toString("utf8"));
+    } catch {
+      // 손상된 원본을 별도 파일에 보존한 후 정상 레코드까지만 복구한다.
+      writeAtomicFile(filePath + "." + randomUUID() + ".corrupt", tail);
+      ftruncateSync(descriptor, boundary);
+      fsyncSync(descriptor);
+      return;
+    }
+    writeSync(descriptor, Buffer.from("\n"), 0, 1, size);
+    fsyncSync(descriptor);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
+}
+
+export function appendJsonRecord(filePath, entry) {
+  if (filePath.endsWith(".jsonl")) {
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    repairJournalTail(filePath);
+    appendFileSync(filePath, JSON.stringify(entry) + "\n", {
+      mode: 0o600,
+      flush: true,
+    });
+    return;
+  }
+  const records = readJsonRecords(filePath);
+  records.push(entry);
+  writeJsonRecords(filePath, records);
+}
+
+// 기존 JSON 배열 저널도 원자적 교체로 호환한다.
+
+export function appendLargeJsonRecord(filePath, entry) {
+  if (filePath.endsWith(".jsonl")) return appendJsonRecord(filePath, entry);
+  if (!existsSync(filePath)) return writeJsonRecords(filePath, [entry]);
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  let descriptor;
+  try {
+    copyFileSync(filePath, temporaryPath, constants.COPYFILE_EXCL);
+    descriptor = openSync(temporaryPath, "r+");
+    const size = fstatSync(descriptor).size;
+    const tail = Buffer.alloc(2);
+    if (
+      size < 3 ||
+      readSync(descriptor, tail, 0, 2, size - 2) !== 2 ||
+      tail.toString() !== "]\n"
+    ) {
+      closeSync(descriptor);
+      descriptor = undefined;
+
+      return appendJsonRecord(filePath, entry);
+    }
+    const empty = size === 3;
+    const insertionPoint = empty ? 1 : size - 3;
+    if (!empty) {
+      const preceding = Buffer.alloc(1);
+      readSync(descriptor, preceding, 0, 1, insertionPoint);
+      if (preceding.toString() !== "\n") {
+        closeSync(descriptor);
+        descriptor = undefined;
+        return appendJsonRecord(filePath, entry);
+      }
+    }
+    const addition = Buffer.from(
+      `${empty ? "" : ","}\n${JSON.stringify(entry, null, 2)
+        .split("\n")
+        .map((line) => "  " + line)
+        .join("\n")}\n]\n`,
+    );
+    ftruncateSync(descriptor, insertionPoint);
+    let offset = 0;
+    while (offset < addition.length)
+      offset += writeSync(
+        descriptor,
+        addition,
+        offset,
+        addition.length - offset,
+        insertionPoint + offset,
+      );
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = undefined;
+    renameSync(temporaryPath, filePath);
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+    rmSync(temporaryPath, { force: true });
+  }
+}
+
+// 대용량 저널 처리는 파일별 순서를 유지한 채 이벤트 루프 밖에서 수행한다.
+const pendingWrites = new Map();
+export function appendJsonRecordAsync(filePath, entry, snapshotOptions = null) {
+  const previous = pendingWrites.get(filePath) ?? Promise.resolve();
+  const operation = previous
+    .catch(() => {})
+    .then(
+      () =>
+        new Promise((resolve, reject) => {
+          const worker = new Worker(
+            new URL("./journalWorker.js", import.meta.url),
+            { workerData: { filePath, entry, snapshotOptions } },
+          );
+          let answered = false;
+          worker.once("message", (result) => {
+            answered = true;
+            if (result.ok) resolve();
+            else
+              reject(
+                Object.assign(new Error(result.message), {
+                  code: result.code ?? "JOURNAL_WRITE_FAILED",
+                }),
+              );
+          });
+          worker.once("error", reject);
+          worker.once("exit", (code) => {
+            if (code !== 0 || !answered)
+              reject(
+                Object.assign(new Error("Journal worker exited"), {
+                  code: "JOURNAL_WRITE_FAILED",
+                }),
+              );
+          });
+        }),
+    );
+  pendingWrites.set(filePath, operation);
+  operation
+    .finally(() => {
+      if (pendingWrites.get(filePath) === operation)
+        pendingWrites.delete(filePath);
+    })
+    .catch(() => {});
+  return operation;
+}

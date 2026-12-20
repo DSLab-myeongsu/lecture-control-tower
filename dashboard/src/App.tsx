@@ -1,0 +1,103 @@
+import { useEffect, useState } from "react";
+import DashboardLayout from "./app/layout/DashboardLayout";
+import type { NavigationId } from "./app/navigation";
+import DashboardPage from "./features/seating/DashboardPage";
+import OnlineQuestionsPage from "./features/onlineQuestions/OnlineQuestionsPage";
+import HelpRequestsPage from "./features/helpRequests/HelpRequestsPage";
+import HelpRequestNotifications from "./features/helpRequests/components/HelpRequestNotifications";
+import { useLiveDashboard } from "./shared/hooks/useLiveDashboard";
+import ActivityLogsPage from "./features/activityLogs/ActivityLogsPage";
+import LectureAnalysisPage from "./features/lectureAnalysis/LectureAnalysisPage";
+import type { Seat } from "./shared/types/dashboard";
+import {
+  formatDashboardRoute,
+  readDashboardRoute,
+  type DashboardRoute,
+} from "./app/dashboardRoute";
+
+export default function App() {
+  const [route, setRoute] = useState(() =>
+    readDashboardRoute(window.location.hash),
+  );
+  const { menu: activeMenu, historySeat } = route;
+  const live = useLiveDashboard();
+
+  useEffect(() => {
+    function syncRoute() {
+      setRoute(readDashboardRoute(window.location.hash));
+    }
+    window.addEventListener("hashchange", syncRoute);
+    syncRoute();
+    return () => window.removeEventListener("hashchange", syncRoute);
+  }, []);
+
+  function navigate(nextRoute: DashboardRoute) {
+    const nextHash = formatDashboardRoute(nextRoute);
+    if (
+      nextHash ===
+      formatDashboardRoute(readDashboardRoute(window.location.hash))
+    )
+      return;
+    window.location.hash = nextHash;
+    setRoute(nextRoute);
+  }
+
+  function changeMenu(menu: NavigationId) {
+    navigate({ menu, historySeat: null });
+  }
+
+  function openSeatHistory(seat: Seat) {
+    navigate({
+      menu: "help-requests",
+      historySeat: { id: seat.id, label: seat.label },
+    });
+  }
+
+  return (
+    <DashboardLayout
+      activeMenu={activeMenu}
+      onMenuChange={changeMenu}
+      pendingQuestionCount={
+        live.onlineQuestions.filter((question) => !question.answeredAt).length
+      }
+      pendingHelpCount={live.pendingHelpRequests.length}
+      connectionStatus={live.connectionStatus}
+    >
+      <HelpRequestNotifications
+        pendingRequests={live.pendingHelpRequests}
+        studentStatuses={live.studentStatuses}
+        acceptedNotices={live.acceptedNotices}
+        connectionStatus={live.connectionStatus}
+      />
+      <div hidden={activeMenu !== "dashboard"}>
+        <DashboardPage
+          key={live.serverRun?.id ?? "connecting"}
+          {...live}
+          onOpenHelpRequests={openSeatHistory}
+          viewingEnabled={activeMenu === "dashboard"}
+        />
+      </div>
+      {activeMenu === "help-requests" && (
+        <HelpRequestsPage
+          key={`${live.serverRun?.id ?? "connecting"}:${historySeat?.id ?? "all"}`}
+          {...live}
+          historySeat={historySeat}
+          onShowAll={() => changeMenu("help-requests")}
+          onBack={() => changeMenu("dashboard")}
+        />
+      )}
+      {activeMenu === "online-questions" && (
+        <OnlineQuestionsPage
+          key={live.serverRun?.id ?? "connecting"}
+          questions={live.onlineQuestions}
+          studentStatuses={live.studentStatuses}
+          connected={live.connectionStatus === "connected"}
+        />
+      )}
+      {activeMenu === "activity-logs" && (
+        <ActivityLogsPage key={live.serverRun?.id ?? "connecting"} {...live} />
+      )}
+      {activeMenu === "lecture-analysis" && <LectureAnalysisPage />}
+    </DashboardLayout>
+  );
+}

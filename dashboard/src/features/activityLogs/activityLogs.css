@@ -1,0 +1,264 @@
+.lct-activity-logs {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.lct-log-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.lct-log-filters label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.lct-log-filters input,
+.lct-log-filters select,
+.lct-log-pagination button {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font: inherit;
+}
+.lct-log-filters input {
+  width: 250px;
+  max-width: 100%;
+}
+.lct-log-table-wrapper {
+  overflow-x: auto;
+}
+.lct-log-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+.lct-log-table th,
+.lct-log-table td {
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+.lct-log-table th {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+  background: var(--color-background);
+}
+.lct-log-table td:first-child {
+  white-space: nowrap;
+}
+.lct-log-type {
+  display: inline-block;
+  border-radius: 6px;
+  padding: 4px 8px;
+  white-space: nowrap;
+  background: #f1f5f9;
+}
+.lct-log-type.student_connected,
+.lct-log-type.help_completed {
+  background: #dcfce7;
+  color: #166534;
+}
+.lct-log-type.help_requested {
+  background: #fef3c7;
+  color: #92400e;
+}
+.lct-log-type.help_started {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+.lct-log-detail {
+  min-width: 150px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lct-log-empty {
+  text-align: center;
+  color: var(--color-text-secondary);
+  padding: 24px;
+}
+.lct-log-pagination {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+.lct-log-pagination button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.lct-log-heading {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.lct-log-caption {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.lct-log-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lct-log-actions button,
+.lct-log-pagination select {
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+}
+.lct-log-actions button[type="submit"] {
+  background: var(--color-primary);
+  color: white;
+  border-color: var(--color-primary);
+}
+.lct-log-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.lct-log-filters input.lct-log-seat-input {
+  width: 85px;
+}
+.lct-log-level {
+  display: inline-block;
+  padding: 4px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.lct-log-level.info {
+  background: #e0f2fe;
+  color: #075985;
+}
+.lct-log-level.warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+.lct-log-error {
+  color: #b91c1c;
+  font-size: 13px;
+}
+.lct-log-type.help_cancelled {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.lct-log-filters {
+  padding: 14px;
+  background: var(--color-muted);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  gap: 10px 14px;
+}
+.lct-log-filters label {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.lct-log-filters :is(input, select) {
+  font-weight: 400;
+  min-height: 38px;
+}
+.lct-log-actions button,
+.lct-log-pagination button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 550;
+  min-height: 36px;
+}
+.lct-log-actions button:hover:not(:disabled),
+.lct-log-pagination button:hover:not(:disabled) {
+  background: #edf3fc;
+  border-color: #a9bee0;
+}
+.lct-log-actions button[type="submit"]:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+.lct-log-table-wrapper {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+.lct-log-table {
+  min-width: 720px;
+}
+.lct-log-table th {
+  background: #eef2f7;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.lct-log-table th,
+.lct-log-table td {
+  padding: 13px 12px;
+}
+.lct-log-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.lct-log-table tbody tr:hover {
+  background: #f6f9fd;
+}
+.lct-log-table td:first-child {
+  font-variant-numeric: tabular-nums;
+}
+.lct-log-level,
+.lct-log-type {
+  font-size: 11px;
+  font-weight: 650;
+}
+.lct-log-empty {
+  padding: 38px 14px;
+  margin: 0;
+}
+.lct-log-pagination {
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+.lct-log-error {
+  padding: 10px 12px;
+  margin: 0;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  background: #fff1f1;
+}
+.lct-log-filters {
+  background: #f7f9fc;
+  padding: 14px;
+}
+.lct-log-filters input,
+.lct-log-filters select {
+  border-radius: 8px;
+}
+.lct-log-table th {
+  color: #40536c;
+  background: #f0f4f9;
+  font-size: 12px;
+}
+.lct-log-table td {
+  font-size: 13px;
+}
+.lct-log-table tbody tr:nth-child(even) {
+  background: #fafbfd;
+}
+.lct-log-table tbody tr:hover {
+  background: #edf3fc;
+}
+.lct-log-caption {
+  margin: 4px 0 0;
+}
+.lct-log-table th {
+  background: #edf2f8;
+}
+.lct-log-table tbody tr:hover {
+  background: #eaf1fc;
+}

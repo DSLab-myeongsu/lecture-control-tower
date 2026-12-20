@@ -1,0 +1,127 @@
+import { authenticatedRequest } from "./studentAuth.js";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
+
+// 실제 HTTP 및 SSE를 통해 업무 회귀 테스트를 수행한다.
+export function makeClient(t, baseUrl, options = {}) {
+  const clientId = randomUUID();
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const request = options.ca
+    ? (url, init) =>
+        new Promise((resolve, reject) => {
+          const incoming = httpsRequest(
+            url,
+            { ...init, ca: options.ca, rejectUnauthorized: true },
+            (response) =>
+              resolve(
+                new Response(Readable.toWeb(response), {
+                  status: response.statusCode,
+                }),
+              ),
+          );
+          incoming.on("error", reject);
+          incoming.end(init.body);
+        })
+    : fetch;
+  let subscriptions = Promise.resolve();
+  let dashboardRunId;
+  async function post(route, body, headers = {}) {
+    await subscriptions;
+    return send(route, body, headers);
+  }
+  async function send(route, body, headers = {}) {
+    const identity = route.startsWith("student/") ? body.clientId : clientId;
+    const normalized = Buffer.isBuffer(body.frame)
+      ? { ...body, frame: body.frame.toString("base64") }
+      : body;
+    const packet = [
+      "dashboard/error-analysis",
+      "dashboard/analysis-settings",
+    ].includes(route)
+      ? body
+      : {
+          id: randomUUID(),
+          clientId: identity,
+          ...(route.startsWith("dashboard/")
+            ? { runId: dashboardRunId ?? body.runId }
+            : {}),
+          body: normalized,
+        };
+    const response = await authenticatedRequest(
+      request,
+      `${baseUrl}/api/${route}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...options.extraHeaders,
+          ...headers,
+        },
+        body: JSON.stringify(packet),
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    const data = await response.json();
+    return { status: response.status, data, body: data };
+  }
+  async function dashboard(onEvents) {
+    const response = await request(
+      `${baseUrl}/api/dashboard/events?clientId=${clientId}`,
+      { headers: options.extraHeaders, signal: controller.signal },
+    );
+    if (!response.ok) {
+      await response.body.cancel();
+      throw Error(`SSE ${response.status}`);
+    }
+    const events = new EventEmitter();
+    const all = new Set();
+    events.onAny = (listener) => all.add(listener);
+    const originalEmit = events.emit.bind(events);
+    events.emit = (event, payload) => {
+      if (event === "screen:subscribe") {
+        subscriptions = subscriptions.then(() =>
+          send("dashboard/screen-share/subscribe", { seatId: payload }),
+        );
+        return true;
+      }
+      return originalEmit(event, payload);
+    };
+    onEvents?.(events);
+    void (async () => {
+      let buffer = "";
+      const decoder = new TextDecoder();
+      try {
+        for await (const chunk of response.body) {
+          buffer += decoder.decode(chunk, { stream: true });
+          let boundary;
+          while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+            const message = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const name = /^event: (.*)$/m.exec(message)?.[1];
+            const data = /^data: (.*)$/m.exec(message)?.[1];
+            if (!name || !data) continue;
+            const payload = JSON.parse(data);
+            if (name === "screen:frame" && payload.frame)
+              payload.frame = Buffer.from(payload.frame, "base64");
+            if (name === "server-run") dashboardRunId = payload.id;
+            for (const listener of all) listener(name, payload);
+            originalEmit(name, payload);
+          }
+        }
+      } catch {
+        /* 테스트 종료 시 스트림 중단 */
+      }
+    })();
+    return events;
+  }
+  return {
+    post,
+    dashboard,
+    disconnectStudent() {
+      /* heartbeat 중단으로 서버에서 만료된다. */
+    },
+  };
+}

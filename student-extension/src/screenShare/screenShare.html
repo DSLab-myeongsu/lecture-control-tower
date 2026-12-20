@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>화면 공유 | Lecture Control Tower</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font:
+          15px/1.5 "Segoe UI",
+          "Malgun Gothic",
+          system-ui,
+          sans-serif;
+        color: #192a43;
+        background: #f4f6f9;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        scrollbar-gutter: stable both-edges;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .shell {
+        max-width: 1180px;
+        margin: auto;
+        padding: 20px;
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+      }
+      .card {
+        background: #fff;
+        border: 1px solid #dce3ed;
+        border-radius: 12px;
+        padding: 20px;
+        display: grid;
+        gap: 16px;
+        box-shadow: 0 4px 20px #17263b0d;
+      }
+      .card-head,
+      .card-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      h1 {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.4px;
+        margin: 0;
+      }
+      .status {
+        font-size: 12px;
+        font-weight: 600;
+        color: #4d5e74;
+        padding: 4px 10px;
+        border: 1px solid #dce3ec;
+        border-radius: 6px;
+        background: #f7f9fc;
+      }
+      .status[data-state="sharing"] {
+        color: #15734e;
+        font-weight: 700;
+      }
+      .preview {
+        position: relative;
+        background: #121e30;
+        border-radius: 8px;
+        height: clamp(120px, calc(100dvh - 260px), 650px);
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+      }
+      .preview video {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        object-position: center;
+      }
+      .empty {
+        color: #cbd5e1;
+        text-align: center;
+        padding: 12px;
+      }
+      .card-foot {
+        justify-content: center;
+        min-height: 40px;
+      }
+      .button {
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+        min-height: 40px;
+        padding: 8px 16px;
+        border: 1px solid #dce3ed;
+        border-radius: 7px;
+        background: white;
+        color: #34475e;
+      }
+      .primary {
+        background: #2454a4;
+        color: white;
+        border-color: #2454a4;
+      }
+      .danger {
+        color: #a22d35;
+        border-color: #e4b8bc;
+      }
+      .button:hover:not(:disabled) {
+        filter: brightness(0.96);
+      }
+      button:disabled {
+        opacity: 0.48;
+        cursor: not-allowed;
+      }
+      button:focus-visible {
+        outline: 3px solid #8bb3ff;
+        outline-offset: 3px;
+      }
+      .message {
+        margin: 0;
+        text-align: center;
+        font-size: 13px;
+        color: #596a81;
+      }
+      .message {
+        min-height: 3em;
+        line-height: 1.5;
+      }
+      .message:empty {
+        visibility: hidden;
+      }
+      .message[data-error="true"] {
+        color: #a22d35;
+      }
+      @media (max-width: 480px) {
+        .shell {
+          padding: 10px;
+        }
+        .card {
+          padding: 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <section class="card" aria-labelledby="preview-title">
+        <div class="card-head">
+          <h1 id="preview-title">화면 공유</h1>
+          <span class="status" id="badge" data-state="idle">공유 대기</span>
+        </div>
+        <div class="preview">
+          <div class="empty" id="empty">선택한 화면 없음</div>
+          <video id="preview" autoplay muted playsinline hidden></video>
+        </div>
+        <div class="card-foot">
+          <button id="select" class="button primary" type="button">
+            <span id="select-label">화면 선택</span></button
+          ><button id="start" class="button primary" type="button" hidden>
+            공유 시작</button
+          ><button id="stop" class="button danger" type="button" hidden>
+            공유 중단</button
+          ><button id="cancel" class="button" type="button">취소</button>
+        </div>
+        <p id="message" class="message" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+    <script>
+      const byId = (id) => document.getElementById(id);
+      const selectButton = byId("select"),
+        startButton = byId("start"),
+        stopButton = byId("stop"),
+        cancelButton = byId("cancel");
+      const preview = byId("preview");
+      const peers = new Map();
+      let iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
+      let captureStream = null,
+        sharing = false,
+        finished = false,
+        selecting = false,
+        starting = false;
+      function message(text, error = false) {
+        byId("message").textContent = text;
+        byId("message").dataset.error = String(error);
+      }
+      function state(next) {
+        const badge = byId("badge");
+        badge.dataset.state = next;
+        badge.textContent = {
+          idle: "공유 대기",
+          preview: "미리보기",
+          sharing: "공유 중",
+          ended: "공유 종료",
+        }[next];
+        selectButton.hidden = next === "sharing" || next === "ended";
+        selectButton.disabled = false;
+        byId("select-label").textContent =
+          next === "preview" ? "다른 화면 선택" : "화면 선택";
+        selectButton.classList.toggle("primary", next === "idle");
+        startButton.hidden = next !== "preview";
+        startButton.disabled = false;
+        stopButton.hidden = next !== "sharing";
+        cancelButton.hidden = next === "sharing" || next === "ended";
+      }
+      async function call(action, body = {}) {
+        const response = await fetch(location.pathname + "/" + action, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          const error = Error(
+            body.error || "서버와의 연결이 종료되었거나 전송에 실패했습니다.",
+          );
+          error.status = response.status;
+          throw error;
+        }
+        return response.json();
+      }
+      function releaseCapture() {
+        for (const peer of peers.values()) peer.connection.close();
+        peers.clear();
+        if (captureStream)
+          for (const track of captureStream.getTracks()) {
+            track.onended = null;
+            track.stop();
+          }
+        captureStream = null;
+        preview.srcObject = null;
+        preview.hidden = true;
+        byId("empty").hidden = false;
+      }
+      async function finish(
+        text = "공유가 종료되었습니다. 이 창을 닫아도 됩니다.",
+        error = false,
+      ) {
+        if (finished) return;
+        finished = true;
+        sharing = false;
+        releaseCapture();
+        state("ended");
+        message(text, error);
+        await call("stop").catch(() => {});
+      }
+      selectButton.onclick = async () => {
+        if (selecting || starting || sharing || finished) return;
+        if (!navigator.mediaDevices?.getDisplayMedia) {
+          message(
+            "이 브라우저에서 화면 캡처를 사용할 수 없습니다. Chrome 또는 Edge에서 다시 시도하세요.",
+            true,
+          );
+          return;
+        }
+        selecting = true;
+        selectButton.disabled = true;
+        startButton.disabled = true;
+        message("브라우저에서 공유할 화면 또는 창을 선택하세요.");
+        let newStream = null;
+        try {
+          // 실제 화면 선택과 권한 부여는 브라우저가 제공하는 기본 선택 창에서 수행한다.
+          newStream = await navigator.mediaDevices.getDisplayMedia({
+            video: {
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 20, max: 30 },
+            },
+            audio: false,
+            preferCurrentTab: false,
+            selfBrowserSurface: "exclude",
+          });
+          if (finished) {
+            newStream.getTracks().forEach((track) => track.stop());
+            return;
+          }
+          releaseCapture();
+          captureStream = newStream;
+          const track = captureStream.getVideoTracks()[0];
+          if ("contentHint" in track) track.contentHint = "text";
+          track.onended = () => {
+            if (sharing || starting) void finish();
+            else {
+              releaseCapture();
+              state("idle");
+              message("화면 선택이 종료되었습니다. 다시 선택할 수 있습니다.");
+            }
+          };
+          preview.srcObject = captureStream;
+          preview.hidden = false;
+          byId("empty").hidden = true;
+          await preview.play();
+          if (finished || captureStream !== newStream) return;
+          state("preview");
+          message("");
+        } catch (error) {
+          if (finished) return;
+          if (newStream) {
+            newStream.getTracks().forEach((track) => track.stop());
+            releaseCapture();
+          }
+          state(captureStream ? "preview" : "idle");
+          message(
+            error.name === "NotAllowedError"
+              ? "화면 선택을 취소했습니다. 다시 선택할 수 있습니다."
+              : "화면을 가져올 수 없습니다. 브라우저의 화면 공유 권한을 확인하세요.",
+            error.name !== "NotAllowedError",
+          );
+        } finally {
+          selecting = false;
+          selectButton.disabled = finished;
+          startButton.disabled = finished;
+        }
+      };
+      // 인증된 시그널링 요청을 보내기 전에 ICE 후보 수집을 완료한다.
+      async function gather(connection) {
+        if (connection.iceGatheringState === "complete") return;
+        await new Promise((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            connection.removeEventListener("icegatheringstatechange", check);
+            resolve();
+          };
+          const check = () => {
+            if (connection.iceGatheringState === "complete") done();
+          };
+          const timer = setTimeout(done, 10000);
+          connection.addEventListener("icegatheringstatechange", check);
+        });
+      }
+      async function transmit() {
+        let failureSince = null,
+          consecutiveFailures = 0;
+        while (sharing && !finished) {
+          try {
+            const { viewers } = await call("signal");
+            if (finished) return;
+            for (const [id, peer] of peers)
+              if (!viewers.some((viewer) => viewer.viewerId === id)) {
+                peer.connection.close();
+                peers.delete(id);
+              }
+            const connectViewer = async (viewer) => {
+              let peer = peers.get(viewer.viewerId);
+              if (peer?.offerSdp !== viewer.offer.sdp) {
+                peer?.connection.close();
+                const connection = new RTCPeerConnection({ iceServers });
+                peer = { connection, offerSdp: viewer.offer.sdp };
+                peers.set(viewer.viewerId, peer);
+                try {
+                  await connection.setRemoteDescription(viewer.offer);
+                  for (const track of captureStream.getTracks())
+                    connection.addTrack(track, captureStream);
+                  await connection.setLocalDescription(
+                    await connection.createAnswer(),
+                  );
+                  await gather(connection);
+                } catch (error) {
+                  connection.close();
+                  peers.delete(viewer.viewerId);
+                  return;
+                }
+              }
+              if (finished) return;
+              if (!viewer.answered && peer.connection.localDescription)
+                await call("signal", {
+                  answers: [
+                    {
+                      viewerId: viewer.viewerId,
+                      offerSdp: peer.offerSdp,
+                      answer: peer.connection.localDescription.toJSON(),
+                    },
+                  ],
+                });
+            };
+            // 한 조교의 ICE 수집 지연이 다른 조교의 연결을 막지 않도록 제한적으로 병렬 처리한다.
+<<<<<<< HEAD
+            for (
+              let index = 0;
+              index < viewers.length && !finished;
+              index += 4
+            ) {
+              const results = await Promise.allSettled(
+                viewers.slice(index, index + 4).map(connectViewer),
+              );
+              const failed = results.find(
+                (result) => result.status === "rejected",
+              );
+=======
+            for (let index = 0; index < viewers.length && !finished; index += 4) {
+              const results = await Promise.allSettled(viewers.slice(index, index + 4).map(connectViewer));
+              const failed = results.find((result) => result.status === "rejected");
+>>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
+              if (failed) throw failed.reason;
+            }
+            byId("badge").textContent = [...peers.values()].some(
+              (peer) => peer.connection.connectionState === "connected",
+            )
+              ? "공유 중"
+              : "연결 대기";
+            message("");
+            failureSince = null;
+            consecutiveFailures = 0;
+          } catch (error) {
+            if (finished) return;
+            failureSince ??= Date.now();
+            if (
+              [401, 403, 404, 409, 410].includes(error.status) ||
+              Date.now() - failureSince > 60000
+            )
+              throw error;
+            consecutiveFailures++;
+            message("연결 복구 중입니다.");
+            await new Promise((resolve) =>
+              setTimeout(
+                resolve,
+                Math.min(1000 * 2 ** Math.min(consecutiveFailures, 3), 8000),
+              ),
+            );
+            continue;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 800));
+        }
+      }
+      startButton.onclick = async () => {
+        if (starting || selecting || sharing || finished || !captureStream)
+          return;
+        starting = true;
+        startButton.disabled = true;
+        selectButton.disabled = true;
+        message("조교와 화면 공유를 연결하는 중입니다.");
+        try {
+          const result = await call("start");
+          iceServers = result.iceServers ?? iceServers;
+          if (finished) return;
+          sharing = true;
+          state("sharing");
+          byId("badge").textContent = "연결 대기";
+          message("");
+          await transmit();
+        } catch (error) {
+          await finish(error.message, true);
+        } finally {
+          starting = false;
+        }
+      };
+      stopButton.onclick = () => void finish();
+      cancelButton.onclick = () =>
+        void finish("화면 공유를 취소했습니다. 이 창을 닫아도 됩니다.");
+      window.addEventListener("pagehide", () => {
+        if (!finished) {
+          finished = true;
+          sharing = false;
+          releaseCapture();
+          navigator.sendBeacon(location.pathname + "/stop", "{}");
+        }
+      });
+    </script>
+  </body>
+</html>

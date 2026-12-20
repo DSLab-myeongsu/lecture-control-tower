@@ -1,0 +1,122 @@
+.lct-questions-page {
+  display: grid;
+  gap: 16px;
+}
+.lct-question-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.lct-question-filters button {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 8px 14px;
+  background: #fff;
+  color: var(--color-text-secondary);
+}
+.lct-question-filters button[aria-pressed="true"] {
+  background: #eaf1ff;
+  color: #214ea9;
+  border-color: #91afea;
+  font-weight: 650;
+}
+.lct-question-card {
+  padding: 20px;
+  min-width: 0;
+}
+.lct-question-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.lct-question-meta time,
+.lct-question-answer time {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.lct-question-status {
+  margin-left: auto;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.lct-question-status.waiting {
+  background: #fff2d6;
+  color: #855000;
+}
+.lct-question-status.answered {
+  background: #e5f5eb;
+  color: #176744;
+}
+.lct-question-text,
+.lct-question-answer p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 14px 0;
+}
+.lct-question-text {
+  font-size: 15px;
+}
+.lct-question-answer {
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid #dbe6f5;
+  background: #f5f8fd;
+}
+.lct-question-answer p {
+  margin: 6px 0;
+}
+.lct-question-card form {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--color-border);
+  padding-top: 14px;
+}
+.lct-question-card label {
+  font-weight: 650;
+}
+.lct-question-card textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 84px;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: var(--color-text);
+}
+.lct-question-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.lct-question-actions small {
+  color: var(--color-text-secondary);
+}
+.lct-question-actions button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  color: white;
+  background: var(--color-primary);
+  border: 0;
+  border-radius: 7px;
+}
+.lct-question-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 44px 18px;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+.lct-question-empty strong {
+  color: var(--color-text);
+}
+.lct-question-error {
+  color: #b4232a;
+}

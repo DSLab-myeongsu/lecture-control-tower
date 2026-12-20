@@ -1,0 +1,149 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync, existsSync } from "node:fs";
+import {
+  appendJsonRecord,
+  readJsonRecords,
+  writeJsonRecords,
+} from "../logging/jsonJournal.js";
+
+// 질문 변경 이력을 재생하여 강의 분리와 요청 멱등성을 유지한다.
+export function createOnlineQuestions(
+  filePath = null,
+  lectureId = null,
+  runId = null,
+) {
+  const questions = new Map();
+  const studentQuestions = new Map();
+  const ownerKey = (student) =>
+    JSON.stringify([student.clientId, student.seatId]);
+  const requestsByOwner = new Map();
+  const repliesByOwner = new Map();
+  const outstandingByOwner = new Map();
+  let outstanding = 0;
+  function indexQuestion(question) {
+    const previous = questions.get(question.id);
+    const key = ownerKey(question);
+    let ids = studentQuestions.get(key);
+    if (!ids) studentQuestions.set(key, (ids = new Set()));
+    ids.add(question.id);
+    // 이력 재생과 신규 저장에 동일한 미답변 인덱스를 적용한다.
+    const delta =
+      Number(!question.answeredAt) -
+      Number(Boolean(previous && !previous.answeredAt));
+    outstanding += delta;
+    outstandingByOwner.set(key, (outstandingByOwner.get(key) ?? 0) + delta);
+    if (question.requestId) {
+      let requests = requestsByOwner.get(key);
+      if (!requests) requestsByOwner.set(key, (requests = new Map()));
+      requests.set(question.requestId, question.id);
+    }
+    if (question.answeredAt && !previous?.answeredAt)
+      repliesByOwner.set(key, (repliesByOwner.get(key) ?? 0) + 1);
+    questions.set(question.id, question);
+  }
+  if (filePath) {
+    const legacyPath = filePath.endsWith(".jsonl")
+      ? filePath.slice(0, -1)
+      : filePath;
+    filePath = legacyPath.endsWith(".json")
+      ? legacyPath + "l"
+      : legacyPath + ".jsonl";
+    if (!existsSync(filePath) && existsSync(legacyPath)) {
+      const saved = JSON.parse(readFileSync(legacyPath, "utf8"));
+      if (!Array.isArray(saved.questions))
+        throw Error("Invalid question history");
+      writeJsonRecords(
+        filePath,
+        saved.questions.map((question) => ({
+          lectureId: saved.lectureId,
+          runId: saved.runId,
+          question,
+        })),
+      );
+    }
+    for (const record of readJsonRecords(filePath)) {
+      if (record.lectureId === lectureId) indexQuestion(record.question);
+    }
+  }
+  // 저장이 성공한 후 메모리의 질문 상태를 갱신한다.
+  function commit(question) {
+    if (filePath) {
+      try {
+        appendJsonRecord(filePath, { lectureId, runId, question });
+      } catch {
+        return false;
+      }
+    }
+    indexQuestion(question);
+    return true;
+  }
+  const publicQuestion = ({ clientId, requestId, ...question }) => question;
+  const own = (student) =>
+    [...(studentQuestions.get(ownerKey(student)) ?? [])].map((id) =>
+      questions.get(id),
+    );
+  return {
+    snapshot: () => [...questions.values()].map(publicQuestion).reverse(),
+    forStudent: (student) => own(student).map(publicQuestion).reverse(),
+    replyCount: (student) => repliesByOwner.get(ownerKey(student)) ?? 0,
+    create(student, text, seatNumber, requestId) {
+      // 재시작 후에도 같은 요청 ID를 중복 등록하지 않는다.
+      if (
+        requestId !== undefined &&
+        (typeof requestId !== "string" ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+            requestId,
+          ))
+      )
+        return { status: 400, error: "Invalid question request ID" };
+      const existing =
+        requestId &&
+        questions.get(requestsByOwner.get(ownerKey(student))?.get(requestId));
+      if (existing)
+        return existing.text === text?.trim?.()
+          ? { status: 200, question: publicQuestion(existing) }
+          : { status: 409, error: "Question request ID already used" };
+      if (typeof text !== "string" || !text.trim() || text.trim().length > 1000)
+        return { status: 400, error: "질문은 1~1000자로 입력하세요." };
+      if (
+        (outstandingByOwner.get(ownerKey(student)) ?? 0) >= 100 ||
+        outstanding >= 500
+      )
+        return {
+          status: 409,
+          error: "현재 강의의 질문 등록 한도에 도달했습니다.",
+        };
+      const question = {
+        id: randomUUID(),
+        runId,
+        requestId,
+        clientId: student.clientId,
+        seatId: student.seatId,
+        seatNumber,
+        text: text.trim(),
+        askedAt: new Date().toISOString(),
+        answer: null,
+        answeredAt: null,
+      };
+      if (!commit(question))
+        return { status: 503, error: "질문 저장 실패. 다시 시도하세요." };
+      return { status: 200, question: publicQuestion(question) };
+    },
+    answer(id, text) {
+      const question = questions.get(id);
+      if (!question) return { status: 404, error: "질문을 찾을 수 없습니다." };
+      if (question.answeredAt)
+        return { status: 409, error: "이미 답변한 질문입니다." };
+      if (typeof text !== "string" || !text.trim() || text.trim().length > 2000)
+        return { status: 400, error: "답변은 1~2000자로 입력하세요." };
+      const answered = {
+        ...question,
+        answer: text.trim(),
+        answeredAt: new Date().toISOString(),
+      };
+      if (!commit(answered))
+        return { status: 503, error: "답변 저장 실패. 다시 시도하세요." };
+      return { status: 200, question: publicQuestion(answered) };
+    },
+  };
+}

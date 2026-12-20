@@ -1,0 +1,20 @@
+{
+  "name": "lecture-control-server",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "dev": "node --env-file-if-exists=.env src/index.js",
+    "test": "node --test",
+    "logs:migrate": "node scripts/migrate-json-logs.mjs",
+    "telemetry:prune": "node --env-file-if-exists=.env scripts/prune-telemetry.mjs",
+    "test:transport": "node --test test/studentAuth.test.js test/httpClient.test.js test/httpTransport.test.js test/cloudflareTunnel.test.js test/remoteDashboard.test.js test/screenShareTls.test.js test/transportReliability.test.js test/transportImprovements.test.js test/agentTools.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "js-tiktoken": "1.0.21"
+  }
+}

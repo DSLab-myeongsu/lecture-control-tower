@@ -1,0 +1,1257 @@
+const vscode = require("vscode");
+const { randomUUID } = require("node:crypto");
+const { createOfficialEvidence, fileName } = require("./officialEvidence");
+const { activeUri } = require("./evidence");
+
+const MAX_PENDING_CAPTURES = 16;
+const MAX_URGENT_CAPTURES = 25;
+const MAX_DASHBOARD_SOURCE_FILES = 8;
+const MAX_DASHBOARD_SOURCE_BYTES = 2 * 1024 * 1024;
+const MAX_PROJECT_SCAN_MS = 5000;
+const URGENT_PROJECT_SCAN_MS = 1000;
+const CORE_CAPTURE_MS = 5000;
+const URGENT_CORE_CAPTURE_MS = 2000;
+
+function createWorkSnapshots({
+  logger = () => {},
+  onPending = () => {},
+  onSummary = onPending,
+  deliveryQueue,
+  onQueueError = () => {},
+  aiAnalysisAllowed = false,
+} = {}) {
+  if (!deliveryQueue) throw new Error("Snapshot delivery queue required");
+  const subscriptions = [],
+    pendingCaptures = new Set(),
+    captureControllers = new Set();
+  const captureQueue = [];
+  let runningCapture = false,
+    initialized = false;
+  let urgentCaptureRunning = false;
+  let activeProjectScan = null;
+  let projectRevision = 0;
+  let disposed = false,
+    pendingSummary = null,
+    latestSummarySequence = 0,
+    sequence = 0;
+  let summaryRevision = 0;
+  let lastSummaryTime = 0,
+    lastCaptureTime = 0;
+  let previouslyHadError = false,
+    diagnosticErrorCount = 0,
+    notebookError = false,
+    lastPublishedStatus = null;
+  let deliveryLossCount = 0;
+
+  const recentCaptureLosses = [];
+  function recordCaptureLoss(event, reason) {
+    recentCaptureLosses.push({
+      id: event.id,
+      trigger: event.trigger,
+      capturedAt: event.capturedAt,
+      reason,
+    });
+    if (recentCaptureLosses.length > 20) recentCaptureLosses.shift();
+  }
+  let localDeliveryFailed = false,
+    deliveryFailed = false,
+    collectionFailed = false,
+    droppedCaptures = 0;
+  let latestErrorCaptureAt = null,
+    latestCollectionSequence = 0;
+  let collectionPartial = false;
+  const notebookFailures = new Map();
+  const diagnosticTargets = new Map();
+  const targetEventTimes = new Map();
+  let selectedTargetId = null,
+    capturedTargetId = null,
+    recoveryScheduled = false;
+  const closedNotebookFailures = new Map();
+
+  const notebookKey = (notebook) => notebook.uri.toString();
+  const hasNotebookFailure = () =>
+    notebookFailures.size > 0 || closedNotebookFailures.size > 0;
+  const evidence = createOfficialEvidence({
+    collectAnalysisDetails: aiAnalysisAllowed,
+    notebookFailureId: (cell) => notebookFailures.get(cell)?.id ?? null,
+    onRuntimeStatusChange: () => {
+      if (!disposed) Promise.resolve().then(publishSummary);
+    },
+    onTerminalError: (event) => failedExecution("terminal_error", event),
+    onDebugError: (target) =>
+      capture("debug_error", null, null, null, [], target),
+    onTaskError: (event) => failedExecution("task_error", event),
+  });
+  let previousDiagnosticErrors = new Set();
+  function runtimeError() {
+    return notebookError || evidence.hasRuntimeError();
+  }
+
+  function activeTargets() {
+    const notebookTargets = [...notebookFailures].map(([cell, failure]) => ({
+      id: failure.id,
+      kind: "notebook_error",
+      file: fileName(failure.notebook.uri),
+      cellIndex: cell.index,
+    }));
+    const closedTargets = [...closedNotebookFailures.values()].flatMap(
+      (failures) => [...failures.values()],
+    );
+    return [
+      ...diagnosticTargets.values(),
+      ...notebookTargets,
+      ...closedTargets,
+      ...evidence.activeRuntimeTargets(),
+    ].filter((target) => target.id);
+  }
+  function selectTarget(preferred) {
+    const targets = activeTargets();
+    const activeIds = new Set(targets.map((target) => target.id));
+    for (const id of targetEventTimes.keys())
+      if (!activeIds.has(id)) targetEventTimes.delete(id);
+    const chosen =
+      targets.find((target) => target.id === preferred?.id) ??
+      targets.find((target) => target.id === selectedTargetId) ??
+      targets.at(-1) ??
+      null;
+    selectedTargetId = chosen?.id ?? null;
+    return chosen;
+  }
+
+  function publishSummary() {
+    if (
+      disposed ||
+      !vscode.workspace.isTrusted ||
+      !vscode.workspace.workspaceFolders?.length
+    )
+      return;
+    const currentRuntimeError = runtimeError();
+    const hadError = diagnosticErrorCount > 0 || currentRuntimeError;
+    const recovered = previouslyHadError && !hadError;
+    previouslyHadError = hadError;
+    if (recovered && initialized)
+      Promise.resolve().then(() => {
+        if (!disposed && diagnosticErrorCount === 0 && !runtimeError())
+          capture("error_resolved");
+      });
+    const terminalCoverage = evidence.terminalCoverage();
+    const monitoring = {
+      collecting: pendingCaptures.size > 0,
+      pendingUploads: deliveryQueue.size?.() ?? 0,
+      collectionFailed,
+      collectionPartial,
+      droppedCaptures,
+      recentCaptureLosses: [...recentCaptureLosses],
+      deliveryFailed: deliveryFailed || localDeliveryFailed,
+      deliveryLossCount,
+      terminalCoverage,
+    };
+    const currentTarget = selectTarget();
+
+    if (
+      currentTarget &&
+      currentTarget.id !== capturedTargetId &&
+      initialized &&
+      !recoveryScheduled
+    ) {
+      recoveryScheduled = true;
+      Promise.resolve().then(() => {
+        recoveryScheduled = false;
+        const remaining = selectTarget();
+        if (!disposed && remaining && remaining.id !== capturedTargetId)
+          capture(
+            "error_resolved",
+            remaining.file ?? null,
+            null,
+            null,
+            [],
+            remaining,
+          );
+      });
+    }
+    const errorEvidenceAt =
+      hadError && (!currentTarget || currentTarget.id === capturedTargetId)
+        ? latestErrorCaptureAt
+        : null;
+    const statusKey = JSON.stringify([
+      diagnosticErrorCount,
+      currentRuntimeError,
+      errorEvidenceAt,
+      currentTarget?.id ?? null,
+      monitoring,
+    ]);
+    if (lastPublishedStatus === statusKey) return;
+    lastPublishedStatus = statusKey;
+    lastSummaryTime = Math.max(Date.now(), lastSummaryTime + 1);
+    pendingSummary = {
+      summaryOnly: true,
+      schemaVersion: 1,
+      revision: ++summaryRevision,
+      capturedAt: new Date(lastSummaryTime).toISOString(),
+      diagnostics: { counts: { errors: diagnosticErrorCount } },
+      runtimeError: currentRuntimeError,
+      errorEvidenceAt,
+      analysisTargetId: currentTarget?.id ?? null,
+      monitoring,
+    };
+    onSummary();
+  }
+  function updateSummary(result, summarySequence) {
+    if (disposed || summarySequence < latestSummarySequence) return;
+    latestSummarySequence = summarySequence;
+    diagnosticErrorCount = result.counts.errors;
+    publishSummary();
+  }
+  function listen(event, callback) {
+    if (typeof event === "function")
+      subscriptions.push(
+        event((value) => {
+          if (disposed) return;
+          try {
+            Promise.resolve(callback(value)).catch((error) =>
+              logger("warn", "work_snapshot_event_failed", error),
+            );
+          } catch (error) {
+            logger("warn", "work_snapshot_event_failed", error);
+          }
+        }),
+      );
+  }
+
+  function drainCaptures() {
+    if (!captureQueue.length) return;
+    // 일반 수집이나 디스크 지연이 긴급 수집을 막지 않도록 한다.
+    if (runningCapture) {
+      if (urgentCaptureRunning || activeProjectScan) return;
+      const urgentIndex = captureQueue.findIndex(
+        (item) => item.isNewError || item.trigger === "help_requested",
+      );
+      if (urgentIndex < 0) return;
+      const urgent = captureQueue.splice(urgentIndex, 1)[0];
+      urgentCaptureRunning = true;
+      void urgent.run(true).finally(() => {
+        urgentCaptureRunning = false;
+        drainCaptures();
+      });
+      return;
+    }
+    const next = captureQueue.shift();
+    runningCapture = true;
+    void next.run().finally(() => {
+      runningCapture = false;
+      drainCaptures();
+    });
+  }
+  function capture(
+    trigger,
+    targetFile = null,
+    diagnosticResult = null,
+    terminalFailure = null,
+    targetCells = [],
+    preferredTarget = null,
+  ) {
+    if (disposed || !vscode.workspace.isTrusted) return;
+<<<<<<< HEAD
+    const enqueueSnapshot =
+      deliveryQueue.bindCapture?.() ??
+      ((snapshot) => deliveryQueue.enqueue(snapshot));
+=======
+    const enqueueSnapshot = deliveryQueue.bindCapture?.() ?? ((snapshot) => deliveryQueue.enqueue(snapshot));
+>>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
+    const captureSequence = ++sequence;
+    const eventProjectRevision = projectRevision;
+    const eventProjectGeneration = evidence.getProjectGeneration();
+    const eventTime = Date.now();
+    const analysisTarget = selectTarget(preferredTarget);
+    if (
+      analysisTarget?.file &&
+      (preferredTarget || trigger === "error_resolved")
+    )
+      targetFile = analysisTarget.file;
+    if (
+      analysisTarget?.kind === "notebook_error" &&
+      analysisTarget.file === targetFile
+    )
+      targetCells = [...new Set([analysisTarget.cellIndex, ...targetCells])];
+    lastCaptureTime = Math.max(
+      Date.parse(terminalFailure?.capturedAt ?? new Date().toISOString()),
+      lastCaptureTime + 1,
+    );
+    const snapshot = {
+      dashboardVersion: 1,
+      id: randomUUID(),
+      capturedAt: new Date(lastCaptureTime).toISOString(),
+      trigger,
+      hasError:
+        ![
+          "connected",
+          "file_saved",
+          "notebook_opened",
+          "help_requested",
+          "error_resolved",
+        ].includes(trigger) || runtimeError(),
+      triggerFile: targetFile,
+      activeFile: null,
+      openEditorFiles: [],
+      sources: [],
+      notebooks: [],
+      diagnostics: [],
+      projectFiles: [],
+      projectTruncated: false,
+      projectRootNames: [],
+      terminalExecutions: [],
+      collectionStatus: "completed",
+      collectionIssues: [],
+    };
+
+    function markPartial(item, reason, file = null) {
+      snapshot.collectionStatus = "partial";
+      if (snapshot.collectionIssues.length < 100)
+        snapshot.collectionIssues.push({ item, reason, file });
+    }
+    // 신규 오류 버전을 상세 스냅샷보다 먼저 전송하여 이전 근거로 분석하지 않도록 한다.
+
+    const isNewError =
+      trigger.endsWith("_error") ||
+      (["connected", "notebook_opened"].includes(trigger) &&
+        (snapshot.hasError || (diagnosticResult?.counts.errors ?? 0) > 0));
+    if (analysisTarget) snapshot.analysisTarget = analysisTarget;
+    if (
+      isNewError ||
+      (analysisTarget && analysisTarget.id !== capturedTargetId)
+    ) {
+      if (analysisTarget && !targetEventTimes.has(analysisTarget.id))
+        targetEventTimes.set(analysisTarget.id, snapshot.capturedAt);
+      latestErrorCaptureAt =
+        targetEventTimes.get(analysisTarget?.id) ?? snapshot.capturedAt;
+      capturedTargetId = analysisTarget?.id ?? null;
+    } else if (!analysisTarget && !snapshot.hasError) capturedTargetId = null;
+
+    const captureLimit =
+      trigger === "help_requested"
+        ? MAX_URGENT_CAPTURES
+        : isNewError
+          ? MAX_URGENT_CAPTURES - 1
+          : MAX_PENDING_CAPTURES - 2;
+    if (pendingCaptures.size >= captureLimit) {
+      // 과부하 시 최초 연결·진행 작업을 보호하고 새 오류를 우선한다.
+
+      const sameFileSave = captureQueue.findIndex(
+        (item) =>
+          item.trigger === "file_saved" && item.targetFile === targetFile,
+      );
+      const queuedSave =
+        sameFileSave >= 0
+          ? sameFileSave
+          : captureQueue.findIndex((item) => item.trigger === "file_saved");
+      const queuedErrors = captureQueue
+        .map((item, index) => (item.isNewError ? index : -1))
+        .filter((index) => index >= 0);
+
+      const replaceIndex =
+        trigger === "help_requested"
+          ? queuedSave !== -1
+            ? queuedSave
+            : queuedErrors.length > 1
+              ? queuedErrors[0]
+              : captureQueue.findIndex(
+                  (item) => item.trigger === "help_requested",
+                )
+          : isNewError
+            ? queuedSave !== -1
+              ? queuedSave
+              : (queuedErrors[0] ?? -1)
+            : trigger === "file_saved"
+              ? queuedSave
+              : -1;
+      if (replaceIndex !== -1) {
+        const replaced = captureQueue.splice(replaceIndex, 1)[0];
+        recordCaptureLoss(replaced.snapshot, "queue_replaced");
+        replaced.cancel();
+      } else recordCaptureLoss(snapshot, "queue_full");
+      droppedCaptures++;
+      logger("warn", "work_capture_queue_limit", undefined, {
+        trigger,
+        droppedCaptures,
+      });
+      if (replaceIndex === -1) {
+        latestCollectionSequence = captureSequence;
+        collectionFailed = true;
+        publishSummary();
+        return;
+      }
+    }
+    const controller = new AbortController();
+    captureControllers.add(controller);
+    let timer = setTimeout(
+      () => controller.abort(),
+      isNewError || trigger === "help_requested"
+        ? URGENT_CORE_CAPTURE_MS
+        : CORE_CAPTURE_MS,
+    );
+
+    async function collect(
+      name,
+      args = {},
+      fallback = null,
+      signal = controller.signal,
+    ) {
+      try {
+        // 파일 API가 취소를 무시할 수 있으므로 수집 기한에 대기를 종료한다.
+        signal.throwIfAborted();
+        let onAbort;
+        try {
+          return await Promise.race([
+            evidence.invoke(name, args, signal, {
+              dashboard: true,
+              capturedBefore: eventTime,
+            }),
+            new Promise((_, reject) => {
+              onAbort = () => reject(signal.reason);
+              signal.addEventListener("abort", onAbort, { once: true });
+            }),
+          ]);
+        } finally {
+          if (onAbort) signal.removeEventListener("abort", onAbort);
+        }
+      } catch (error) {
+        markPartial(name, signal.aborted ? "cancelled" : "failed", args.file);
+        logger("warn", "work_tool_collection_failed", error, { tool: name });
+        return fallback;
+      }
+    }
+    async function gatherCore() {
+      // 파일 작업 전에 이벤트 시점의 Problems를 동기적으로 확보한다.
+      diagnosticResult ??= evidence.dashboardDiagnostics();
+
+      const selectedDiagnostic = diagnosticResult.errorKeys?.find(
+        (row) => row.item.diagnosticId === analysisTarget?.diagnosticId,
+      )?.item;
+      if (
+        selectedDiagnostic &&
+        !diagnosticResult.items.some(
+          (row) => row.diagnosticId === selectedDiagnostic.diagnosticId,
+        )
+      )
+        diagnosticResult = {
+          ...diagnosticResult,
+          items: [
+            {
+              ...selectedDiagnostic,
+              message: selectedDiagnostic.message.slice(0, 4000),
+              ...(selectedDiagnostic.message.length > 4000
+                ? { messageTruncated: true }
+                : {}),
+            },
+            ...diagnosticResult.items.slice(0, 99),
+          ],
+        };
+
+      const openedAtEvent = evidence.dashboardOpenDocuments();
+      const activeFileAtEvent = fileName(activeUri());
+      const candidateFiles = [
+        ...new Set(
+          [
+            targetFile,
+            analysisTarget?.file,
+            activeFileAtEvent,
+            ...(diagnosticResult?.items ?? [])
+              .filter((item) => item.severity === "errors")
+              .map((item) => item.file),
+            ...(openedAtEvent?.tabs ?? []),
+          ].filter((file) => file && !/\.ipynb$/i.test(file)),
+        ),
+      ];
+      const immediateFiles = candidateFiles.slice(
+        0,
+        MAX_DASHBOARD_SOURCE_FILES,
+      );
+      if (candidateFiles.length > immediateFiles.length)
+        markPartial("source", "limit");
+      const sourceArgs = (file) => ({
+        file,
+        startLine: Math.max(
+          1,
+          (diagnosticResult.items.find(
+            (item) => item.file === file && item.severity === "errors",
+          )?.line ?? 1) - 50,
+        ),
+        lineCount: 200,
+      });
+      const immediateSources = new Map(
+        immediateFiles.map((file) => [
+          file,
+          collect("read_source_file", sourceArgs(file)),
+        ]),
+      );
+      // 워크스페이스 스캔 전 오류 셀과 관련 노트북을 우선 고정한다.
+
+      const openNotebooks = (vscode.workspace.notebookDocuments ?? []).filter(
+        (notebook) => fileName(notebook.uri),
+      );
+      const failedCellsFor = (notebook) => [
+        ...new Set(
+          [
+            ...(fileName(notebook.uri) === targetFile ? targetCells : []),
+            ...(analysisTarget?.kind === "notebook_error" &&
+            fileName(notebook.uri) === analysisTarget.file
+              ? [analysisTarget.cellIndex]
+              : []),
+            ...[...notebookFailures]
+              .filter(([, failure]) => failure.notebook === notebook)
+              .map(([cell]) => cell.index),
+            ...(diagnosticResult?.items ?? [])
+              .filter(
+                (item) =>
+                  item.file === fileName(notebook.uri) &&
+                  item.severity === "errors",
+              )
+              .map((item) => item.cellIndex),
+          ].filter(
+            (index) =>
+              Number.isInteger(index) &&
+              index >= 0 &&
+              index < notebook.cellCount,
+          ),
+        ),
+      ];
+      const priority = (notebook) =>
+        Number(fileName(notebook.uri) === analysisTarget?.file) * 8 +
+        Number(fileName(notebook.uri) === targetFile) * 4 +
+        Number(failedCellsFor(notebook).length > 0) * 2 +
+        Number(notebook === vscode.window.activeNotebookEditor?.notebook);
+      const notebookPlans = openNotebooks
+        .sort((first, second) => priority(second) - priority(first))
+        .slice(0, 4)
+        .map((notebook) => {
+          const file = fileName(notebook.uri);
+          const offsets = [
+            ...new Set([
+              ...failedCellsFor(notebook).map(
+                (index) => Math.floor(index / 8) * 8,
+              ),
+              ...Array.from(
+                { length: Math.min(8, Math.ceil(notebook.cellCount / 8)) },
+                (_, page) => page * 8,
+              ),
+            ]),
+          ].slice(0, 8);
+          return {
+            file,
+            cellCount: notebook.cellCount,
+            pages: offsets.map((offset) =>
+              Promise.all([
+                collect("get_notebook_cells", { file, offset }),
+                collect("get_notebook_execution", { file, offset }),
+              ]),
+            ),
+          };
+        });
+      if (openNotebooks.length > 4) markPartial("notebook", "limit");
+      const terminalCapture =
+        terminalFailure?.terminalCapture ??
+        evidence.captureDashboardTerminals();
+
+      snapshot.terminalExecutions = terminalCapture.initial;
+      if (
+        aiAnalysisAllowed &&
+        ["terminal_error", "task_error"].includes(trigger) &&
+        terminalCapture.initialErrorExecution
+      )
+        snapshot.terminalErrorExecution = terminalCapture.initialErrorExecution;
+      snapshot.terminalCoverage = terminalCapture.coverage;
+      const terminalResult = terminalCapture
+        .complete()
+        .then((result) => {
+          snapshot.terminalExecutions = result.records;
+          if (
+            aiAnalysisAllowed &&
+            ["terminal_error", "task_error"].includes(trigger) &&
+            result.errorExecution
+          )
+            snapshot.terminalErrorExecution = result.errorExecution;
+          snapshot.terminalCoverage =
+            result.partial && result.coverage !== "none"
+              ? "partial"
+              : result.coverage;
+          if (result.partial) markPartial("terminal", "incomplete");
+        })
+        .catch((error) => {
+          markPartial("terminal", "failed");
+          logger("warn", "terminal_snapshot_collection_failed", error);
+        });
+      const [active, opened, diagnostics, workspace] = await Promise.all([
+        collect("get_active_document"),
+        openedAtEvent,
+        diagnosticResult ?? collect("get_diagnostics"),
+        collect("get_workspace_info"),
+      ]);
+      snapshot.hasError ||= (diagnostics?.counts.errors ?? 0) > 0;
+      snapshot.activeFile = active?.file ?? null;
+      snapshot.triggerFile ??= snapshot.activeFile;
+      snapshot.openEditorFiles = opened?.tabs ?? [];
+      snapshot.diagnostics = (diagnostics?.items ?? [])
+        .filter((item) => ["errors", "warnings"].includes(item.severity))
+        .map(
+          ({
+            file,
+            severity,
+            message,
+            line,
+            column,
+            source,
+            code,
+            cellIndex,
+            diagnosticId,
+            messageTruncated,
+          }) => ({
+            file,
+            severity,
+            message,
+            line,
+            column,
+            source,
+            code,
+            cellIndex,
+            diagnosticId,
+            ...(messageTruncated ? { messageTruncated: true } : {}),
+          }),
+        );
+      snapshot.projectRootNames =
+        workspace?.folders?.map((folder) => folder.name) ?? [];
+      if (
+        diagnostics &&
+        captureSequence >= latestSummarySequence &&
+        !disposed &&
+        !controller.signal.aborted
+      )
+        updateSummary(diagnostics, captureSequence);
+      if (diagnostics?.truncated) markPartial("diagnostics", "limit");
+
+      const relevantFiles = immediateFiles;
+      const prioritySources = new Map();
+      await Promise.all(
+        relevantFiles.map(async (file) => {
+          const source = await immediateSources.get(file);
+          if (source) prioritySources.set(file, source);
+        }),
+      );
+      for (const notebook of notebookPlans) {
+        const cells = [];
+        for (const [source, execution] of await Promise.all(notebook.pages)) {
+          if (!source) continue;
+          for (const cell of source.cells) {
+            const observed = execution?.cells.find(
+              (item) => item.index === cell.index,
+            );
+            cells.push({
+              ...cell,
+              failureId: observed?.failureId ?? null,
+              executionSummary: observed?.executionSummary ?? null,
+              outputs: observed?.outputs ?? [],
+              ...(observed?.outputsLimited ? { outputsLimited: true } : {}),
+            });
+          }
+        }
+        if (cells.length < notebook.cellCount)
+          markPartial("notebook", "limit", notebook.file);
+        snapshot.notebooks.push({
+          file: notebook.file,
+          totalCells: notebook.cellCount,
+          cells: cells.sort((first, second) => first.index - second.index),
+        });
+      }
+      await terminalResult;
+      return { relevantFiles, prioritySources };
+    }
+
+    const core = gatherCore();
+    async function gather(skipProjectScan = false) {
+      const { relevantFiles, prioritySources } = await core;
+      // 코드 본문은 이벤트 관련 문서만 수집하고 트리는 경로 정보로 제한한다.
+      let remainingBytes = MAX_DASHBOARD_SOURCE_BYTES;
+      for (const file of relevantFiles) {
+        const source = prioritySources.get(file);
+        if (!source) continue;
+        const { startLine, totalLines, content, truncated } = source;
+        const record = { file, startLine, totalLines, content, truncated };
+        const bytes = Buffer.byteLength(JSON.stringify(record), "utf8") + 1;
+        if (bytes > remainingBytes) {
+          markPartial("source", "limit", file);
+          continue;
+        }
+        remainingBytes -= bytes;
+        snapshot.sources.push(record);
+        if (truncated) markPartial("source", "limit", file);
+      }
+      if (skipProjectScan) {
+        snapshot.projectTruncated = true;
+        markPartial("project", "incomplete");
+        return;
+      }
+
+      snapshot.projectScanStartedAt = new Date().toISOString();
+      // 비동기 파일 목록은 이벤트 시점의 원자적 스냅샷으로 취급하지 않는다.
+
+      if (Date.parse(snapshot.projectScanStartedAt) > eventTime)
+        markPartial("project", "observed_after_event");
+      const scanController = new AbortController();
+      activeProjectScan = scanController;
+      const scanSignal = AbortSignal.any([
+        controller.signal,
+        scanController.signal,
+      ]);
+
+      if (
+        captureQueue.length >= 4 ||
+        captureQueue.some(
+          (item) => item.isNewError || item.trigger === "help_requested",
+        )
+      )
+        scanController.abort();
+      const scanTimer = setTimeout(
+        () => scanController.abort(),
+        isNewError || trigger === "help_requested"
+          ? URGENT_PROJECT_SCAN_MS
+          : MAX_PROJECT_SCAN_MS,
+      );
+      try {
+        let offset = 0;
+        do {
+          const page = await collect(
+            "find_workspace_files",
+            { offset },
+            null,
+            scanSignal,
+          );
+          if (!page) {
+            snapshot.projectTruncated = true;
+            break;
+          }
+          snapshot.projectFiles.push(...page.files);
+          snapshot.projectTruncated ||= page.searchLimited;
+          offset = page.nextOffset;
+        } while (offset !== null && !scanSignal.aborted);
+      } finally {
+        clearTimeout(scanTimer);
+        activeProjectScan = null;
+        snapshot.projectScanCompletedAt = new Date().toISOString();
+      }
+      if (
+        scanSignal.aborted ||
+        projectRevision !== eventProjectRevision ||
+        evidence.getProjectGeneration() !== eventProjectGeneration
+      )
+        snapshot.projectTruncated = true;
+
+      if (
+        projectRevision !== eventProjectRevision ||
+        evidence.getProjectGeneration() !== eventProjectGeneration
+      )
+        snapshot.projectFiles = [];
+
+      if (controller.signal.aborted || snapshot.projectTruncated)
+        markPartial("project", "incomplete");
+    }
+    // 취소되어도 이미 수집된 근거는 저장한다.
+    let finish;
+    const task = new Promise((resolve) => {
+      finish = resolve;
+    });
+
+    void core.catch(() => {});
+    const run = (skipProjectScan = false) => {
+      return gather(skipProjectScan)
+        .catch((error) => {
+          markPartial("capture", "failed");
+          logger("warn", "work_snapshot_collection_failed", error);
+        })
+        .then(async () => {
+          clearTimeout(timer);
+          captureControllers.delete(controller);
+          logger("info", "work_snapshot_captured", undefined, {
+            snapshotId: snapshot.id,
+            trigger,
+            sourceCount: snapshot.sources.length,
+            notebookCount: snapshot.notebooks.length,
+            diagnosticCount: snapshot.diagnostics.length,
+          });
+          // 전송 우선순위가 아니라 이벤트 순서에 따라 수집 상태를 결정한다.
+          if (captureSequence >= latestCollectionSequence) {
+            latestCollectionSequence = captureSequence;
+            collectionFailed = false;
+            collectionPartial = snapshot.collectionStatus === "partial";
+          }
+          // 미확인 근거를 삭제하지 않고 일시적 디스크 오류를 재시도한다.
+          for (let attempt = 0; ; attempt++) {
+            try {
+              await enqueueSnapshot(snapshot);
+              localDeliveryFailed = false;
+              break;
+            } catch (error) {
+              localDeliveryFailed = true;
+              if (attempt >= 5 || disposed) throw error;
+
+              if (!disposed) onPending();
+              await new Promise((resolve) =>
+                setTimeout(resolve, Math.min(4000, 250 * 2 ** attempt)),
+              );
+            }
+          }
+          if (!disposed) onPending();
+        })
+        .catch((error) => {
+          droppedCaptures++;
+          deliveryLossCount++;
+          recordCaptureLoss(snapshot, "delivery_failed");
+          onQueueError(error);
+        })
+        .finally(() => {
+          pendingCaptures.delete(task);
+          publishSummary();
+          finish();
+        });
+    };
+    const cancel = () => {
+      controller.abort();
+      clearTimeout(timer);
+      captureControllers.delete(controller);
+      pendingCaptures.delete(task);
+      finish();
+    };
+    pendingCaptures.add(task);
+    publishSummary();
+    if (trigger === "file_saved") {
+      captureQueue.push({
+        trigger,
+        targetFile,
+        isNewError,
+        run,
+        cancel,
+        snapshot,
+      });
+    } else {
+      const firstSave = captureQueue.findIndex(
+        (item) =>
+          item.trigger === "file_saved" ||
+          (trigger === "help_requested" && item.trigger.endsWith("_error")),
+      );
+      captureQueue.splice(firstSave < 0 ? captureQueue.length : firstSave, 0, {
+        trigger,
+        targetFile,
+        isNewError,
+        run,
+        cancel,
+        snapshot,
+      });
+    }
+    // 지속적 과부하 시 선택적 파일 탐색을 생략하고 오류 근거를 보존한다.
+    if (isNewError || trigger === "help_requested" || captureQueue.length >= 4)
+      activeProjectScan?.abort();
+    drainCaptures();
+    return snapshot.id;
+  }
+
+  for (const event of [
+    vscode.workspace.onDidCreateFiles,
+    vscode.workspace.onDidChangeWorkspaceFolders,
+  ])
+    listen(event, () => {
+      projectRevision++;
+    });
+
+  function forgetNotebookPath(uri) {
+    const key = uri.toString().replace(/\/$/, "");
+    const matches = (candidate) =>
+      candidate === key || candidate.startsWith(`${key}/`);
+    for (const candidate of closedNotebookFailures.keys()) {
+      if (matches(candidate)) closedNotebookFailures.delete(candidate);
+    }
+    for (const [cell, failure] of notebookFailures) {
+      if (matches(notebookKey(failure.notebook))) notebookFailures.delete(cell);
+    }
+    notebookError = hasNotebookFailure();
+    publishSummary();
+  }
+  listen(vscode.workspace.onDidDeleteFiles, (event) => {
+    projectRevision++;
+    for (const uri of event.files) forgetNotebookPath(uri);
+  });
+  listen(vscode.workspace.onDidRenameFiles, (event) => {
+    projectRevision++;
+    for (const { oldUri } of event.files) forgetNotebookPath(oldUri);
+    for (const notebook of vscode.workspace.notebookDocuments ?? [])
+      seedNotebookFailures(notebook);
+    publishSummary();
+  });
+  const notebookWatcher =
+    vscode.workspace.createFileSystemWatcher?.("**/*.ipynb");
+  if (notebookWatcher) {
+    subscriptions.push(notebookWatcher);
+    listen(notebookWatcher.onDidDelete, forgetNotebookPath);
+  }
+  listen(vscode.workspace.onDidSaveTextDocument, (document) => {
+    if (document.uri.scheme === "vscode-notebook-cell") return;
+    const file = fileName(document.uri);
+    if (file) {
+      logger("info", "work_save_observed", undefined, { file });
+      capture("file_saved", file);
+    }
+  });
+  function failedExecution(trigger, event) {
+    if (Number.isInteger(event.exitCode) && event.exitCode !== 0)
+      capture(
+        trigger,
+        null,
+        null,
+        event.terminalCapture ? event : null,
+        [],
+        event.target,
+      );
+  }
+
+  function detectDiagnostics(event, initial = false) {
+    if (!vscode.workspace.isTrusted) return;
+    const diagnosticSequence = ++sequence;
+    const result = evidence.dashboardDiagnostics(event?.uris);
+    if (disposed || diagnosticSequence < latestSummarySequence) return;
+    // 표시 한도를 넘어서는 오류도 상태 비교에 포함한다.
+    const newError = result.errorKeys.find(
+      (item) => !previousDiagnosticErrors.has(item.key),
+    );
+    const currentDiagnosticErrors = new Set(
+      result.errorKeys.map((item) => item.key),
+    );
+    const removedError = [...previousDiagnosticErrors].some(
+      (key) => !currentDiagnosticErrors.has(key),
+    );
+    previousDiagnosticErrors = currentDiagnosticErrors;
+    for (const key of diagnosticTargets.keys())
+      if (!currentDiagnosticErrors.has(key)) diagnosticTargets.delete(key);
+    for (const { key, item } of result.errorKeys)
+      if (!diagnosticTargets.has(key))
+        diagnosticTargets.set(key, {
+          id: randomUUID(),
+          kind: "diagnostic_error",
+          file: item.file,
+          diagnosticId: item.diagnosticId,
+          line: item.line,
+          column: item.column,
+          cellIndex: item.cellIndex,
+          code: item.code,
+          source: item.source,
+        });
+    updateSummary(result, diagnosticSequence);
+
+    if (
+      !initial &&
+      initialized &&
+      removedError &&
+      !newError &&
+      (result.counts.errors > 0 || runtimeError())
+    ) {
+      capture("error_resolved", null, result);
+    }
+    if (newError && !initial) {
+      const { item, key } = newError;
+      const keyOf = (row) => row.diagnosticId;
+      if (!result.items.some((row) => keyOf(row) === key))
+        result.items = [
+          {
+            ...item,
+            message: item.message.slice(0, 4000),
+            ...(item.message.length > 4000 ? { messageTruncated: true } : {}),
+          },
+          ...result.items.slice(0, 99),
+        ];
+      capture(
+        "diagnostic_error",
+        newError.file,
+        result,
+        null,
+        [],
+        diagnosticTargets.get(key),
+      );
+    }
+    return result;
+  }
+  listen(vscode.languages?.onDidChangeDiagnostics, detectDiagnostics);
+  function seedNotebookFailures(notebook) {
+    if (!fileName(notebook.uri)) return;
+    for (const cell of notebook.getCells()) {
+      const summary = cell.executionSummary;
+      if (
+        summary?.success === false ||
+        cell.outputs?.some((output) =>
+          output.items.some(
+            (item) => item.mime === "application/vnd.code.notebook.error",
+          ),
+        )
+      ) {
+        notebookFailures.set(cell, {
+          id:
+            notebookFailures.get(cell)?.id ??
+            closedNotebookFailures.get(notebookKey(notebook))?.get(cell.index)
+              ?.id ??
+            randomUUID(),
+          notebook,
+          executionStart: summary?.timing?.startTime,
+          executionOrder: summary?.executionOrder,
+          awaitingSummary: false,
+        });
+      }
+    }
+    notebookError = hasNotebookFailure();
+  }
+  listen(vscode.workspace.onDidOpenNotebookDocument, (notebook) => {
+    if (!vscode.workspace.isTrusted) return;
+    const newFailures = notebook
+      .getCells()
+      .filter(
+        (cell) =>
+          !notebookFailures.has(cell) &&
+          (cell.executionSummary?.success === false ||
+            cell.outputs?.some((output) =>
+              output.items.some(
+                (item) => item.mime === "application/vnd.code.notebook.error",
+              ),
+            )),
+      );
+
+    const retainedFailures = closedNotebookFailures.get(notebookKey(notebook));
+    if (retainedFailures) {
+      for (const cell of notebook.getCells()) {
+        if (
+          cell.executionSummary?.success === true &&
+          !cell.outputs?.some((output) =>
+            output.items.some(
+              (item) => item.mime === "application/vnd.code.notebook.error",
+            ),
+          )
+        )
+          retainedFailures.delete(cell.index);
+      }
+      for (const index of retainedFailures.keys())
+        if (index >= notebook.cellCount) retainedFailures.delete(index);
+      if (!retainedFailures.size)
+        closedNotebookFailures.delete(notebookKey(notebook));
+    }
+    seedNotebookFailures(notebook);
+
+    if (retainedFailures) {
+      for (const cell of notebook.getCells())
+        if (notebookFailures.has(cell)) retainedFailures.delete(cell.index);
+      if (!retainedFailures.size)
+        closedNotebookFailures.delete(notebookKey(notebook));
+    }
+
+    if (initialized && fileName(notebook.uri) && newFailures.length)
+      capture(
+        "notebook_opened",
+        fileName(notebook.uri),
+        null,
+        null,
+        newFailures.map((cell) => cell.index),
+        { id: notebookFailures.get(newFailures[0])?.id },
+      );
+    publishSummary();
+  });
+  listen(vscode.workspace.onDidChangeNotebookDocument, (event) => {
+    const file = fileName(event.notebook.uri);
+    if (!file || !vscode.workspace.isTrusted) return;
+    let hasNewFailure = false;
+    let recoveredCell = false;
+    const failedCellIndices = [];
+    for (const change of event.cellChanges) {
+      const cell = change.cell;
+      const summary = change.executionSummary;
+      const hasErrorOutput = change.outputs?.some((output) =>
+        output.items.some(
+          (item) => item.mime === "application/vnd.code.notebook.error",
+        ),
+      );
+      const failed = hasErrorOutput || summary?.success === false;
+      const previous = cell ? notebookFailures.get(cell) : undefined;
+      const executionStart = summary?.timing?.startTime;
+      const executionOrder = summary?.executionOrder;
+      const outputRestart = previous?.outputCleared === true && hasErrorOutput;
+      const changedExecution =
+        outputRestart ||
+        (executionStart != null &&
+          previous?.executionStart != null &&
+          executionStart !== previous.executionStart) ||
+        (executionOrder != null &&
+          previous?.executionOrder != null &&
+          executionOrder !== previous.executionOrder);
+
+      if (cell && summary?.success === true && !hasErrorOutput) {
+        recoveredCell = notebookFailures.delete(cell) || recoveredCell;
+        const closedFailures = closedNotebookFailures.get(
+          notebookKey(event.notebook),
+        );
+        recoveredCell =
+          Boolean(closedFailures?.delete(cell.index)) || recoveredCell;
+        if (closedFailures?.size === 0)
+          closedNotebookFailures.delete(notebookKey(event.notebook));
+      } else if (
+        cell &&
+        previous &&
+        changedExecution &&
+        failed &&
+        (outputRestart || !previous.awaitingSummary)
+      ) {
+        notebookFailures.delete(cell);
+      }
+
+      if (!failed) {
+        if (previous && change.outputs?.length === 0)
+          previous.outputCleared = true;
+        continue;
+      }
+      const reported = cell && notebookFailures.get(cell);
+      if (!reported) {
+        hasNewFailure = true;
+        if (Number.isInteger(cell?.index)) failedCellIndices.push(cell.index);
+      }
+      if (cell)
+        notebookFailures.set(cell, {
+          id: reported?.id ?? randomUUID(),
+          notebook: event.notebook,
+          executionStart:
+            executionStart ??
+            reported?.executionStart ??
+            cell.executionSummary?.timing?.startTime,
+          executionOrder:
+            executionOrder ??
+            reported?.executionOrder ??
+            cell.executionSummary?.executionOrder,
+          awaitingSummary:
+            summary?.success !== false &&
+            (reported?.awaitingSummary ?? !reported),
+          outputCleared: false,
+        });
+    }
+
+    for (const change of event.contentChanges ?? []) {
+      for (const cell of change.removedCells ?? [])
+        notebookFailures.delete(cell);
+    }
+    const nextNotebookError = hasNotebookFailure();
+    if (notebookError !== nextNotebookError) {
+      notebookError = nextNotebookError;
+      publishSummary();
+    }
+    // 오류 셀의 실행 결과를 후속 실행이나 편집 전에 확보한다.
+    if (hasNewFailure)
+      capture("notebook_error", file, null, null, failedCellIndices, {
+        id: notebookFailures.get(
+          event.notebook.getCells()[failedCellIndices[0]],
+        )?.id,
+      });
+    else if (
+      initialized &&
+      recoveredCell &&
+      (diagnosticErrorCount > 0 || runtimeError())
+    )
+      capture("error_resolved", file);
+    publishSummary();
+  });
+  listen(vscode.workspace.onDidCloseNotebookDocument, (notebook) => {
+    const key = notebookKey(notebook);
+    const unresolved = closedNotebookFailures.get(key) ?? new Map();
+    for (const [cell, failure] of notebookFailures) {
+      if (failure.notebook !== notebook) continue;
+      unresolved.set(cell.index, {
+        id: failure.id,
+        kind: "notebook_error",
+        file: fileName(notebook.uri),
+        cellIndex: cell.index,
+      });
+      notebookFailures.delete(cell);
+    }
+    if (unresolved.size) closedNotebookFailures.set(key, unresolved);
+    notebookError = hasNotebookFailure();
+    publishSummary();
+  });
+  listen(vscode.workspace.onDidSaveNotebookDocument, (notebook) => {
+    const file = fileName(notebook.uri);
+    if (file) capture("file_saved", file);
+  });
+  async function initialize(refreshWorkspace = false) {
+    if (
+      disposed ||
+      (initialized && !refreshWorkspace) ||
+      !vscode.workspace.isTrusted ||
+      !vscode.workspace.workspaceFolders?.length
+    )
+      return;
+    initialized = true;
+    for (const notebook of vscode.workspace.notebookDocuments ?? [])
+      seedNotebookFailures(notebook);
+    let initialDiagnostics = null;
+    try {
+      initialDiagnostics = detectDiagnostics(undefined, true);
+    } catch (error) {
+      logger("warn", "initial_diagnostics_failed", error);
+    }
+
+    const initialNotebook = vscode.window.activeNotebookEditor?.notebook;
+    capture(
+      "connected",
+      initialNotebook ? fileName(initialNotebook.uri) : null,
+      initialDiagnostics,
+      null,
+      [],
+      selectTarget(),
+    );
+  }
+  listen(vscode.workspace.onDidGrantWorkspaceTrust, () => initialize());
+  listen(vscode.workspace.onDidChangeWorkspaceFolders, () => initialize(true));
+  return {
+    initialize,
+    // 기존 수집 동의 및 작업 공간 신뢰 조건을 유지한다.
+    captureHelpRequest: () =>
+      initialized ? capture("help_requested") : undefined,
+    // 조교 조회는 외부 AI 전송 없이 동일 읽기 전용 도구를 사용한다.
+    readDashboardSource: (args, signal) =>
+      evidence.invoke("read_source_file", args, signal),
+    invokeTool: (name, args, signal) => {
+      if (!aiAnalysisAllowed)
+        return Promise.reject(new Error("AI analysis consent required"));
+      return evidence.invoke(name, args, signal);
+    },
+    pendingSummary: () => {
+      if (initialized && vscode.workspace.isTrusted) publishSummary();
+      return pendingSummary;
+    },
+    setDeliveryFailed(failed) {
+      deliveryFailed = failed;
+      publishSummary();
+    },
+    acknowledgeSummary(summary) {
+      if (pendingSummary === summary) pendingSummary = null;
+    },
+    pending: (options) => deliveryQueue.pending(options),
+    async reject(ids) {
+      await deliveryQueue.reject(ids);
+      deliveryLossCount += ids.length;
+      deliveryFailed = true;
+      publishSummary();
+    },
+    async acknowledge(ids) {
+      await deliveryQueue.acknowledge(ids);
+      publishSummary();
+    },
+    async dispose() {
+      disposed = true;
+      for (const subscription of subscriptions) subscription.dispose();
+      for (const controller of captureControllers) controller.abort();
+      await Promise.allSettled([...pendingCaptures]);
+      evidence.dispose();
+      notebookFailures.clear();
+      closedNotebookFailures.clear();
+      pendingSummary = null;
+    },
+  };
+}
+module.exports = { createWorkSnapshots };

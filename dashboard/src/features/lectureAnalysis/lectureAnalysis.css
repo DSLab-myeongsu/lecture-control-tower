@@ -1,0 +1,37 @@
+.lct-analysis-coming-soon {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-height: 320px;
+  text-align: center;
+  gap: 13px;
+}
+.lct-analysis-illustration {
+  display: grid;
+  place-items: center;
+  width: 70px;
+  height: 70px;
+  border-radius: 18px;
+  color: var(--color-primary);
+  background: #edf3fc;
+}
+.lct-analysis-coming-soon h3 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.4px;
+}
+.lct-analysis-coming-soon p {
+  max-width: 440px;
+  color: var(--color-text-secondary);
+  margin: 0;
+  line-height: 1.8;
+}
+.lct-analysis-coming-soon {
+  min-height: 350px;
+  border-style: dashed;
+  box-shadow: none;
+}
+.lct-analysis-illustration {
+  border: 1px solid #dce5f5;
+  border-radius: 16px;
+}
