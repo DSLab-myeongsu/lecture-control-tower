@@ -251,13 +251,9 @@ function createWorkSnapshots({
     preferredTarget = null,
   ) {
     if (disposed || !vscode.workspace.isTrusted) return;
-<<<<<<< HEAD
     const enqueueSnapshot =
       deliveryQueue.bindCapture?.() ??
       ((snapshot) => deliveryQueue.enqueue(snapshot));
-=======
-    const enqueueSnapshot = deliveryQueue.bindCapture?.() ?? ((snapshot) => deliveryQueue.enqueue(snapshot));
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
     const captureSequence = ++sequence;
     const eventProjectRevision = projectRevision;
     const eventProjectGeneration = evidence.getProjectGeneration();

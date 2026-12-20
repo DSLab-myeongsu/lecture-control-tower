@@ -258,7 +258,6 @@ test("help evidence uses reserved capacity and precedes saves after restart", as
 });
 
 test("workspace changes bind pending captures to the original queue without mixing data", async (t) => {
-<<<<<<< HEAD
   const {
     createScopedSnapshotQueue,
     snapshotQueueScope,
@@ -276,12 +275,6 @@ test("workspace changes bind pending captures to the original queue without mixi
     seatId: "seat-1",
     aiAnalysisAllowed: false,
   };
-=======
-  const { createScopedSnapshotQueue, snapshotQueueScope } = require("../src/network/snapshotQueue");
-  const root = await require("node:fs/promises").mkdtemp(join(require("node:os").tmpdir(), "lct-scoped-"));
-  t.after(() => require("node:fs/promises").rm(root, { recursive: true, force: true }));
-  const session = { clientId: randomUUID(), serverUrl: "http://localhost", lectureId: "lecture", seatId: "seat-1", aiAnalysisAllowed: false };
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   let folders = ["file:///first"];
   const queue = await createScopedSnapshotQueue(root, session, () => folders);
   const enqueueFirst = queue.bindCapture();
@@ -291,17 +284,12 @@ test("workspace changes bind pending captures to the original queue without mixi
   const second = { id: randomUUID(), trigger: "file_saved" };
   await enqueueFirst(first);
   await enqueueSecond(second);
-<<<<<<< HEAD
   const oldQueue = await createSnapshotQueue(
     join(root, snapshotQueueScope(session, ["file:///first"])),
   );
   const newQueue = await createSnapshotQueue(
     join(root, snapshotQueueScope(session, ["file:///second"])),
   );
-=======
-  const oldQueue = await createSnapshotQueue(join(root, snapshotQueueScope(session, ["file:///first"])));
-  const newQueue = await createSnapshotQueue(join(root, snapshotQueueScope(session, ["file:///second"])));
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   assert.equal((await oldQueue.pending())[0].id, first.id);
   assert.equal((await newQueue.pending())[0].id, second.id);
   await queue.acknowledge([first.id]);

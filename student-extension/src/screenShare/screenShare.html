@@ -385,7 +385,6 @@
                 });
             };
             // 한 조교의 ICE 수집 지연이 다른 조교의 연결을 막지 않도록 제한적으로 병렬 처리한다.
-<<<<<<< HEAD
             for (
               let index = 0;
               index < viewers.length && !finished;
@@ -397,11 +396,6 @@
               const failed = results.find(
                 (result) => result.status === "rejected",
               );
-=======
-            for (let index = 0; index < viewers.length && !finished; index += 4) {
-              const results = await Promise.allSettled(viewers.slice(index, index + 4).map(connectViewer));
-              const failed = results.find((result) => result.status === "rejected");
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
               if (failed) throw failed.reason;
             }
             byId("badge").textContent = [...peers.values()].some(

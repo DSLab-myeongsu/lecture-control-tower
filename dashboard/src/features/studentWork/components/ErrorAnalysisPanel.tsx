@@ -124,13 +124,9 @@ export default function ErrorAnalysisPanel({
   const busy = action !== null;
   const hasExistingResult = hasSavedResult;
   const displayedVersion = result?.analysisId ?? result?.analyzedAt ?? "";
-<<<<<<< HEAD
   const staleResult = Boolean(
     result && resultVersion && displayedVersion !== resultVersion,
   );
-=======
-  const staleResult = Boolean(result && resultVersion && displayedVersion !== resultVersion);
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   const visibleResult = hasSavedResult && !staleResult ? result : null;
   useEffect(() => {
     if (!allowed || !hasSavedResult || !staleResult || action !== null) return;
@@ -139,7 +135,6 @@ export default function ErrorAnalysisPanel({
     void fetch(`/api/dashboard/error-analysis?${query}`, {
       cache: "no-store",
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-<<<<<<< HEAD
     })
       .then(async (response) => {
         if (!response.ok) throw Error("분석 결과 조회 실패");
@@ -160,18 +155,6 @@ export default function ErrorAnalysisPanel({
     seatId,
     snapshot.id,
   ]);
-=======
-    }).then(async (response) => {
-      if (!response.ok) throw Error("분석 결과 조회 실패");
-      const latest: AnalysisResult = await response.json();
-      if (!controller.signal.aborted && latest.snapshotId === snapshot.id)
-        setResult(latest);
-    }).catch(() => {
-      if (!controller.signal.aborted) setError("분석 결과 조회 실패");
-    });
-    return () => controller.abort();
-  }, [allowed, hasSavedResult, staleResult, resultVersion, action, seatId, snapshot.id]);
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   const presentation = visibleResult
     ? getAnalysisPresentation(visibleResult)
     : null;

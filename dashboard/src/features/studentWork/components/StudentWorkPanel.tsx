@@ -1160,15 +1160,6 @@ export default function StudentWorkPanel({
               상태입니다.
             </p>
           )}
-<<<<<<< HEAD
-          {!snapshot ? (
-            <div className="lct-work-placeholder">{detailStatus || status}</div>
-          ) : (
-            <>
-              {status && <p className="lct-work-note">{status}</p>}
-              <ErrorAnalysisPanel
-                key={`${seatId}:${sessionId}:${snapshot.id}`}
-=======
           {/* 고정된 분석 영역에서 선택된 스냅샷의 패널만 교체한다. */}
           <div
             className="lct-ai-analysis-slot"
@@ -1178,7 +1169,6 @@ export default function StudentWorkPanel({
             {snapshot && (
               <ErrorAnalysisPanel
                 key={`analysis:${seatId}:${sessionId}:${snapshot.id}`}
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
                 seatId={seatId}
                 snapshot={snapshot}
                 canDiagnose={aiAccess.diagnosableSnapshotId === snapshot.id}
@@ -1201,10 +1191,6 @@ export default function StudentWorkPanel({
                   }))
                 }
               />
-<<<<<<< HEAD
-              <SnapshotView
-                key={`${seatId}:${sessionId}:${snapshot.id}`}
-=======
             )}
           </div>
           {!snapshot ? (
@@ -1214,7 +1200,6 @@ export default function StudentWorkPanel({
               {status && <p className="lct-work-note">{status}</p>}
               <SnapshotView
                 key={`workbench:${seatId}:${sessionId}:${snapshot.id}`}
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
                 snapshot={snapshot}
                 liveScope={
                   sessionId && items[0]?.id === snapshot.id

@@ -103,12 +103,8 @@ test("stale share identifiers cannot close or replace a newer viewer", async () 
 });
 
 test("suspension clears accepted screen invitations so reconnect can request again", async (t) => {
-<<<<<<< HEAD
   const { createLectureServer } =
     await import("../test-support/studentAuth.js");
-=======
-  const { createLectureServer } = await import("../test-support/studentAuth.js");
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   const { makeClient } = await import("../test-support/httpClient.js");
   const { randomUUID } = await import("node:crypto");
   const { once } = await import("node:events");
@@ -123,7 +119,6 @@ test("suspension clears accepted screen invitations so reconnect can request aga
   const { post } = makeClient(t, `http://127.0.0.1:${server.address().port}`);
   const student = { seatId: "online-1", clientId: randomUUID() };
   assert.equal((await post("student/connect", student)).status, 200);
-<<<<<<< HEAD
   assert.equal(
     (await post("dashboard/screen-share/request", { seatId: student.seatId }))
       .status,
@@ -151,16 +146,6 @@ test("suspension clears accepted screen invitations so reconnect can request aga
   );
   const next = (await post("student/heartbeat", student)).data
     .screenShareInvite;
-=======
-  assert.equal((await post("dashboard/screen-share/request", { seatId: student.seatId })).status, 200);
-  const invite = (await post("student/heartbeat", student)).data.screenShareInvite;
-  assert.ok(invite);
-  assert.equal((await post("student/screen-share/dismiss", { ...student, invite, accepted: true })).status, 200);
-  assert.equal((await post("student/suspend", student)).status, 200);
-  assert.equal((await post("student/connect", student)).status, 200);
-  assert.equal((await post("dashboard/screen-share/request", { seatId: student.seatId })).status, 200);
-  const next = (await post("student/heartbeat", student)).data.screenShareInvite;
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   assert.ok(next);
   assert.notEqual(next, invite);
 });

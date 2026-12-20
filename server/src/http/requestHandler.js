@@ -139,14 +139,10 @@ export function createRequestHandler({
           aiAllowed: student?.aiAllowed === true,
           aiResultSnapshotIds: [...(student?.aiResults?.keys() ?? [])],
           aiResultVersions: Object.fromEntries(
-<<<<<<< HEAD
             [...(student?.aiResults ?? [])].map(([id, result]) => [
               id,
               result.analysisId ?? result.analyzedAt ?? "",
             ]),
-=======
-            [...(student?.aiResults ?? [])].map(([id, result]) => [id, result.analysisId ?? result.analyzedAt ?? ""])
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
           ),
         };
         // 스냅샷은 ID 단위로 불변이며 AI 상태도 버전에 포함한다.

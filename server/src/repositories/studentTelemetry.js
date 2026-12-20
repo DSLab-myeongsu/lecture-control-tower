@@ -9,15 +9,11 @@ import {
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
-<<<<<<< HEAD
 import {
   appendJsonRecordAsync,
   parseJsonLines,
   readJsonRecords,
 } from "../logging/jsonJournal.js";
-=======
-import { appendJsonRecordAsync, parseJsonLines, readJsonRecords } from "../logging/jsonJournal.js";
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
 import terminalEvidence from "../services/terminalEvidence.cjs";
 const { compactTerminalOutput } = terminalEvidence;
 
@@ -220,12 +216,8 @@ export function applyTelemetrySummary(student, input) {
   student.telemetry = { ...normalized, receivedAt: new Date().toISOString() };
   const references = student.analysisEventReferences;
   if (references?.size > 256) {
-<<<<<<< HEAD
     const currentKey =
       normalized.analysisTargetId ?? normalized.errorEvidenceAt;
-=======
-    const currentKey = normalized.analysisTargetId ?? normalized.errorEvidenceAt;
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
     // 현재 진단 대상 및 최근 오류 참조는 보존하고 오래된 항목만 정리한다.
     for (const key of references.keys()) {
       if (references.size <= 256) break;
@@ -398,7 +390,6 @@ export function createTelemetryStore(root, run, { nested = false } = {}) {
       return restoreHelpLinks(student, request, targetRunId);
     if (request.pendingLink.kind === "capture") {
       const id = request.pendingLink.snapshotId;
-<<<<<<< HEAD
       const destination =
         targetRunId === run.id
           ? snapshotPath(student, id)
@@ -416,17 +407,6 @@ export function createTelemetryStore(root, run, { nested = false } = {}) {
           record.id === id &&
           record.studentSessionId === student.telemetrySessionId,
       );
-=======
-      const destination = targetRunId === run.id
-        ? snapshotPath(student, id)
-        : join(runDirectory(targetRunId), "snapshots", basename(snapshotPath(student, id)));
-      // 스냅샷 본문과 저널이 저장된 후에만 연결 기록을 확정한다.
-      if (!existsSync(destination)) return targetRunId !== run.id;
-      const records = readJsonRecords(journalPath(targetRunId, student.seatId));
-      const reference = records.find((record) =>
-        record.type === "work_snapshot" && record.id === id &&
-        record.studentSessionId === student.telemetrySessionId);
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
       if (!reference) return targetRunId !== run.id;
       if (reference.helpRequestId === request.id) return true;
     }

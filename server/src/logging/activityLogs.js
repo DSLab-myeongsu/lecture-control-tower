@@ -65,15 +65,11 @@ export function createActivityLogStore(
   const recordedIds = new Set();
   const pendingWrites = new Map();
   const pendingPath = (directory, entryId) =>
-<<<<<<< HEAD
     join(
       directory,
       "activity-pending",
       createHash("sha256").update(entryId).digest("hex") + ".json",
     );
-=======
-    join(directory, "activity-pending", createHash("sha256").update(entryId).digest("hex") + ".json");
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   const historicalCache = new Map();
   let sortedCurrent = null;
 
@@ -105,25 +101,17 @@ export function createActivityLogStore(
 
   function recoverPending(directory) {
     const pendingDirectory = join(directory, "activity-pending");
-<<<<<<< HEAD
     const entries = listDirectories(pendingDirectory).filter(
       (entry) => entry.isFile() && /^[a-f0-9]{64}\.json$/.test(entry.name),
     );
-=======
-    const entries = listDirectories(pendingDirectory).filter((entry) => entry.isFile() && /^[a-f0-9]{64}\.json$/.test(entry.name));
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
     if (!entries.length) return;
     const target = join(directory, "activity.jsonl");
     const ids = new Set(readJsonRecords(target).map((item) => item.id));
     for (const entry of entries) {
       const path = join(pendingDirectory, entry.name);
       const log = JSON.parse(readFileSync(path, "utf8"));
-<<<<<<< HEAD
       if (!Object.hasOwn(EVENT_LABELS, log.type) || typeof log.id !== "string")
         throw Error("Invalid pending activity record");
-=======
-      if (!Object.hasOwn(EVENT_LABELS, log.type) || typeof log.id !== "string") throw Error("Invalid pending activity record");
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
       if (!ids.has(log.id)) {
         appendJsonRecord(target, log);
         ids.add(log.id);
@@ -292,7 +280,6 @@ export function createActivityLogStore(
     return selected;
   }
 
-<<<<<<< HEAD
   const sortLogs = (entries) =>
     [...entries].sort(
       (first, second) =>
@@ -305,17 +292,6 @@ export function createActivityLogStore(
       return (sortedCurrent ??= sortLogs(logs)).slice();
     const directory =
       runRoot && join(runRoot, runStorageKey(selected), selected.id);
-=======
-  const sortLogs = (entries) => [...entries].sort(
-    (first, second) =>
-      second.occurredAt.localeCompare(first.occurredAt) ||
-      first.id.localeCompare(second.id),
-  );
-
-  function snapshot(selected = run) {
-    if (selected.id === run.id) return (sortedCurrent ??= sortLogs(logs)).slice();
-    const directory = runRoot && join(runRoot, runStorageKey(selected), selected.id);
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
     const path = existsSync(join(directory, "activity.jsonl"))
       ? join(directory, "activity.jsonl")
       : join(directory, "activity.json");
@@ -328,12 +304,8 @@ export function createActivityLogStore(
     // 최근 조회한 실행만 캐싱해 반복적인 정렬 및 디스크 읽기를 줄인다.
     historicalCache.delete(path);
     historicalCache.set(path, { version, entries });
-<<<<<<< HEAD
     while (historicalCache.size > 3)
       historicalCache.delete(historicalCache.keys().next().value);
-=======
-    while (historicalCache.size > 3) historicalCache.delete(historicalCache.keys().next().value);
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
     return entries.slice();
   }
 

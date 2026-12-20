@@ -1,50 +1,6 @@
 # 의존성
 node_modules/
 
-<<<<<<< HEAD
-# 빌드 및 패키징 결과물
-dist/
-build/
-*.vsix
-*.tsbuildinfo
-
-# 환경 변수
-.env
-.env.*
-!.env.example
-
-# 서버 데이터 및 로그
-/server/data/
-*.log
-
-# 테스트 결과물
-coverage/
-.nyc_output/
-
-# 캐시 및 임시 파일
-.cache/
-.vite/
-.eslintcache
-*.cache
-*.tmp
-
-# Python 개발 환경
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.pytest_cache/
-.ipynb_checkpoints/
-
-# IDE 개인 설정
-.idea/
-.vscode/settings.json
-
-# 운영체제 생성 파일
-.DS_Store
-Thumbs.db
-Desktop.ini
-=======
 # 빌드 결과물
 dist/
 build/
@@ -61,4 +17,3 @@ package-lock.json
 logs/
 *.log
 *.jsonl
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)

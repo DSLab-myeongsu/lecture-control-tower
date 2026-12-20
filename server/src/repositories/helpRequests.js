@@ -123,14 +123,10 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
   function save(updatedRequests, runId = run.id) {
     if (runRoot) {
       const previous = new Map(
-<<<<<<< HEAD
         (runId === run.id ? requests : readRequests(runId)).map((item) => [
           item.id,
           JSON.stringify(item),
         ]),
-=======
-        (runId === run.id ? requests : readRequests(runId)).map((item) => [item.id, JSON.stringify(item)]),
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
       );
       // 변경 버전만 추가하여 기존 호출 이력을 보존한다.
       for (const item of updatedRequests.slice().reverse()) {
@@ -223,17 +219,12 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       request.clientId === student.clientId &&
       request.sessionId === student.telemetrySessionId;
     const matching = requests.find(
-<<<<<<< HEAD
       (request) =>
         belongsToStudent(request) && request.captureSnapshotId === snapshot.id,
-=======
-      (request) => belongsToStudent(request) && request.captureSnapshotId === snapshot.id,
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
     );
     if (matching) return matching;
     // 호출 전용 스냅샷은 다른 호출에 연결하지 않는다.
     if (snapshot.trigger === "help_requested") return null;
-<<<<<<< HEAD
     return (
       requests.find(
         (request) =>
@@ -244,15 +235,6 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
           (!request.cancelledAt || snapshot.capturedAt <= request.cancelledAt),
       ) ?? null
     );
-=======
-    return requests.find(
-      (request) =>
-        belongsToStudent(request) &&
-        request.requestedAt <= snapshot.capturedAt &&
-        (!request.completedAt || snapshot.capturedAt <= request.completedAt) &&
-        (!request.cancelledAt || snapshot.capturedAt <= request.cancelledAt),
-    ) ?? null;
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   }
 
   function recoveryIdentity(student) {
@@ -298,7 +280,6 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
         : captureSnapshotId
           ? { kind: "capture", snapshotId: captureSnapshotId }
           : (student.telemetry?.diagnostics?.counts?.errors > 0 ||
-<<<<<<< HEAD
                 student.telemetry?.runtimeError) &&
               student.workSnapshots?.[0]?.hasError &&
               (!student.telemetry?.errorEvidenceAt ||
@@ -306,15 +287,6 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
                   student.telemetry.errorEvidenceAt)
             ? { kind: "snapshot", snapshotId: student.workSnapshots[0].id }
             : null,
-=======
-              student.telemetry?.runtimeError) &&
-            student.workSnapshots?.[0]?.hasError &&
-            (!student.telemetry?.errorEvidenceAt ||
-              student.workSnapshots[0].capturedAt >=
-                student.telemetry.errorEvidenceAt)
-          ? { kind: "snapshot", snapshotId: student.workSnapshots[0].id }
-          : null,
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
       ...(restored
         ? {
             restoredAt: now,

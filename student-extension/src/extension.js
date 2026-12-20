@@ -781,7 +781,6 @@ async function attachWorkCollector(session) {
   if (!storagePath)
     throw Error("로컬 작업 데이터 저장 위치를 사용할 수 없습니다.");
   // 재동의 후 동일 서버 실행·좌석·AI 동의 범위의 작업만 복구한다.
-<<<<<<< HEAD
   const getWorkspaceScope = () =>
     (vscode.workspace.workspaceFolders ?? [])
       .map((folder) => folder.uri.toString())
@@ -792,15 +791,6 @@ async function attachWorkCollector(session) {
     join(storagePath, "snapshot-queue"),
     session,
     getWorkspaceScope,
-=======
-  const getWorkspaceScope = () => (vscode.workspace.workspaceFolders ?? [])
-    .map((folder) => folder.uri.toString())
-    .sort();
-  const workspaceScope = getWorkspaceScope();
-  const { createScopedSnapshotQueue } = require("./network/snapshotQueue");
-  const deliveryQueue = await createScopedSnapshotQueue(
-    join(storagePath, "snapshot-queue"), session, getWorkspaceScope,
->>>>>>> 279184e (fix: AI 오류 원인 분석 영역 중복 생성 문제 해결)
   );
   if (activeSession !== session) return;
   session.workSnapshots =
