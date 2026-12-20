@@ -28,7 +28,7 @@ const mimeTypes = {
 function validateDashboardRequest(request, response, isApi) {
   response.setHeader("Cache-Control", "private, no-store");
   response.setHeader("X-Content-Type-Options", "nosniff");
-  response.setHeader("Referrer-Policy", "no-referrer");
+  response.setHeader("Referrer-Policy", "same-origin");
   response.setHeader("X-Frame-Options", "DENY");
   if (
     !loopback.test(request.socket.remoteAddress ?? "") ||
