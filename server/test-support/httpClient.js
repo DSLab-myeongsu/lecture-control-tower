@@ -19,6 +19,7 @@ export function makeClient(t, baseUrl, options = {}) {
               resolve(
                 new Response(Readable.toWeb(response), {
                   status: response.statusCode,
+                  headers: response.headers,
                 }),
               ),
           );

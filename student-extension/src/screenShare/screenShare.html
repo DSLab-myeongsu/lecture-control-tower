@@ -184,7 +184,7 @@
         cancelButton = byId("cancel");
       const preview = byId("preview");
       const peers = new Map();
-      let iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
+      let iceServers = [];
       let captureStream = null,
         sharing = false,
         finished = false,
@@ -214,12 +214,25 @@
         cancelButton.hidden = next === "sharing" || next === "ended";
       }
       async function call(action, body = {}) {
-        const response = await fetch(location.pathname + "/" + action, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(10000),
-        });
+        let response;
+        try {
+          response = await fetch(location.pathname + "/" + action, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            redirect: "error",
+            signal: AbortSignal.timeout(action === "start" ? 30_000 : 10_000),
+          });
+        } catch (error) {
+          // 로컬 브리지 자체가 종료되면 영상 송신도 종료한다.
+          // 원격 서버 장애는 브리지의 HTTP 502/503 응답으로 구분된다.
+          if (error.name === "TypeError") {
+            const closed = Error("VS Code 화면 공유 연결이 종료되었습니다.");
+            closed.status = 410;
+            throw closed;
+          }
+          throw error;
+        }
         if (!response.ok) {
           const body = await response.json().catch(() => ({}));
           const error = Error(
@@ -323,6 +336,17 @@
           startButton.disabled = finished;
         }
       };
+      // 서버에서 받은 STUN 주소만 사용하고 중계 주소나 자격 증명은 사용하지 않는다.
+      function updateIceServers(servers) {
+        if (servers === undefined) return;
+        const urls = (Array.isArray(servers) ? servers : []).flatMap((server) =>
+          (Array.isArray(server?.urls) ? server.urls : [server?.urls]).filter(
+            (url) => typeof url === "string" && /^stuns?:[^\s]+$/i.test(url),
+          ),
+        );
+        if (!urls.length) throw Error("STUN 서버 설정을 확인하세요.");
+        iceServers = [{ urls }];
+      }
       // 인증된 시그널링 요청을 보내기 전에 ICE 후보 수집을 완료한다.
       async function gather(connection) {
         if (connection.iceGatheringState === "complete") return;
@@ -344,7 +368,9 @@
           consecutiveFailures = 0;
         while (sharing && !finished) {
           try {
-            const { viewers } = await call("signal");
+            const { viewers, iceServers: updatedIceServers } =
+              await call("signal");
+            updateIceServers(updatedIceServers);
             if (finished) return;
             for (const [id, peer] of peers)
               if (!viewers.some((viewer) => viewer.viewerId === id)) {
@@ -356,7 +382,29 @@
               if (peer?.offerSdp !== viewer.offer.sdp) {
                 peer?.connection.close();
                 const connection = new RTCPeerConnection({ iceServers });
-                peer = { connection, offerSdp: viewer.offer.sdp };
+                peer = {
+                  connection,
+                  offerSdp: viewer.offer.sdp,
+                  trickle: viewer.trickle === true,
+                  localCandidates: [],
+                  appliedCandidates: 0,
+                  sentCandidates: 0,
+                  localIceComplete: false,
+                  sentIceComplete: false,
+                  appliedIceComplete: false,
+                  answer: null,
+                };
+                if (peer.trickle) {
+                  connection.onicecandidate = ({ candidate }) => {
+                    if (finished || peers.get(viewer.viewerId) !== peer) return;
+                    if (!candidate) peer.localIceComplete = true;
+                    else if (
+                      candidate.candidate &&
+                      peer.localCandidates.length < 32
+                    )
+                      peer.localCandidates.push(candidate.toJSON());
+                  };
+                }
                 peers.set(viewer.viewerId, peer);
                 try {
                   await connection.setRemoteDescription(viewer.offer);
@@ -365,7 +413,8 @@
                   await connection.setLocalDescription(
                     await connection.createAnswer(),
                   );
-                  await gather(connection);
+                  if (!peer.trickle) await gather(connection);
+                  peer.answer = connection.localDescription?.toJSON();
                 } catch (error) {
                   connection.close();
                   peers.delete(viewer.viewerId);
@@ -373,16 +422,53 @@
                 }
               }
               if (finished) return;
-              if (!viewer.answered && peer.connection.localDescription)
+              if (peer.trickle) {
+                const candidates = viewer.offerCandidates ?? [];
+                for (
+                  ;
+                  peer.appliedCandidates < candidates.length;
+                  peer.appliedCandidates++
+                )
+                  await peer.connection
+                    .addIceCandidate(candidates[peer.appliedCandidates])
+                    .catch(() => {});
+                if (viewer.offerIceComplete && !peer.appliedIceComplete) {
+                  await peer.connection.addIceCandidate(null).catch(() => {});
+                  peer.appliedIceComplete = true;
+                }
+              }
+              if (!viewer.answered && peer.answer)
                 await call("signal", {
                   answers: [
                     {
                       viewerId: viewer.viewerId,
                       offerSdp: peer.offerSdp,
-                      answer: peer.connection.localDescription.toJSON(),
+                      answer: peer.answer,
                     },
                   ],
                 });
+              if (
+                peer.trickle &&
+                (peer.localCandidates.length > peer.sentCandidates ||
+                  (peer.localIceComplete && !peer.sentIceComplete))
+              ) {
+                const candidates = peer.localCandidates.slice(
+                  peer.sentCandidates,
+                );
+                const iceComplete = peer.localIceComplete;
+                await call("signal", {
+                  candidateUpdates: [
+                    {
+                      viewerId: viewer.viewerId,
+                      offerSdp: peer.offerSdp,
+                      candidates,
+                      iceComplete,
+                    },
+                  ],
+                });
+                peer.sentCandidates += candidates.length;
+                if (iceComplete) peer.sentIceComplete = true;
+              }
             };
             // 한 조교의 ICE 수집 지연이 다른 조교의 연결을 막지 않도록 제한적으로 병렬 처리한다.
             for (
@@ -398,12 +484,22 @@
               );
               if (failed) throw failed.reason;
             }
-            byId("badge").textContent = [...peers.values()].some(
-              (peer) => peer.connection.connectionState === "connected",
-            )
-              ? "공유 중"
-              : "연결 대기";
-            message("");
+            const connections = [...peers.values()].map(
+              (peer) => peer.connection.connectionState,
+            );
+            const connected = connections.includes("connected");
+            const connectionFailed =
+              connections.length > 0 &&
+              connections.every(
+                (connectionState) => connectionState === "failed",
+              );
+            byId("badge").textContent = connected ? "공유 중" : "연결 대기";
+            message(
+              connectionFailed
+                ? "직접 연결에 실패했습니다. 네트워크 상태를 확인하세요."
+                : "",
+              connectionFailed,
+            );
             failureSince = null;
             consecutiveFailures = 0;
           } catch (error) {
@@ -411,7 +507,7 @@
             failureSince ??= Date.now();
             if (
               [401, 403, 404, 409, 410].includes(error.status) ||
-              Date.now() - failureSince > 60000
+              Date.now() - failureSince >= 30000
             )
               throw error;
             consecutiveFailures++;
@@ -419,12 +515,21 @@
             await new Promise((resolve) =>
               setTimeout(
                 resolve,
-                Math.min(1000 * 2 ** Math.min(consecutiveFailures, 3), 8000),
+                Math.min(1000 * 2 ** Math.min(consecutiveFailures, 3), 8000) *
+                  (0.75 + Math.random() * 0.25),
               ),
             );
             continue;
           }
-          await new Promise((resolve) => setTimeout(resolve, 800));
+          // 연결 완료 후에는 제어 요청 빈도를 낮추고 신규 시청자 확인은 유지한다.
+          const allConnected =
+            peers.size > 0 &&
+            [...peers.values()].every(
+              (peer) => peer.connection.connectionState === "connected",
+            );
+          await new Promise((resolve) =>
+            setTimeout(resolve, allConnected ? 2000 : 800),
+          );
         }
       }
       startButton.onclick = async () => {
@@ -436,7 +541,7 @@
         message("조교와 화면 공유를 연결하는 중입니다.");
         try {
           const result = await call("start");
-          iceServers = result.iceServers ?? iceServers;
+          updateIceServers(result.iceServers ?? []);
           if (finished) return;
           sharing = true;
           state("sharing");

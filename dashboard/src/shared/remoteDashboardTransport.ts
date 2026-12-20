@@ -1,4 +1,4 @@
-type DashboardEvent = { event: string; payload: unknown };
+export type DashboardEvent = { event: string; payload: unknown };
 type PollResponse = {
   runId: string;
   cursor: number;
@@ -13,6 +13,19 @@ type PollCallbacks = {
 };
 
 const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_POLL_RETRY_MS = 30_000;
+
+export function retryInterval(
+  baseMs: number,
+  failures: number,
+  random = Math.random,
+) {
+  const maximum = Math.min(
+    MAX_POLL_RETRY_MS,
+    baseMs * 2 ** Math.min(failures, 10),
+  );
+  return maximum * (0.75 + random() * 0.25);
+}
 
 // 응답이 끝난 후 다음 요청을 예약하고, 종료 시 진행 중인 요청과 타이머를 함께 해제한다.
 function startPolling(
@@ -22,15 +35,21 @@ function startPolling(
 ) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
 
   async function poll() {
     if (controller.signal.aborted) return;
     try {
       await request(controller.signal);
+      failures = 0;
     } catch {
-      if (!controller.signal.aborted) onDisconnect();
+      if (!controller.signal.aborted && ++failures === 1) onDisconnect();
     } finally {
-      if (!controller.signal.aborted) timer = setTimeout(poll, intervalMs);
+      if (!controller.signal.aborted)
+        timer = setTimeout(
+          poll,
+          failures ? retryInterval(intervalMs, failures) : intervalMs,
+        );
     }
   }
 
@@ -48,6 +67,7 @@ function pollRequest(
 ) {
   return fetch(`${path}?${params}`, {
     cache: "no-store",
+    redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
   });
 }
@@ -62,7 +82,7 @@ export function startDashboardPolling({
   return startPolling(
     1000,
     async (signal) => {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({ studentDelta: "1" });
       if (cursor !== undefined && runId) {
         params.set("runId", runId);
         params.set("cursor", String(cursor));

@@ -4,11 +4,11 @@ React + TypeScript + Vite 기반 조교 대시보드입니다. 루트 README의 
 
 `npm ci` 후 `npm run dev`를 실행합니다. `/api` 요청은 Vite가 기본 `http://127.0.0.1:3000` 서버로 전달합니다. 서버 주소는 `LCT_SERVER_URL` 환경변수로 변경 가능합니다.
 
-일반 조회 및 변경 요청은 내장 Fetch로 통일한다. `/api/dashboard/events`에 EventSource 연결 하나를 생성하여 SSE 상태·알림을 받고, 변경 알림 수신 후 필요한 원문을 HTTP로 조회한다. 재연결 시 서버 상태를 다시 받는다. WebSocket 프록시는 사용하지 않는다.
+일반 조회 및 변경 요청은 내장 Fetch를 사용한다. `/api/dashboard/socket`으로 WebSocket 상태·알림을 수신하며, 실패 시 `/api/dashboard/poll`을 사용한다. 초기 상태를 모두 수신한 뒤 WebSocket으로 복귀하며, 연결 장애 시 지수 백오프와 지터를 적용한다. 전체 초기 상태 이후 변경·삭제된 수강생 상태만 수신한다. 화면 공유는 HTTP 시그널링과 공용 STUN 기반 WebRTC P2P를 사용하며, 연결별 ID 및 양측 지원 시 Trickle ICE를 적용한다. 직접 연결이 제한된 네트워크에서는 화면 공유가 실패할 수 있다.
 
 ## 외부 조교 접속
 
-서버 PC에서 `npm ci` 및 `npm run build`로 `dist/` 생성. 서버의 조교 전용 포트(기본 예시 3002)가 빌드 결과와 조교 API를 같은 Origin에서 제공한다. 조교별 PC에 개발 서버를 띄우지 않고 동일 HTTPS Tunnel 주소로 접속한다. 외부 주소에서는 이벤트·화면 프레임 HTTP 폴링, 로컬 주소에서는 기존 SSE를 사용한다.
+서버 PC에서 `npm ci` 및 `npm run build`로 `dist/` 생성. 서버의 조교 전용 포트(기본 예시 3002)가 빌드 결과와 조교 API를 같은 Origin에서 제공한다. 조교별 PC에 개발 서버를 띄우지 않고 동일 HTTPS Tunnel 주소로 접속한다. 로컬·외부 주소 모두 WebSocket 우선 및 HTTP Polling 대체 방식으로 동작한다.
 
 자세한 실행 및 인증 방법은 [서버 README](../server/README.md#다중-조교-접속-별도-https-quick-tunnel) 참조.
 

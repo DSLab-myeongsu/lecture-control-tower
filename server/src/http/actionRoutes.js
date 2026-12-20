@@ -12,6 +12,7 @@ import {
 import { readBinary, readJson, sendJson, RequestBodyError } from "./json.js";
 import { CHUNK_BYTES, createChunkUploads } from "./chunkUploads.js";
 import { isLocalDashboardRequest } from "./localDashboard.js";
+import { createActionDeduplication } from "./actionDeduplication.js";
 
 const studentActions = new Set([
   "connect",
@@ -69,11 +70,10 @@ export function createActionRoutes({
 }) {
   const chunkUploads = createChunkUploads({ maxConcurrentCommits });
   const accessAttempts = createAuthRateLimit();
-  const completed = new Map();
+  const deduplication = createActionDeduplication();
   let activeLargeRequests = 0;
   let activeLayoutRequests = 0;
   const activeWorkSeats = new Set();
-  const inFlight = new Map();
   const studentState = (student) => ({
     seatNumber: seatLayout.numberFor(student.seatId) ?? student.seatNumber,
     pingId: student.pendingPing,
@@ -226,13 +226,14 @@ export function createActionRoutes({
     if (large) activeLargeRequests++;
     const lockedSeat = workRequest ? headerSeat : null;
     if (lockedSeat) activeWorkSeats.add(lockedSeat);
-    const uploadDeadline =
-      large || layoutRequest
-        ? setTimeout(() => {
-            if (!request.complete) request.destroy();
-          }, 60000)
-        : null;
-    uploadDeadline?.unref();
+    // 느린 요청이 연결 또는 업로드 슬롯을 장시간 점유하지 않도록 본문 수신 시간을 제한한다.
+    const bodyDeadline = setTimeout(
+      () => {
+        if (!request.complete) request.destroy();
+      },
+      large || layoutRequest ? 60_000 : 15_000,
+    );
+    bodyDeadline.unref();
     try {
       const binary =
         action === "work:chunk" &&
@@ -285,6 +286,7 @@ export function createActionRoutes({
           { spool: (large && action !== "work:chunk") || layoutRequest },
         );
       }
+      clearTimeout(bodyDeadline);
       const { id, runId, body, clientId } = packet;
       const invalidField = !isUuid(id)
         ? "id"
@@ -471,22 +473,27 @@ export function createActionRoutes({
         body.frame = Buffer.from(body.frame, "base64");
       }
       // 동일 요청 ID의 재시도는 기존 처리 결과를 반환해 중복 기록을 방지한다.
-      const cacheable = ![
-        "connect",
-        "disconnect",
-        "suspend",
-        "screen-share/frame",
-        "questions/list",
-      ].includes(action);
+      // 시그널링 조회는 최신 상태가 필요하고 연결 ID 기반 갱신은 멱등적이다.
+      const signalCacheNeeded =
+        action !== "screen-share/signal" ||
+        (role === "dashboard" && body.offer && !body.connectionId);
+      const cacheable =
+        signalCacheNeeded &&
+        ![
+          "connect",
+          "disconnect",
+          "suspend",
+          "screen-share/frame",
+          "questions/list",
+        ].includes(action);
       const key = `${role}:${clientId}:${requestStudent?.telemetrySessionId ?? ""}:${action}:${id}`;
-      const now = Date.now();
-      if (cacheable)
-        for (const [entryKey, entry] of completed)
-          if (entry.expires < now) completed.delete(entryKey);
-      let result;
-      if (cacheable && completed.has(key)) result = completed.get(key).result;
-      else if (cacheable && inFlight.has(key)) result = await inFlight.get(key);
-      else {
+      const performAction = () => {
+        if (
+          requestStudent &&
+          (students.get(body.seatId) !== requestStudent ||
+            !validSession(requestStudent, token))
+        )
+          return { status: 404, data: { error: "Session changed" } };
         if (role === "dashboard" && action === "screen-share/signal")
           body.viewerId = clientId;
         const invoke = (
@@ -507,35 +514,22 @@ export function createActionRoutes({
               request.socket.encrypted === true ||
               isLocalDashboardRequest(request),
           });
-        const operation =
-          action === "work:sync" && body.uploadId
-            ? chunkUploads.commit(body, (snapshot, normalizedPath) =>
-                students.get(body.seatId) === requestStudent &&
-                validSession(requestStudent, token)
-                  ? invoke(
-                      { ...body, workSnapshots: [snapshot] },
-                      true,
-                      normalizedPath,
-                    )
-                  : { status: 404, data: { error: "Session changed" } },
-              )
-            : invoke(body);
-        if (cacheable) inFlight.set(key, operation);
-        try {
-          result = await operation;
-          if (
-            cacheable &&
-            result.status < 500 &&
-            ![404, 410, 429].includes(result.status)
-          ) {
-            completed.set(key, { result, expires: now + 120000 });
-            while (completed.size > 4096)
-              completed.delete(completed.keys().next().value);
-          }
-        } finally {
-          if (cacheable) inFlight.delete(key);
-        }
-      }
+        return action === "work:sync" && body.uploadId
+          ? chunkUploads.commit(body, (snapshot, normalizedPath) =>
+              students.get(body.seatId) === requestStudent &&
+              validSession(requestStudent, token)
+                ? invoke(
+                    { ...body, workSnapshots: [snapshot] },
+                    true,
+                    normalizedPath,
+                  )
+                : { status: 404, data: { error: "Session changed" } },
+            )
+          : invoke(body);
+      };
+      const result = await (cacheable
+        ? deduplication.execute(key, performAction)
+        : performAction());
       if (
         role === "student" &&
         result.status === 200 &&
@@ -597,7 +591,7 @@ export function createActionRoutes({
         code,
       );
     } finally {
-      clearTimeout(uploadDeadline);
+      clearTimeout(bodyDeadline);
       if (lockedSeat) activeWorkSeats.delete(lockedSeat);
       if (large) activeLargeRequests--;
       if (layoutRequest) activeLayoutRequests--;

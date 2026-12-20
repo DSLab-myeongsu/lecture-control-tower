@@ -17,6 +17,7 @@ export default function DashboardPage({
   seatLayout,
   applySavedSeatLayout,
   studentStatuses,
+  lastKnownStudentStatuses,
   helpRequests,
   connectionStatus,
   serverRun,
@@ -41,11 +42,12 @@ export default function DashboardPage({
   );
   const isEditing = layout.isEditing;
   const selectedStudent = selectedSeat
-    ? studentStatuses[selectedSeat.id]
+    ? lastKnownStudentStatuses[selectedSeat.id]
     : undefined;
 
   const activeRequest =
-    selectedStudent?.isConnected || selectedStudent?.isRecovering
+    connectionStatus === "connected" &&
+    (selectedStudent?.isConnected || selectedStudent?.isRecovering)
       ? helpRequests.find(
           (request) =>
             request.id === selectedStudent.activeHelpRequestId &&

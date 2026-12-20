@@ -1,42 +1,95 @@
 import {
+  retryInterval,
   startDashboardPolling,
   startScreenPolling,
-} from "./remoteDashboardTransport";
+  type DashboardEvent,
+} from "./remoteDashboardTransport.ts";
 
-// 로컬 개발은 기존 SSE, 전용 HTTPS 대시보드는 Quick Tunnel 호환 폴링을 사용한다.
-const remoteDashboard = !["localhost", "127.0.0.1", "[::1]"].includes(
-  window.location.hostname,
-);
-let stopRemotePolling: (() => void) | null = null;
-let stopRemoteScreenPolling: (() => void) | null = null;
-let remoteScreenSeat: string | null = null;
 const clientId = crypto.randomUUID();
-let currentRunId: string | undefined;
-let source: EventSource | null = null;
-let screenSource: EventSource | null = null;
-let desiredScreenSeat: string | null = null;
-type Listener = (payload: never) => void;
-const listeners = new Map<string, Set<Listener>>();
-const eventNames = [
+const INITIAL_EVENTS = [
   "server-run",
   "seat-layout",
   "students",
   "help-requests",
   "online-questions",
-  "online-question-changed",
   "activity-logs-changed",
+];
+const eventNames = new Set([
+  ...INITIAL_EVENTS,
+  "students:delta",
+  "online-question-changed",
   "work:changed",
   "screen:ended",
-];
+]);
+type Listener = (payload: never) => void;
+const listeners = new Map<string, Set<Listener>>();
+let currentRunId: string | undefined;
+let activeTransport: "socket" | "poll" | undefined;
+let realtimeSocket: WebSocket | null = null;
+let stopPolling: (() => void) | null = null;
+let socketWatchdog: ReturnType<typeof setTimeout> | undefined;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let reconnectFailures = 0;
+let realtimeEnabled = false;
+let disconnectedNotified = false;
+let stopScreenPolling: (() => void) | null = null;
+let desiredScreenSeat: string | null = null;
+let subscribedScreenSeat: string | null = null;
+
 function publish(event: string, payload?: unknown) {
   for (const listener of listeners.get(event) ?? []) listener(payload as never);
 }
 
+function stopScreen() {
+  stopScreenPolling?.();
+  stopScreenPolling = null;
+  subscribedScreenSeat = null;
+}
+
+function replaceState(
+  runId: string,
+  events: DashboardEvent[],
+  transport: "socket" | "poll",
+) {
+  if (currentRunId !== runId) stopScreen();
+  currentRunId = runId;
+  disconnectedNotified = false;
+  activeTransport = transport;
+  for (const { event, payload } of events) publish(event, payload);
+  publish("connect");
+  syncScreenSubscription();
+}
+
+function markDisconnected() {
+  currentRunId = undefined;
+  activeTransport = undefined;
+  stopScreen();
+  if (!disconnectedNotified) {
+    disconnectedNotified = true;
+    publish("disconnect");
+  }
+}
+
+function connectFallback() {
+  if (!realtimeEnabled || stopPolling) return;
+  stopPolling = startDashboardPolling({
+    onEvents(result) {
+      if (activeTransport === "socket") return;
+      if (result.reset || !currentRunId) {
+        replaceState(result.runId, result.events, "poll");
+      } else {
+        for (const { event, payload } of result.events) publish(event, payload);
+      }
+    },
+    onDisconnect() {
+      if (activeTransport !== "socket") markDisconnected();
+    },
+  });
+}
+
 export const dashboardEvents = {
   get connected() {
-    return remoteDashboard
-      ? currentRunId !== undefined
-      : source?.readyState === EventSource.OPEN;
+    return activeTransport !== undefined && currentRunId !== undefined;
   },
   on(event: string, listener: Listener) {
     if (!listeners.has(event)) listeners.set(event, new Set());
@@ -50,73 +103,112 @@ export const dashboardEvents = {
     } else listeners.delete(event);
   },
   connect() {
-    if (remoteDashboard) {
-      if (stopRemotePolling) return;
-      stopRemotePolling = startDashboardPolling({
-        onEvents(result) {
-          if (result.reset) currentRunId = result.runId;
-          for (const { event, payload } of result.events) {
-            publish(event, payload);
-            if (event === "server-run") {
-              publish("connect");
-              if (desiredScreenSeat) subscribeScreen(desiredScreenSeat);
-            }
-          }
-        },
-        onDisconnect() {
-          currentRunId = undefined;
-          stopRemoteScreenPolling?.();
-          stopRemoteScreenPolling = null;
-          remoteScreenSeat = null;
-          publish("disconnect");
-        },
-      });
-      return;
-    }
-    if (source) return;
-    const connection = new EventSource(
-      `/api/dashboard/events?clientId=${encodeURIComponent(clientId)}&channel=state`,
-    );
-    source = connection;
-    connection.onopen = () => {
-      if (source === connection) currentRunId = undefined;
-    };
-    connection.onerror = () => {
-      if (source === connection) {
-        currentRunId = undefined;
-        publish("disconnect");
-      }
-    };
-    for (const name of eventNames)
-      connection.addEventListener(name, (event: MessageEvent<string>) => {
-        if (source !== connection) return;
-        try {
-          const payload = JSON.parse(event.data);
-          if (name === "server-run") currentRunId = payload.id;
-          publish(name, payload);
-          if (name === "server-run") {
-            publish("connect");
-            if (desiredScreenSeat) syncScreenSubscription();
-          }
-        } catch (error) {
-          console.error("Invalid dashboard event", name, error);
-        }
-      });
+    if (realtimeEnabled) return;
+    realtimeEnabled = true;
+    connectRealtime();
   },
   disconnect() {
-    stopRemotePolling?.();
-    stopRemotePolling = null;
-    stopRemoteScreenPolling?.();
-    stopRemoteScreenPolling = null;
-    remoteScreenSeat = null;
-    source?.close();
-    source = null;
-    screenSource?.close();
-    screenSource = null;
+    realtimeEnabled = false;
+    clearTimeout(reconnectTimer);
+    clearTimeout(socketWatchdog);
+    const socket = realtimeSocket;
+    realtimeSocket = null;
+    socket?.close();
+    stopPolling?.();
+    stopPolling = null;
+    stopScreen();
     desiredScreenSeat = null;
     currentRunId = undefined;
+    activeTransport = undefined;
+    reconnectFailures = 0;
+    disconnectedNotified = false;
   },
 };
+
+function scheduleReconnect() {
+  if (!realtimeEnabled) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(
+    connectRealtime,
+    retryInterval(2500, ++reconnectFailures),
+  );
+}
+
+// 재연결 후보는 초기 상태를 모두 받은 뒤에만 기존 폴링을 대체한다.
+function connectRealtime() {
+  if (!realtimeEnabled || realtimeSocket) return;
+  const url = new URL("/api/dashboard/socket", window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("studentDelta", "1");
+  let socket: WebSocket;
+  try {
+    socket = new WebSocket(url);
+  } catch {
+    connectFallback();
+    scheduleReconnect();
+    return;
+  }
+  realtimeSocket = socket;
+  let ready = false;
+  let initialRunId: string | undefined;
+  const initialEvents: DashboardEvent[] = [];
+  const fail = () => {
+    if (realtimeSocket !== socket) return;
+    clearTimeout(socketWatchdog);
+    realtimeSocket = null;
+    socket.close();
+    // 연결 후보 실패만으로 정상 폴링 상태를 초기화하지 않는다.
+    if (activeTransport === "socket" || !currentRunId) markDisconnected();
+    connectFallback();
+    scheduleReconnect();
+  };
+  const resetWatchdog = (delay: number) => {
+    clearTimeout(socketWatchdog);
+    socketWatchdog = setTimeout(fail, delay);
+  };
+  resetWatchdog(5000);
+  socket.onmessage = (message) => {
+    if (realtimeSocket !== socket) return;
+    let incoming: DashboardEvent;
+    try {
+      incoming = JSON.parse(message.data);
+    } catch {
+      return;
+    }
+    if (incoming.event === "realtime:heartbeat") {
+      if (ready) resetWatchdog(40000);
+      return;
+    }
+    if (!ready) {
+      if (incoming.event === "realtime:ready") {
+        const allReceived = INITIAL_EVENTS.every((name) =>
+          initialEvents.some(({ event }) => event === name),
+        );
+        if (!initialRunId || !allReceived) return fail();
+        ready = true;
+        reconnectFailures = 0;
+        resetWatchdog(40000);
+        stopPolling?.();
+        stopPolling = null;
+        replaceState(initialRunId, initialEvents, "socket");
+        initialEvents.length = 0;
+        return;
+      }
+      if (!eventNames.has(incoming.event)) return;
+      if (incoming.event === "server-run") {
+        initialRunId = (incoming.payload as { id?: string } | null)?.id;
+      }
+      initialEvents.push(incoming);
+      return;
+    }
+    if (eventNames.has(incoming.event)) {
+      resetWatchdog(40000);
+      publish(incoming.event, incoming.payload);
+    }
+  };
+  socket.onerror = fail;
+  socket.onclose = fail;
+}
 
 type DashboardAction =
   | "seat-layout"
@@ -127,7 +219,6 @@ type DashboardAction =
   | "help-requests/record"
   | "questions/answer"
   | "screen-share/request"
-  | "screen-share/subscribe"
   | "screen-share/signal"
   | "ping";
 type MutationResult<T> = { status: number; data: T & { error?: string } };
@@ -136,30 +227,40 @@ type MutationResult<T> = { status: number; data: T & { error?: string } };
 export async function dashboardMutation<T = Record<string, unknown>>(
   action: DashboardAction,
   body: object,
+  { signal }: { signal?: AbortSignal } = {},
 ): Promise<MutationResult<T>> {
   if (!currentRunId) throw Error("서버 실행 정보를 기다리는 중입니다.");
+  const requestRunId = currentRunId;
   const payload = JSON.stringify({
     id: crypto.randomUUID(),
     clientId,
-    runId: currentRunId,
+    runId: requestRunId,
     body,
   });
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // 시그널링은 화면 공유 자체의 조회 루프에서 재시도한다.
+  const maxAttempts = action === "screen-share/signal" ? 1 : 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    signal?.throwIfAborted();
+    // 새 서버 실행이 확인되면 이전 실행의 변경 요청을 재전송하지 않는다.
+    if (currentRunId && currentRunId !== requestRunId)
+      throw Error("서버 실행이 변경되었습니다. 다시 요청하세요.");
     try {
       const response = await fetch(`/api/dashboard/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: payload,
-        signal: AbortSignal.timeout(10000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
+          : AbortSignal.timeout(10000),
         redirect: "error",
       });
       if (
-        attempt < 2 &&
+        attempt < maxAttempts - 1 &&
         [408, 425, 429, 500, 502, 503, 504].includes(response.status)
       ) {
         const retryAfter = response.headers.get("Retry-After");
         await response.body?.cancel();
-        await waitRetry(attempt, retryAfter);
+        await waitRetry(attempt, retryAfter, signal);
         continue;
       }
       let data;
@@ -169,16 +270,28 @@ export async function dashboardMutation<T = Record<string, unknown>>(
         if (response.ok) throw error;
         data = { error: `HTTP ${response.status}` };
       }
+      signal?.throwIfAborted();
+      if (currentRunId && currentRunId !== requestRunId)
+        throw Error("서버 실행이 변경되었습니다. 다시 요청하세요.");
       return { status: response.status, data };
     } catch (error) {
-      if (attempt === 2) throw error;
-      await waitRetry(attempt);
+      if (
+        signal?.aborted ||
+        attempt === maxAttempts - 1 ||
+        (currentRunId && currentRunId !== requestRunId)
+      )
+        throw error;
+      await waitRetry(attempt, null, signal);
     }
   }
   throw Error("서버 응답을 확인하지 못했습니다.");
 }
 
-function waitRetry(attempt: number, retryAfter?: string | null) {
+function waitRetry(
+  attempt: number,
+  retryAfter?: string | null,
+  signal?: AbortSignal,
+) {
   const base = 1000 * 2 ** attempt;
   const seconds = Number(retryAfter);
   const requested =
@@ -187,82 +300,38 @@ function waitRetry(attempt: number, retryAfter?: string | null) {
       : Number.isFinite(seconds)
         ? seconds * 1000
         : Math.max(0, Date.parse(retryAfter) - Date.now()) || 0;
-  return new Promise((resolve) =>
-    setTimeout(
-      resolve,
-      Math.max(
-        base / 2 + (Math.random() * base) / 2,
-        Math.min(requested, 300000),
-      ),
-    ),
+  const delay = Math.max(
+    base / 2 + (Math.random() * base) / 2,
+    Math.min(requested, 300000),
   );
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }
 
-let screenSubscriptionQueue = Promise.resolve();
+// 기존 프레임 API도 로컬·원격에서 같은 방식으로 처리한다.
 function syncScreenSubscription() {
-  const connection = screenSource;
-  screenSubscriptionQueue = screenSubscriptionQueue
-    .then(async () => {
-      if (
-        !connection ||
-        connection !== screenSource ||
-        !desiredScreenSeat ||
-        !currentRunId ||
-        connection.readyState !== EventSource.OPEN
-      )
-        return;
-      await dashboardMutation("screen-share/subscribe", {
-        seatId: desiredScreenSeat,
-      });
-    })
-    .catch(() => {
-      /* 다음 연결에서 화면 선택을 다시 동기화한다. */
-    });
+  if (desiredScreenSeat === subscribedScreenSeat && stopScreenPolling) return;
+  stopScreen();
+  if (!desiredScreenSeat || !currentRunId) return;
+  subscribedScreenSeat = desiredScreenSeat;
+  stopScreenPolling = startScreenPolling(
+    desiredScreenSeat,
+    (frame) => publish("screen:frame", frame),
+    () => publish("screen:disconnect"),
+  );
 }
 
 export function subscribeScreen(seatId: string | null) {
   desiredScreenSeat = seatId;
-  if (remoteDashboard) {
-    if (seatId === remoteScreenSeat && stopRemoteScreenPolling) return;
-    stopRemoteScreenPolling?.();
-    stopRemoteScreenPolling = null;
-    remoteScreenSeat = null;
-    if (seatId && currentRunId) {
-      remoteScreenSeat = seatId;
-      stopRemoteScreenPolling = startScreenPolling(
-        seatId,
-        (frame) => publish("screen:frame", frame),
-        () => publish("screen:disconnect"),
-      );
-    }
-    return;
-  }
-  if (!seatId) {
-    screenSource?.close();
-    screenSource = null;
-    return;
-  }
-  if (!screenSource) {
-    const connection = new EventSource(
-      `/api/dashboard/events?clientId=${encodeURIComponent(clientId)}&channel=screen`,
-    );
-    screenSource = connection;
-    connection.addEventListener("screen:ready", () => {
-      if (screenSource === connection) syncScreenSubscription();
-    });
-    connection.addEventListener(
-      "screen:frame",
-      (event: MessageEvent<string>) => {
-        if (screenSource !== connection) return;
-        try {
-          publish("screen:frame", JSON.parse(event.data));
-        } catch {
-          /* 잘못된 화면 프레임은 건너뛴다. */
-        }
-      },
-    );
-    connection.onerror = () => {
-      if (screenSource === connection) publish("screen:disconnect");
-    };
-  } else syncScreenSubscription();
+  syncScreenSubscription();
 }

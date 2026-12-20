@@ -1,3 +1,4 @@
+import { stunIceServers } from "../utils/stunIceServers";
 import { dashboardMutation } from "../../../shared/dashboardEvents";
 import { useEffect, useRef, useState } from "react";
 import { Maximize2, MonitorUp } from "lucide-react";
@@ -6,10 +7,12 @@ export default function ScreenSharePanel({
   seatId,
   sessionId,
   available,
+  controlConnected,
 }: {
   seatId: string;
   sessionId?: string;
   available: boolean;
+  controlConnected: boolean;
 }) {
   const [frame, setFrame] = useState<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -25,42 +28,106 @@ export default function ScreenSharePanel({
   useEffect(() => {
     if (!available) return;
     let cancelled = false;
+    // 좌석 변경 시 진행 중인 시그널링 조회와 대기 중인 재시도를 함께 취소한다.
+    const signalingController = new AbortController();
     let connection: RTCPeerConnection | null = null;
     let shareId: string | null = null;
     let timer: ReturnType<typeof setTimeout>;
     let offer: RTCSessionDescriptionInit | null = null;
+    let connectionId = crypto.randomUUID();
+    let trickle = false;
+    let localCandidates: RTCIceCandidateInit[] = [];
+    let appliedCandidates = 0;
+    let sentCandidates = 0;
+    let localIceComplete = false;
+    let sentIceComplete = false;
+    let appliedIceComplete = false;
     let offeredAt = 0;
     let attempts = 0;
     let signalingFailures = 0;
+    let lastConfirmedAt = Date.now();
+    let idleSignaling = true;
     let disconnectedAt = 0;
     let nextAttemptAt = 0;
-    // 연결 실패 후에는 느린 상태 조회만 유지하여 새 공유 세션을 감지한다.
+    // 연속 실패 후에는 재시도 간격을 늘려 같은 공유 세션도 복구한다.
     let exhausted = false;
     let stopIceGathering: (() => void) | undefined;
     const reset = () => {
       stopIceGathering?.();
+      if (connection && shareId) {
+        void dashboardMutation("screen-share/signal", {
+          seatId,
+          sessionId,
+          shareId,
+          connectionId,
+          close: true,
+        }).catch(() => {});
+      }
       connection?.close();
       connection = null;
+      connectionId = crypto.randomUUID();
       offer = null;
+      localCandidates = [];
+      appliedCandidates = 0;
+      sentCandidates = 0;
+      localIceComplete = sentIceComplete = appliedIceComplete = false;
+      trickle = false;
       disconnectedAt = 0;
       setFrame(null);
     };
     async function poll() {
       try {
+        const outgoingCandidates =
+          trickle && shareId && offer && localCandidates.length > sentCandidates
+            ? localCandidates.slice(sentCandidates)
+            : [];
+        const outgoingComplete =
+          trickle && localIceComplete && !sentIceComplete;
         const result = await dashboardMutation<{
           shareId: string | null;
           answer?: RTCSessionDescriptionInit;
           iceServers?: RTCIceServer[];
           requestState?: string | null;
           viewerRegistered?: boolean;
-        }>("screen-share/signal", { seatId, sessionId });
+          trickle?: boolean;
+          answerCandidates?: RTCIceCandidateInit[];
+          answerIceComplete?: boolean;
+        }>(
+          "screen-share/signal",
+          {
+            seatId,
+            sessionId,
+            connectionId,
+            ...((outgoingCandidates.length || outgoingComplete) && offer
+              ? {
+                  shareId,
+                  offerSdp: offer.sdp,
+                  candidates: outgoingCandidates,
+                  iceComplete: outgoingComplete,
+                }
+              : {}),
+          },
+          { signal: signalingController.signal },
+        );
         if (cancelled) return;
+        if ([401, 403, 404, 409, 410].includes(result.status)) {
+          reset();
+          shareId = null;
+          setMessage("화면 공유 세션을 다시 확인하는 중입니다.");
+          return;
+        }
         if (result.status !== 200) throw Error("시그널링 연결 실패");
+        sentCandidates += outgoingCandidates.length;
+        if (outgoingComplete) sentIceComplete = true;
         if (signalingFailures > 0 && !exhausted) {
           setFailed(false);
           setMessage("");
         }
         signalingFailures = 0;
+        lastConfirmedAt = Date.now();
+        idleSignaling =
+          !result.data.shareId &&
+          !["pending", "accepted"].includes(result.data.requestState ?? "");
         setPending(
           !result.data.shareId &&
             ["pending", "accepted"].includes(result.data.requestState ?? ""),
@@ -104,6 +171,10 @@ export default function ScreenSharePanel({
           (connection.connectionState !== "connected" &&
             connection.connectionState !== "disconnected" &&
             Date.now() - offeredAt > 35000);
+        if (exhausted && Date.now() >= nextAttemptAt) {
+          exhausted = false;
+          attempts = 0;
+        }
         if (
           shareId &&
           !exhausted &&
@@ -113,9 +184,13 @@ export default function ScreenSharePanel({
           if (attempts >= 3) {
             reset();
             exhausted = true;
+            nextAttemptAt = Date.now() + 60000;
             setFailed(true);
+            console.warn(
+              "LCT: WebRTC direct connection failed after 3 attempts",
+            );
             setMessage(
-              "화면 공유 연결 실패. 네트워크 또는 TURN 설정을 확인하세요.",
+              "화면 공유 직접 연결 실패. 수강생과 조교의 네트워크 상태를 확인하세요.",
             );
             return;
           }
@@ -123,11 +198,18 @@ export default function ScreenSharePanel({
           nextAttemptAt = Date.now() + 1000 * 2 ** attempts;
           reset();
           const peer = new RTCPeerConnection({
-            iceServers: result.data.iceServers ?? [
-              { urls: "stun:stun.l.google.com:19302" },
-            ],
+            iceServers: stunIceServers(result.data.iceServers),
           });
           connection = peer;
+          trickle = result.data.trickle === true;
+          if (trickle) {
+            peer.onicecandidate = ({ candidate }) => {
+              if (cancelled || connection !== peer) return;
+              if (!candidate) localIceComplete = true;
+              else if (candidate.candidate && localCandidates.length < 32)
+                localCandidates.push(candidate.toJSON());
+            };
+          }
           offeredAt = Date.now();
           peer.addTransceiver("video", { direction: "recvonly" });
           peer.onconnectionstatechange = () => {
@@ -149,29 +231,37 @@ export default function ScreenSharePanel({
             }
           };
           await peer.setLocalDescription(await peer.createOffer());
-          await new Promise<void>((resolve) => {
-            if (peer.iceGatheringState === "complete") return resolve();
-            const done = () => {
-              stopIceGathering = undefined;
-              clearTimeout(timeout);
-              peer.removeEventListener("icegatheringstatechange", check);
-              resolve();
-            };
-            const check = () => {
-              if (peer.iceGatheringState === "complete") done();
-            };
-            const timeout = setTimeout(done, 10000);
-            peer.addEventListener("icegatheringstatechange", check);
-            stopIceGathering = done;
-          });
+          // 양쪽이 지원하는 경우 SDP를 먼저 보내고 ICE 후보는 다음 조회에서 전달한다.
+          if (!trickle)
+            await new Promise<void>((resolve) => {
+              if (peer.iceGatheringState === "complete") return resolve();
+              const done = () => {
+                stopIceGathering = undefined;
+                clearTimeout(timeout);
+                peer.removeEventListener("icegatheringstatechange", check);
+                resolve();
+              };
+              const check = () => {
+                if (peer.iceGatheringState === "complete") done();
+              };
+              const timeout = setTimeout(done, 10000);
+              peer.addEventListener("icegatheringstatechange", check);
+              stopIceGathering = done;
+            });
           if (cancelled || connection !== peer) return;
           offer = peer.localDescription?.toJSON() ?? null;
-          const sent = await dashboardMutation("screen-share/signal", {
-            seatId,
-            sessionId,
-            shareId,
-            offer,
-          });
+          const sent = await dashboardMutation(
+            "screen-share/signal",
+            {
+              seatId,
+              sessionId,
+              shareId,
+              connectionId,
+              trickle,
+              offer,
+            },
+            { signal: signalingController.signal },
+          );
           if (cancelled) return;
           if (sent.status !== 200) throw Error("공유 연결 요청 실패");
         } else if (
@@ -181,13 +271,33 @@ export default function ScreenSharePanel({
         ) {
           await connection.setRemoteDescription(result.data.answer);
         }
+        if (connection?.remoteDescription && trickle) {
+          const peer = connection;
+          const candidates = result.data.answerCandidates ?? [];
+          for (; appliedCandidates < candidates.length; appliedCandidates++) {
+            if (cancelled || connection !== peer) return;
+            await peer
+              .addIceCandidate(candidates[appliedCandidates])
+              .catch(() => {});
+          }
+          if (
+            result.data.answerIceComplete &&
+            !appliedIceComplete &&
+            !cancelled &&
+            connection === peer
+          ) {
+            await peer.addIceCandidate(null).catch(() => {});
+            appliedIceComplete = true;
+          }
+        }
       } catch {
         if (!cancelled) {
           signalingFailures++;
-          // HTTP 장애만으로 정상적인 P2P 영상 연결을 종료하지 않는다.
+          // 제어 채널 단절은 잠시 허용하되 인증 상태를 장시간 확인할 수 없으면 종료한다.
           if (
-            connection?.connectionState !== "connected" &&
-            connection?.connectionState !== "disconnected"
+            Date.now() - lastConfirmedAt >= 30000 ||
+            (connection?.connectionState !== "connected" &&
+              connection?.connectionState !== "disconnected")
           )
             reset();
           if (!exhausted) setMessage("화면 공유 연결을 복구하는 중입니다.");
@@ -197,27 +307,28 @@ export default function ScreenSharePanel({
           timer = setTimeout(
             poll,
             signalingFailures
-              ? Math.min(1000 * 2 ** Math.min(signalingFailures, 4), 10000)
+              ? Math.min(1000 * 2 ** Math.min(signalingFailures, 4), 10000) *
+                  (0.75 + Math.random() * 0.25)
               : exhausted
                 ? 10000
-                : 1000,
+                : idleSignaling
+                  ? 3000
+                  : connection?.connectionState === "connected"
+                    ? 2000
+                    : 1000,
           );
       }
     }
     void poll();
     return () => {
       cancelled = true;
+      signalingController.abort();
       clearTimeout(timer);
       reset();
-      void dashboardMutation("screen-share/signal", {
-        seatId,
-        sessionId,
-        shareId,
-        close: true,
-      }).catch(() => {});
     };
   }, [seatId, sessionId, available, retryVersion]);
   async function requestShare() {
+    if (!controlConnected) return;
     setRequesting(true);
     try {
       const response = await dashboardMutation("screen-share/request", {
@@ -303,7 +414,7 @@ export default function ScreenSharePanel({
               type="button"
               className="lct-share-request"
               onClick={requestShare}
-              disabled={requesting}
+              disabled={requesting || !controlConnected}
             >
               {requesting
                 ? "처리 중"
@@ -314,7 +425,7 @@ export default function ScreenSharePanel({
           )}
         </div>
       )}
-      {failed && (
+      {failed && controlConnected && (
         <button
           type="button"
           onClick={() => {

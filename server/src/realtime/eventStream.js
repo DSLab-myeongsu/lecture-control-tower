@@ -1,5 +1,4 @@
 export function createEventStream({
-  remotePollingEnabled = false,
   onlineQuestions,
   activityLogs,
   seatLayout,
@@ -7,6 +6,7 @@ export function createEventStream({
   helpRequests,
   students,
   log,
+  onEvent = () => {},
 }) {
   const dashboards = new Map();
   const screens = new Map();
@@ -21,21 +21,50 @@ export function createEventStream({
     }
     response.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
   };
-  // 원격 폴링은 조교별 커서만 사용한다. 느린 조교가 다른 조교의 전송을 막지 않는다.
+  // 로컬·원격 폴링은 조교별 커서만 사용한다. 느린 조교가 다른 조교의 전송을 막지 않는다.
   let revision = 0;
   let historyBytes = 0;
   const history = [];
-  function emit(event, payload) {
-    if (remotePollingEnabled && event !== "screen:ended") {
-      const data = JSON.stringify({ event, payload });
-      const bytes = Buffer.byteLength(data);
-      history.push({ revision: ++revision, data, bytes });
-      historyBytes += bytes;
-      while (history.length > 128 || historyBytes > 4 * 1024 * 1024)
-        historyBytes -= history.shift().bytes;
-    }
+  function emit(event, payload, legacyPayload) {
+    const data = JSON.stringify({ event, payload });
+    const bytes = Buffer.byteLength(data);
+    history.push({ revision: ++revision, data, bytes });
+    historyBytes += bytes;
+    while (history.length > 128 || historyBytes > 4 * 1024 * 1024)
+      historyBytes -= history.shift().bytes;
     for (const { response } of dashboards.values())
-      write(response, event, payload);
+      write(
+        response,
+        event === "students:delta" ? "students" : event,
+        event === "students:delta" ? legacyPayload : payload,
+      );
+    onEvent(event, payload, legacyPayload);
+  }
+  let previousStudents = new Map();
+  function emitStudents() {
+    // 새 대시보드는 변경된 좌석만 수신하고 구버전은 전체 목록을 유지한다.
+    const current = snapshot();
+    const nextStudents = new Map(
+      current.map((student) => [student.seatId, JSON.stringify(student)]),
+    );
+    const upsert = current.filter(
+      (student) =>
+        previousStudents.get(student.seatId) !==
+        nextStudents.get(student.seatId),
+    );
+    const remove = [...previousStudents.keys()].filter(
+      (id) => !nextStudents.has(id),
+    );
+    previousStudents = nextStudents;
+    const delta = { upsert, remove };
+    if (upsert.length || remove.length) {
+      emit("students:delta", delta, current);
+    } else {
+      // 구형 SSE 및 WebSocket 클라이언트의 전체 목록 계약만 유지한다.
+      for (const { response } of dashboards.values())
+        write(response, "students", current);
+      onEvent("students:delta", delta, current);
+    }
   }
   function initialEvents() {
     return [
@@ -47,7 +76,7 @@ export function createEventStream({
       { event: "activity-logs-changed", payload: {} },
     ];
   }
-  function poll(runId, cursor) {
+  function poll(runId, cursor, studentDelta = false) {
     const previous = Number(cursor);
     const reset =
       runId !== activityLogs.run.id ||
@@ -60,6 +89,23 @@ export function createEventStream({
       : history
           .filter((entry) => entry.revision > previous)
           .map((entry) => JSON.parse(entry.data));
+    if (
+      !reset &&
+      !studentDelta &&
+      events.some(({ event }) => event === "students:delta")
+    ) {
+      // 구버전 폴링은 최신 전체 목록 한 번으로 여러 변경을 대체한다.
+      const last = events.findLastIndex(
+        ({ event }) => event === "students:delta",
+      );
+      events[last] = { event: "students", payload: snapshot() };
+      return {
+        runId: activityLogs.run.id,
+        cursor: revision,
+        reset,
+        events: events.filter(({ event }) => event !== "students:delta"),
+      };
+    }
     return { runId: activityLogs.run.id, cursor: revision, reset, events };
   }
   function open(response, clientId, channel = "combined") {
@@ -124,6 +170,7 @@ export function createEventStream({
   return {
     open,
     emit,
+    emitStudents,
     poll,
     screenFrame,
     subscribe,

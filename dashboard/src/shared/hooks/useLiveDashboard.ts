@@ -13,6 +13,7 @@ import type {
 } from "../types/dashboard";
 
 const ACCEPTED_NOTICE_DURATION_MS = 6000;
+const EMPTY_STUDENT_STATUSES: Record<string, StudentStatus> = {};
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
@@ -37,7 +38,8 @@ export function useLiveDashboard() {
     const noticeTimers = new Set<ReturnType<typeof setTimeout>>();
     const onDisconnect = () => {
       setConnectionStatus("disconnected");
-      setStudentStatuses({});
+      // 기존 화면 공유 컴포넌트의 세션 키만 유지한다.
+      // 다른 기능에는 연결이 확인된 상태만 전달한다.
     };
     events.on("disconnect", onDisconnect);
 
@@ -73,6 +75,21 @@ export function useLiveDashboard() {
           ),
         );
         setConnectionStatus("connected");
+      },
+    );
+    events.on(
+      "students:delta",
+      (delta: {
+        upsert: (StudentStatus & { seatId: string })[];
+        remove: string[];
+      }) => {
+        setStudentStatuses((previous) => {
+          if (!delta.upsert.length && !delta.remove.length) return previous;
+          const next = { ...previous };
+          for (const seatId of delta.remove) delete next[seatId];
+          for (const student of delta.upsert) next[student.seatId] = student;
+          return next;
+        });
       },
     );
     events.on("online-questions", (questions: OnlineQuestion[]) =>
@@ -150,6 +167,7 @@ export function useLiveDashboard() {
       for (const event of [
         "seat-layout",
         "students",
+        "students:delta",
         "help-requests",
         "online-questions",
         "online-question-changed",
@@ -172,18 +190,21 @@ export function useLiveDashboard() {
     );
   }
 
+  const verifiedStudentStatuses =
+    connectionStatus === "connected" ? studentStatuses : EMPTY_STUDENT_STATUSES;
   const pendingHelpRequests = sortHelpRequests(
     helpRequests.filter(
       (request) =>
         request.status === "pending" &&
-        isCurrentHelpRequest(request, studentStatuses[request.seatId]),
+        isCurrentHelpRequest(request, verifiedStudentStatuses[request.seatId]),
     ),
   );
   return {
     onlineQuestions,
     seatLayout,
     applySavedSeatLayout,
-    studentStatuses,
+    studentStatuses: verifiedStudentStatuses,
+    lastKnownStudentStatuses: studentStatuses,
     helpRequests,
     serverRun,
     logRevision,

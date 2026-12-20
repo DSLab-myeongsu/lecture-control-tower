@@ -1,6 +1,7 @@
 const vscode = require("vscode");
 const { randomUUID } = require("node:crypto");
 const { createOfficialEvidence, fileName } = require("./officialEvidence");
+const { collectActiveTargets } = require("./activeTargets");
 const { activeUri } = require("./evidence");
 
 const MAX_PENDING_CAPTURES = 16;
@@ -88,21 +89,12 @@ function createWorkSnapshots({
   }
 
   function activeTargets() {
-    const notebookTargets = [...notebookFailures].map(([cell, failure]) => ({
-      id: failure.id,
-      kind: "notebook_error",
-      file: fileName(failure.notebook.uri),
-      cellIndex: cell.index,
-    }));
-    const closedTargets = [...closedNotebookFailures.values()].flatMap(
-      (failures) => [...failures.values()],
-    );
-    return [
-      ...diagnosticTargets.values(),
-      ...notebookTargets,
-      ...closedTargets,
-      ...evidence.activeRuntimeTargets(),
-    ].filter((target) => target.id);
+    return collectActiveTargets({
+      notebookFailures,
+      closedNotebookFailures,
+      diagnosticTargets,
+      evidence,
+    });
   }
   function selectTarget(preferred) {
     const targets = activeTargets();

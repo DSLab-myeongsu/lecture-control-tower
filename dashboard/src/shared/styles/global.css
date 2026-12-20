@@ -48,6 +48,7 @@ summary {
 }
 button:disabled {
   cursor: not-allowed;
+  opacity: 0.52;
 }
 :where(button, input, select, textarea, summary, a):focus-visible {
   outline: 2px solid var(--color-focus);
@@ -77,9 +78,6 @@ textarea::placeholder {
   *::after {
     transition: none !important;
   }
-}
-button:disabled {
-  opacity: 0.52;
 }
 :where(select, input, textarea) {
   accent-color: var(--color-primary);

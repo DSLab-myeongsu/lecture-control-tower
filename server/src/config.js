@@ -24,6 +24,9 @@ export function loadServerConfig(
   }
   return loadConfig(
     {
+      HOST: "127.0.0.1",
+      TUNNEL_PORT: "3001",
+      DASHBOARD_TUNNEL_PORT: "3002",
       ...env,
       STUDENT_ACCESS_CODE: configuredCodes.STUDENT_ACCESS_CODE,
       DASHBOARD_ACCESS_CODE: configuredCodes.DASHBOARD_ACCESS_CODE,
@@ -89,6 +92,30 @@ export function loadConfig(
     throw new Error(
       "DASHBOARD_ACCESS_CODE must differ from STUDENT_ACCESS_CODE",
     );
+  // STUN 주소만 허용하며 TURN 자격 증명이나 외부 서버 운영은 요구하지 않는다.
+  const stunUrls = [
+    ...new Set(
+      (env.STUN_URLS || "stun:stun.l.google.com:19302")
+        .split(",")
+        .map((url) => url.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const validStunUrl = (url) => {
+    const match =
+      /^stuns?:(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/i.exec(url);
+    return Boolean(
+      match &&
+      (match[1] === undefined ||
+        (Number(match[1]) >= 1 && Number(match[1]) <= 65535)),
+    );
+  };
+  if (
+    !stunUrls.length ||
+    stunUrls.length > 4 ||
+    stunUrls.some((url) => !validStunUrl(url))
+  )
+    throw new Error("STUN_URLS must contain 1–4 STUN server URLs");
   const maxConcurrentUploads = Number(env.MAX_CONCURRENT_UPLOADS || 4);
   if (
     !Number.isInteger(maxConcurrentUploads) ||
@@ -119,6 +146,7 @@ export function loadConfig(
     dashboardAccessCode,
     studentAccessCode,
     resetSeatLayout: env.RESET_SEAT_LAYOUT === "1",
+    stunUrls,
     maxConcurrentUploads,
     maxConcurrentCommits,
     allowExternalHttp: env.ALLOW_EXTERNAL_HTTP === "1",

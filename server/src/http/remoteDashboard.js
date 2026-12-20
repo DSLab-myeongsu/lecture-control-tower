@@ -1,3 +1,4 @@
+import { randomBytes, createHmac } from "node:crypto";
 import {
   createAuthRateLimit,
   authenticationSource,
@@ -7,7 +8,7 @@ import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { matchesSecret } from "../services/studentAuth.js";
-import { sendJson } from "./json.js";
+import { sendJson, readBinary } from "./json.js";
 
 const loopback = /^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/;
 const defaultDist = fileURLToPath(
@@ -24,7 +25,7 @@ const mimeTypes = {
 };
 
 // 전용 루프백 리스너에서만 HTTPS 전달 헤더를 신뢰하고, 학생 인증과 구분한다.
-export function authorizeRemoteDashboard(request, response, accessCode, isApi) {
+function validateDashboardRequest(request, response, isApi) {
   response.setHeader("Cache-Control", "private, no-store");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
@@ -37,7 +38,7 @@ export function authorizeRemoteDashboard(request, response, accessCode, isApi) {
     return false;
   }
 
-  // 브라우저의 Basic 인증을 이용하므로 타 사이트에서 시작된 API 요청을 차단한다.
+  // 쿠키 인증을 이용하므로 타 사이트에서 시작된 API 요청을 차단한다.
   const origin = request.headers.origin;
   const fetchSite = request.headers["sec-fetch-site"];
   const expectedOrigin = `https://${request.headers.host}`;
@@ -52,32 +53,72 @@ export function authorizeRemoteDashboard(request, response, accessCode, isApi) {
     return false;
   }
 
-  const encoded = /^Basic ([A-Za-z0-9+/=]+)$/i.exec(
-    request.headers.authorization ?? "",
-  )?.[1];
-  const credentials = encoded
-    ? Buffer.from(encoded, "base64").toString("utf8")
-    : "";
+  return true;
+}
+
+// 서버 재실행 시 기존 인증 쿠키를 무효화한다.
+const sessionKey = randomBytes(32);
+const cookieName = "__Host-lct-dashboard";
+const sessionToken = (accessCode) =>
+  createHmac("sha256", sessionKey).update(accessCode).digest("hex");
+
+function loginPage(response, status = 200, message = "") {
+  response.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy":
+      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  });
+  response.end(
+    `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lecture Control Tower</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f6f9;color:#172033;font:16px system-ui,sans-serif}main{box-sizing:border-box;width:min(400px,92vw);padding:32px;background:white;border:1px solid #dce1e8;border-radius:12px}h1{font-size:22px;margin:0 0 24px}label{display:block;font-size:14px;margin-bottom:8px}input,button{box-sizing:border-box;width:100%;padding:12px;border-radius:6px;font:inherit}input{border:1px solid #aab4c2}button{margin-top:16px;border:0;background:#2459ad;color:white;cursor:pointer}p{color:#b42318;font-size:14px}</style><main><h1>조교 대시보드</h1><form method="post" action="/dashboard-login"><label for="accessCode">접속 코드</label><input id="accessCode" name="accessCode" type="password" required autofocus autocomplete="current-password"><button type="submit">접속</button>${message ? `<p role="alert">${message}</p>` : ""}</form></main></html>`,
+  );
+}
+
+export async function loginRemoteDashboard(request, response, accessCode) {
+  if (!validateDashboardRequest(request, response, false)) return;
+  if (request.method !== "POST")
+    return sendJson(response, 405, { error: "Method not allowed" });
   const source = authenticationSource(request, true);
   const retryAfter = accessAttempts.retryAfter(source);
   if (retryAfter) {
     response.setHeader("Retry-After", String(retryAfter));
-    sendJson(response, 429, { error: "Too many authentication attempts" });
-    return false;
+    return loginPage(response, 429, "잠시 후 다시 시도하세요.");
   }
-  if (
-    !credentials.startsWith("ta:") ||
-    !matchesSecret(credentials.slice(3), accessCode)
-  ) {
+  const body = await readBinary(
+    request,
+    Math.max(8192, Buffer.byteLength(accessCode) * 3 + 64),
+  );
+  const submittedCode = new URLSearchParams(body.toString("utf8")).get(
+    "accessCode",
+  );
+  if (!matchesSecret(submittedCode, accessCode)) {
     accessAttempts.fail(source);
-    response.setHeader(
-      "WWW-Authenticate",
-      'Basic realm="Lecture Control Tower TA", charset="UTF-8"',
-    );
-    sendJson(response, 401, { error: "Dashboard authentication required" });
-    return false;
+    return loginPage(response, 401, "접속 코드가 올바르지 않습니다.");
   }
-  return true;
+  response.writeHead(303, {
+    Location: "/",
+    "Set-Cookie": `${cookieName}=${sessionToken(accessCode)}; Path=/; Secure; HttpOnly; SameSite=Strict`,
+  });
+  response.end();
+}
+
+export function authorizeRemoteDashboard(request, response, accessCode, isApi) {
+  if (!validateDashboardRequest(request, response, isApi)) return false;
+  const token = (request.headers.cookie ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${cookieName}=`))
+    ?.slice(cookieName.length + 1);
+  if (matchesSecret(token, sessionToken(accessCode))) return true;
+  if (
+    !isApi &&
+    request.method === "GET" &&
+    ["/", "/index.html"].includes(
+      new URL(request.url, "http://localhost").pathname,
+    )
+  )
+    loginPage(response);
+  else sendJson(response, 401, { error: "Dashboard authentication required" });
+  return false;
 }
 
 // Vite 빌드 결과만 제공한다. 소스, .env, 로그 및 학생 데이터 디렉터리는 정적 경로에 포함하지 않는다.

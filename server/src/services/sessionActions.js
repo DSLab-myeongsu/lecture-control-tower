@@ -1,18 +1,3 @@
-// TURN은 운영자가 설정한 경우에만 사용한다. 자격 증명은 인증된 공유 참여자에게만 전달한다.
-function screenIceServers() {
-  const servers = [{ urls: "stun:stun.l.google.com:19302" }];
-  if (
-    process.env.TURN_URL &&
-    process.env.TURN_USERNAME &&
-    process.env.TURN_CREDENTIAL
-  )
-    servers.push({
-      urls: process.env.TURN_URL,
-      username: process.env.TURN_USERNAME,
-      credential: process.env.TURN_CREDENTIAL,
-    });
-  return servers;
-}
 import {
   issueSession,
   sessionToken,
@@ -38,13 +23,24 @@ function revokeAnalysisConsent(student) {
   student.aiResults?.clear();
 }
 
-const SCREEN_VIEWER_TIMEOUT_MS = 120_000;
+// 화면 공유 참여자는 서버에서 제공하는 공용 STUN 설정만 사용한다.
+function screenIceServers(stunUrls) {
+  return stunUrls.map((url) => ({ urls: url }));
+}
+
+import {
+  pruneScreenViewers,
+  closeScreenViewer,
+  registerScreenViewer,
+  mergeIceCandidates,
+} from "./screenSignaling.js";
 const MAX_SCREEN_FRAME_LENGTH = 900_000;
 const MAX_SCREEN_FRAME_BODY_BYTES = MAX_SCREEN_FRAME_LENGTH + 8192;
 const reply = (status, data) => ({ status, data });
 
 // 통신 방식과 독립적으로 수강생 및 조교의 업무 요청을 처리한다.
 export function createSessionActions({
+  stunUrls = ["stun:stun.l.google.com:19302"],
   onlineQuestions,
   students,
   recoverableStudents,
@@ -64,6 +60,7 @@ export function createSessionActions({
   removeStudent,
   notify,
   screenFrame,
+  wakeStudent = () => {},
 }) {
   return async function handleAction({
     role,
@@ -122,33 +119,58 @@ export function createSessionActions({
         const { id, text } = readBody(16384);
         const result = onlineQuestions.answer(id, text);
         if (result.error) return reply(result.status, { error: result.error });
-        notify("online-question-changed", result.question);
+        if (!result.replayed) {
+          notify("online-question-changed", result.question);
+          wakeStudent(students.get(result.question.seatId));
+        }
         return reply(200, { question: result.question });
       }
-      // HTTP에는 SDP만 전달하고 영상은 직접 전송한다.
+      // HTTP에는 SDP와 ICE 후보만 전달하고 영상은 직접 전송한다.
       if (actionKey === "dashboard/screen-share/signal") {
-        const { seatId, viewerId, offer, close, sessionId, shareId } =
-          readBody(131072);
+        const {
+          seatId,
+          viewerId,
+          connectionId,
+          offer,
+          close,
+          sessionId,
+          shareId,
+          trickle,
+          candidates,
+          iceComplete,
+          offerSdp,
+        } = readBody(131072);
+        if (
+          connectionId !== undefined &&
+          (typeof connectionId !== "string" ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(
+              connectionId,
+            ))
+        )
+          return reply(400, { error: "Invalid connection ID" });
+        const viewerKey = connectionId
+          ? `${viewerId}:${connectionId}`
+          : viewerId;
         const student = students.get(seatId);
         const share = student?.screenShare;
         if (
-          (sessionId || offer || close) &&
+          (sessionId || offer || close || candidates || iceComplete) &&
           sessionId !== student?.telemetrySessionId
         )
           return reply(409, { error: "Session changed" });
-        if ((offer || close) && shareId !== share?.id)
+        if (
+          (offer || close || candidates || iceComplete) &&
+          shareId !== share?.id
+        )
           return reply(409, { error: "Share changed" });
         if (!share)
           return reply(200, {
             shareId: null,
             requestState: student?.screenShareRequestState ?? null,
           });
-        const viewers = (share.viewers ??= new Map());
-        for (const [id, viewer] of viewers)
-          if (Date.now() - viewer.updatedAt > SCREEN_VIEWER_TIMEOUT_MS)
-            viewers.delete(id);
+        const { viewers } = pruneScreenViewers(share);
         if (close) {
-          viewers.delete(viewerId);
+          closeScreenViewer(share, viewerKey, Boolean(connectionId));
           return reply(200, { ok: true });
         }
         if (offer) {
@@ -158,17 +180,32 @@ export function createSessionActions({
             offer.sdp.length > 100000
           )
             return reply(400, { error: "Invalid offer" });
-          if (!viewers.has(viewerId) && viewers.size >= 16)
-            return reply(429, { error: "Too many viewers" });
-          viewers.set(viewerId, { offer, answer: null, updatedAt: Date.now() });
+          const status = registerScreenViewer(share, viewerKey, offer, trickle);
+          if (status !== 200)
+            return reply(status, {
+              error: status === 429 ? "Too many viewers" : "Viewer closed",
+            });
         }
-        const viewer = viewers.get(viewerId);
-        if (viewer) viewer.updatedAt = Date.now();
+        const viewer = viewers.get(viewerKey);
+        if (viewer) {
+          viewer.updatedAt = Date.now();
+          if (viewer.trickle && offerSdp === viewer.offer.sdp) {
+            mergeIceCandidates(viewer.offerCandidates, candidates);
+            if (iceComplete === true) viewer.offerIceComplete = true;
+          }
+        }
         return reply(200, {
           shareId: share.id,
           answer: viewer?.answer ?? null,
           viewerRegistered: !!viewer,
-          iceServers: screenIceServers(),
+          trickle: share.trickle === true,
+          ...(viewer?.trickle
+            ? {
+                answerCandidates: viewer.answerCandidates,
+                answerIceComplete: viewer.answerIceComplete === true,
+              }
+            : {}),
+          iceServers: screenIceServers(stunUrls),
         });
       }
       if (actionKey === "dashboard/screen-share/request") {
@@ -190,6 +227,7 @@ export function createSessionActions({
           student.acceptedScreenShareInvite = null;
           student.screenShareRequestState = "cancelled";
           student.screenShareRequestExpiresAt = null;
+          wakeStudent(student);
           return reply(200, { ok: true });
         }
         if (student.screenShare)
@@ -203,6 +241,7 @@ export function createSessionActions({
         student.screenShareInvite = randomUUID();
         student.screenShareRequestExpiresAt = Date.now() + 120000;
         student.screenShareRequestState = "pending";
+        wakeStudent(student);
 
         return reply(200, { ok: true });
       }
@@ -212,14 +251,23 @@ export function createSessionActions({
             error: "Secure screen share transport required",
           });
         const action = actionKey.split("/").at(-1);
-        const { seatId, clientId, shareId, frame, invite, answers, accepted } =
-          readBody(
-            action === "signal"
-              ? 131072
-              : action === "frame"
-                ? MAX_SCREEN_FRAME_BODY_BYTES
-                : 8192,
-          );
+        const {
+          seatId,
+          clientId,
+          shareId,
+          frame,
+          invite,
+          answers,
+          accepted,
+          trickle,
+          candidateUpdates,
+        } = readBody(
+          action === "signal"
+            ? 131072
+            : action === "frame"
+              ? MAX_SCREEN_FRAME_BODY_BYTES
+              : 8192,
+        );
         const student = students.get(seatId);
         if (
           !student ||
@@ -267,11 +315,12 @@ export function createSessionActions({
             id: randomUUID(),
             updatedAt: Date.now(),
             frame: null,
+            trickle: trickle === true,
           };
 
           return reply(200, {
             shareId: student.screenShare.id,
-            iceServers: screenIceServers(),
+            iceServers: screenIceServers(stunUrls),
           });
         }
         const share = student.screenShare;
@@ -279,12 +328,9 @@ export function createSessionActions({
           return reply(409, { error: "Share ended" });
         if (action === "signal") {
           share.updatedAt = Date.now();
-          const viewers = (share.viewers ??= new Map());
-          for (const [id, viewer] of viewers)
-            if (Date.now() - viewer.updatedAt > SCREEN_VIEWER_TIMEOUT_MS)
-              viewers.delete(id);
+          const { viewers } = pruneScreenViewers(share);
           for (const entry of Array.isArray(answers) ? answers : []) {
-            const viewer = viewers.get(entry.viewerId);
+            const viewer = viewers.get(entry?.viewerId);
             if (
               viewer &&
               entry.answer?.type === "answer" &&
@@ -294,11 +340,27 @@ export function createSessionActions({
             )
               viewer.answer = entry.answer;
           }
+          for (const entry of Array.isArray(candidateUpdates)
+            ? candidateUpdates
+            : []) {
+            const viewer = viewers.get(entry?.viewerId);
+            if (viewer?.trickle && entry.offerSdp === viewer.offer.sdp) {
+              mergeIceCandidates(viewer.answerCandidates, entry.candidates);
+              if (entry.iceComplete === true) viewer.answerIceComplete = true;
+            }
+          }
           return reply(200, {
             viewers: [...viewers].map(([viewerId, viewer]) => ({
               viewerId,
               offer: viewer.offer,
               answered: !!viewer.answer,
+              ...(viewer.trickle
+                ? {
+                    trickle: true,
+                    offerCandidates: viewer.offerCandidates,
+                    offerIceComplete: viewer.offerIceComplete === true,
+                  }
+                : {}),
             })),
           });
         }
@@ -341,6 +403,7 @@ export function createSessionActions({
         if (result.error) return reply(result.status, { error: result.error });
         notify("seat-layout", result.layout);
         broadcastStudents();
+        for (const student of students.values()) wakeStudent(student);
         log("info", "seat_layout_updated", {
           revision: result.layout.revision,
           seats: result.layout.seatPositions.length,
@@ -503,6 +566,7 @@ export function createSessionActions({
             lectureId,
             layoutGeneration,
             sessionToken: sessionToken(existing),
+            screenShareId: existing.screenShare?.id ?? null,
             binaryChunks: true,
             heartbeatPingAck: true,
             heartbeatTelemetry: true,
@@ -587,6 +651,7 @@ export function createSessionActions({
           lectureId,
           layoutGeneration,
           sessionToken: sessionToken(student),
+          screenShareId: student.screenShare?.id ?? null,
           binaryChunks: true,
           heartbeatPingAck: true,
           heartbeatTelemetry: true,
@@ -901,6 +966,7 @@ export function createSessionActions({
           });
         broadcastHelpRequests();
         broadcastStudents();
+        wakeStudent(students.get(result.request.seatId));
         const logsChanged = flushHelpActivity();
         // 이전 실행의 기록은 별도 조회이므로 로그 장애 중에도 화면을 갱신할 수 있게 한다.
         if (runId !== activityLogs.run.id && !logsChanged)
@@ -934,6 +1000,7 @@ export function createSessionActions({
         student.pendingPing = randomUUID();
         student.lastPingAt = null;
         broadcastStudents();
+        wakeStudent(student);
         return reply(200, { ok: true });
       }
       return reply(404, { error: "Not found" });

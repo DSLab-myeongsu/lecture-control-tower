@@ -1,10 +1,13 @@
 import { ClipboardList, RefreshCw, Download } from "lucide-react";
 import { useEffect, useState } from "react";
+import {
+  dashboardReadSignal,
+  LOG_EXPORT_TIMEOUT_MS,
+} from "../../shared/dashboardReadTimeout";
 import type { useLiveDashboard } from "../../shared/hooks/useLiveDashboard";
 import type {
   ActivityLogPage,
   ActivityLogType,
-  ServerRun,
 } from "../../shared/types/dashboard";
 const EVENT_LABELS: Record<ActivityLogType, string> = {
   student_connected: "수강생 연결",
@@ -20,14 +23,11 @@ const EMPTY_SUMMARY = {
   questions: 0,
   warnings: 0,
 };
-const DEFAULT_FILTERS = { type: "all", level: "all", seat: "", search: "" };
+const DEFAULT_FILTERS = { type: "all", level: "all", seat: "" };
 type Props = Pick<
   ReturnType<typeof useLiveDashboard>,
   "logRevision" | "connectionStatus" | "serverRun"
 >;
-
-const getLectureName = (run?: ServerRun | null) =>
-  run?.lectureName ?? run?.lectureId ?? "";
 
 function createFilterParams(filters: typeof DEFAULT_FILTERS) {
   const params = new URLSearchParams({
@@ -35,7 +35,6 @@ function createFilterParams(filters: typeof DEFAULT_FILTERS) {
     level: filters.level,
   });
   if (filters.seat) params.set("seat", String(Number(filters.seat)));
-  if (filters.search.trim()) params.set("search", filters.search.trim());
   return params;
 }
 
@@ -44,20 +43,13 @@ export default function ActivityLogsPage({
   connectionStatus,
   serverRun,
 }: Props) {
-  const [runs, setRuns] = useState<ServerRun[]>([]);
-  const [lectureName, setLectureName] = useState("");
-  const [runId, setRunId] = useState("");
-  const selectedRunId = runId || serverRun?.id || "";
-  const selectedLecture =
-    lectureName ||
-    getLectureName(runs.find((run) => run.id === selectedRunId)) ||
-    getLectureName(serverRun);
+  const selectedRunId = serverRun?.id || "";
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState(DEFAULT_FILTERS);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(30);
   const [refreshRevision, setRefreshRevision] = useState(0);
-  const [result, setResult] = useState<ActivityLogPage | null>(null);
+  const [storedResult, setResult] = useState<ActivityLogPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -69,26 +61,8 @@ export default function ActivityLogsPage({
   useEffect(() => {
     if (connectionStatus !== "connected" || !serverRun) return;
     const controller = new AbortController();
-    fetch("/api/dashboard/logs/runs", { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw Error("Run lookup failed");
-        return response.json();
-      })
-      .then((data) => {
-        if (!controller.signal.aborted) setRuns(data.runs);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError("서버 실행 이력 조회 실패");
-      });
-    return () => controller.abort();
-  }, [connectionStatus, serverRun, refreshRevision]);
-
-  useEffect(() => {
-    if (connectionStatus !== "connected" || !serverRun) return;
-    const controller = new AbortController();
     const params = createFilterParams(appliedFilters);
     params.set("runId", selectedRunId);
-    if (selectedLecture) params.set("lectureName", selectedLecture);
     params.set("page", String(page));
     params.set("pageSize", String(pageSize));
     const timer = window.setTimeout(async () => {
@@ -96,7 +70,7 @@ export default function ActivityLogsPage({
       setError("");
       try {
         const response = await fetch(`/api/dashboard/logs?${params}`, {
-          signal: controller.signal,
+          signal: dashboardReadSignal(controller.signal),
         });
         if (!response.ok) throw new Error("로그를 불러오지 못했습니다.");
         const nextResult: ActivityLogPage = await response.json();
@@ -122,9 +96,10 @@ export default function ActivityLogsPage({
     connectionStatus,
     serverRun,
     selectedRunId,
-    selectedLecture,
   ]);
 
+  // 서버 재실행 직후 이전 실행의 결과를 표시하지 않는다.
+  const result = storedResult?.run.id === selectedRunId ? storedResult : null;
   const summary = result?.summary ?? EMPTY_SUMMARY;
   const currentPage = result?.page ?? 1;
   const totalPages = result?.totalPages ?? 1;
@@ -137,8 +112,9 @@ export default function ActivityLogsPage({
     try {
       const params = createFilterParams(appliedFilters);
       params.set("runId", selectedRunId);
-      if (selectedLecture) params.set("lectureName", selectedLecture);
-      const response = await fetch(`/api/dashboard/logs/export?${params}`);
+      const response = await fetch(`/api/dashboard/logs/export?${params}`, {
+        signal: dashboardReadSignal(undefined, LOG_EXPORT_TIMEOUT_MS),
+      });
       if (!response.ok) throw new Error("JSONL export failed");
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
@@ -198,8 +174,8 @@ export default function ActivityLogsPage({
           <div>
             <h3>활동 로그</h3>
             <span className="lct-log-caption">
-              선택한 서버 실행 기준 · 조회 결과 {summary.total}건 · 최신순 ·
-              발생 시각은 PC 현지 시간
+              현재 서버 실행 기준 · 조회 결과 {summary.total}건 · 최신순 · 발생
+              시각은 PC 현지 시간
             </span>
           </div>
           <div className="lct-log-actions">
@@ -213,58 +189,14 @@ export default function ActivityLogsPage({
             <button
               type="button"
               onClick={exportLogs}
-              disabled={exporting || connectionStatus !== "connected"}
+              disabled={
+                exporting || !selectedRunId || connectionStatus !== "connected"
+              }
             >
               <Download size={15} aria-hidden="true" />
               {exporting ? "내보내는 중" : "JSONL 내보내기"}
             </button>
           </div>
-        </div>
-        <div className="lct-log-filters">
-          <label>
-            강의{" "}
-            <select
-              value={selectedLecture}
-              onChange={(event) => {
-                const nextLecture = event.target.value;
-                setLectureName(nextLecture);
-                setRunId(
-                  runs.find((run) => getLectureName(run) === nextLecture)?.id ??
-                    "",
-                );
-                setResult(null);
-                setPage(1);
-              }}
-            >
-              {[...new Set(runs.map(getLectureName))].map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            서버 실행{" "}
-            <select
-              value={selectedRunId}
-              onChange={(event) => {
-                setRunId(event.target.value);
-                setResult(null);
-                setPage(1);
-              }}
-            >
-              {runs
-                .filter((run) => getLectureName(run) === selectedLecture)
-                .map((run) => (
-                  <option key={run.id} value={run.id}>
-                    {new Date(run.startedAt).toLocaleString("ko-KR", {
-                      hour12: false,
-                    })}
-                    {run.id === serverRun?.id ? " (현재)" : ""}
-                  </option>
-                ))}
-            </select>
-          </label>
         </div>
         <form
           className="lct-log-filters"
@@ -298,15 +230,6 @@ export default function ActivityLogsPage({
               maxLength={9}
               value={filters.seat}
               onChange={(event) => setFilter("seat", event.target.value)}
-            />
-          </label>
-          <label>
-            검색{" "}
-            <input
-              value={filters.search}
-              maxLength={300}
-              placeholder="상세 내용 검색"
-              onChange={(event) => setFilter("search", event.target.value)}
             />
           </label>
           <div className="lct-log-actions">

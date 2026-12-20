@@ -5,18 +5,13 @@ import {
   CheckCircle2,
   XCircle,
   Monitor,
-  History,
   ArrowLeft,
   Inbox,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import HelpRequestActions from "./components/HelpRequestActions";
 import type { useLiveDashboard } from "../../shared/hooks/useLiveDashboard";
-import type {
-  HelpRequest,
-  HelpRequestRun,
-  HelpRequestStatus,
-} from "../../shared/types/dashboard";
+import type { HelpRequestStatus } from "../../shared/types/dashboard";
 import type { HistorySeat } from "../../app/dashboardRoute";
 import {
   canStartHelp,
@@ -52,74 +47,12 @@ export default function HelpRequestsPage({
   studentStatuses,
   seatLayout,
   serverRun,
-  logRevision,
   historySeat,
   onShowAll,
   onBack,
 }: Props) {
   const [filter, setFilter] = useState<HelpRequestStatus | "all">("all");
-  const [selectedRunId, setSelectedRunId] = useState("");
-  const [runs, setRuns] = useState<HelpRequestRun[]>([]);
-  const [archive, setArchive] = useState<{
-    runId: string;
-    items: HelpRequest[];
-  } | null>(null);
-  const [archiveError, setArchiveError] = useState("");
-  const [runsError, setRunsError] = useState("");
-  const isArchive = Boolean(selectedRunId);
-
-  useEffect(() => {
-    if (connectionStatus !== "connected" || !serverRun) return;
-    const controller = new AbortController();
-    fetch("/api/dashboard/help-requests/runs", { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("실행 목록을 불러올 수 없습니다.");
-        return response.json();
-      })
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setRuns(result.runs);
-          setRunsError("");
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setRunsError("실행 목록을 불러올 수 없습니다.");
-      });
-    return () => controller.abort();
-  }, [connectionStatus, serverRun]);
-
-  useEffect(() => {
-    if (!selectedRunId || connectionStatus !== "connected") return;
-    const controller = new AbortController();
-    const params = new URLSearchParams({ runId: selectedRunId });
-    fetch(`/api/dashboard/help-requests?${params}`, {
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok)
-          throw new Error("이전 호출 이력을 불러올 수 없습니다.");
-        return response.json();
-      })
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setArchive(result);
-          setArchiveError("");
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setArchiveError("이전 호출 이력을 불러올 수 없습니다.");
-      });
-    return () => controller.abort();
-  }, [selectedRunId, connectionStatus, logRevision]);
-
-  const archiveReady = archive?.runId === selectedRunId;
-  const displayedRequests = isArchive
-    ? archiveReady
-      ? archive.items
-      : []
-    : helpRequests;
+  const displayedRequests = helpRequests;
   const seatRequests = historySeat
     ? displayedRequests.filter((request) => request.seatId === historySeat.id)
     : displayedRequests;
@@ -169,54 +102,6 @@ export default function HelpRequestsPage({
           </div>
         </section>
       )}
-      <section className="lct-card lct-help-run-selector">
-        <div className="lct-section-heading">
-          <h3 className="lct-help-heading-icon">
-            <History size={17} aria-hidden="true" /> 서버 실행별 호출 이력
-          </h3>
-          <label>
-            조회할 실행{" "}
-            <select
-              value={selectedRunId}
-              onChange={(event) => {
-                setSelectedRunId(event.target.value);
-                setArchiveError("");
-                setArchive(null);
-                setFilter("all");
-              }}
-            >
-              <option value="">
-                현재 서버 실행
-                {serverRun ? ` · ${formatTime(serverRun.startedAt)}` : ""}
-              </option>
-              {runs
-                .filter((run) => run.id !== serverRun?.id)
-                .map((run) => (
-                  <option key={run.id} value={run.id}>
-                    {run.startedAt
-                      ? `이전 실행 · ${formatTime(run.startedAt)} · ${run.id.slice(-8)}`
-                      : "기존 통합 이력 (실행 구분 없음)"}
-                  </option>
-                ))}
-            </select>
-          </label>
-        </div>
-        <p>
-          {isArchive
-            ? "이전 실행 종료 당시의 호출 상태입니다. 미처리 호출은 현재 실행에 자동으로 포함되지 않으며, 인증된 재접속 시 별도로 복구될 수 있습니다."
-            : "현재 서버 실행 중 발생한 호출만 표시합니다."}
-        </p>
-        {runsError && (
-          <p role="alert" className="lct-help-error">
-            {runsError}
-          </p>
-        )}
-        {isArchive && archiveError && (
-          <p role="alert" className="lct-help-error">
-            {archiveError}
-          </p>
-        )}
-      </section>
       <section
         className="lct-summary lct-help-summary"
         aria-label="호출 상태 요약"
@@ -278,21 +163,14 @@ export default function HelpRequestsPage({
             </button>
           ))}
         </div>
-        {isArchive && !archiveReady && !archiveError && (
-          <p role="status" className="lct-empty-history">
-            이전 이력 조회 중…
-          </p>
-        )}
-        {(!isArchive || archiveReady) && visibleRequests.length === 0 && (
+        {visibleRequests.length === 0 && (
           <div className="lct-empty-history">
             <Inbox size={28} aria-hidden="true" />
             <strong>표시할 호출 내역이 없습니다.</strong>
             <span>
               {filter !== "all"
                 ? "다른 처리 상태를 선택해 보세요."
-                : isArchive
-                  ? "선택한 실행에 호출 내역이 없습니다."
-                  : "새로운 요청이 접수되면 이곳에 표시됩니다."}
+                : "새로운 요청이 접수되면 이곳에 표시됩니다."}
             </span>
           </div>
         )}
@@ -309,9 +187,8 @@ export default function HelpRequestsPage({
                 <div>
                   <h3>
                     {request.seatId.startsWith("online-") ? "온라인 " : ""}
-                    {!isArchive &&
-                    studentStatuses[request.seatId]?.activeHelpRequestId ===
-                      request.id
+                    {studentStatuses[request.seatId]?.activeHelpRequestId ===
+                    request.id
                       ? studentStatuses[request.seatId].seatNumber
                       : request.seatNumber}
                     번 좌석
@@ -344,32 +221,31 @@ export default function HelpRequestsPage({
                   <dd>{request.cancelReason}</dd>
                 </div>
               )}
-              {!isArchive &&
-                (request.status === "pending" ||
-                  request.status === "in_progress") && (
-                  <div>
-                    <dt>호출 세션</dt>
-                    <dd
-                      className={
-                        connectionStatus === "connected" &&
-                        canStartHelp(request, studentStatuses[request.seatId])
-                          ? "lct-student-connected"
-                          : ""
-                      }
-                    >
-                      {connectionStatus !== "connected"
-                        ? "확인 불가"
-                        : isCurrentHelpRequest(
-                              request,
-                              studentStatuses[request.seatId],
-                            )
-                          ? studentStatuses[request.seatId].isRecovering
-                            ? "재접속 대기"
-                            : "접속 중"
-                          : "미접속"}
-                    </dd>
-                  </div>
-                )}
+              {(request.status === "pending" ||
+                request.status === "in_progress") && (
+                <div>
+                  <dt>호출 세션</dt>
+                  <dd
+                    className={
+                      connectionStatus === "connected" &&
+                      canStartHelp(request, studentStatuses[request.seatId])
+                        ? "lct-student-connected"
+                        : ""
+                    }
+                  >
+                    {connectionStatus !== "connected"
+                      ? "확인 불가"
+                      : isCurrentHelpRequest(
+                            request,
+                            studentStatuses[request.seatId],
+                          )
+                        ? studentStatuses[request.seatId].isRecovering
+                          ? "재접속 대기"
+                          : "접속 중"
+                        : "미접속"}
+                  </dd>
+                </div>
+              )}
               {request.restoredAt && (
                 <div>
                   <dt>호출 복구</dt>
@@ -407,18 +283,17 @@ export default function HelpRequestsPage({
                 </div>
               )}
             </dl>
-            {request.status !== "cancelled" &&
-              (!isArchive || request.status === "completed") && (
-                <HelpRequestActions
-                  request={request}
-                  runId={isArchive ? selectedRunId : serverRun?.id}
-                  disabled={connectionStatus !== "connected"}
-                  canStart={canStartHelp(
-                    request,
-                    studentStatuses[request.seatId],
-                  )}
-                />
-              )}
+            {request.status !== "cancelled" && (
+              <HelpRequestActions
+                request={request}
+                runId={serverRun?.id}
+                disabled={connectionStatus !== "connected"}
+                canStart={canStartHelp(
+                  request,
+                  studentStatuses[request.seatId],
+                )}
+              />
+            )}
           </article>
         ))}
       </section>

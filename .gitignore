@@ -1,17 +1,39 @@
+# 의존성 및 빌드 결과물
 node_modules/
 dist/
 build/
+out/
 coverage/
+.nyc_output/
+*.tsbuildinfo
 *.vsix
-*.log
+
+# 환경 변수 및 인증 정보
 .env
 .env.*
 !.env.example
-server/data/
-*.tmp
+*.pem
+*.key
+*.pfx
+*.p12
+
+# 실행 데이터 및 로그
+/server/data/
+logs/
+*.log
+
+# 캐시 및 임시 파일
+.cache/
+.vite/
+.eslintcache
 *.cache
-.DS_Store
-Thumbs.db
+*.tmp
+*.swp
 __pycache__/
+*.py[cod]
+.pytest_cache/
 .venv/
 venv/
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db

@@ -152,7 +152,6 @@ export default function OnlineQuestionsPage({
         <section className="lct-card lct-question-empty">
           <MessageSquare size={30} />
           <strong>표시할 질문이 없습니다.</strong>
-          <span>온라인 수강생이 질문을 보내면 여기에 표시됩니다.</span>
         </section>
       ) : (
         visibleQuestions.map((question) => (
