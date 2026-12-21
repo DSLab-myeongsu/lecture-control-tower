@@ -13,12 +13,26 @@ const URGENT_PROJECT_SCAN_MS = 1000;
 const CORE_CAPTURE_MS = 5000;
 const URGENT_CORE_CAPTURE_MS = 2000;
 
+// Use only the already active Python extension. Never start an interpreter or send home paths.
+function editorEnvironment() {
+  const python = vscode.extensions?.getExtension?.("ms-python.python");
+  let interpreter = python ? "선택 정보 없음" : "Python 확장 미설치";
+  if (python?.isActive) {
+    try {
+      const path = python.exports?.environments?.getActiveEnvironmentPath?.(activeUri())?.path;
+      if (path) interpreter = path.split(/[\\/]/).filter(Boolean).pop() || interpreter;
+    } catch { /* Environment discovery may still be in progress. */ }
+  }
+  return { version: vscode.version, interpreter };
+}
+
 function createWorkSnapshots({
   logger = () => {},
   onPending = () => {},
   onSummary = onPending,
   deliveryQueue,
   onQueueError = () => {},
+  shareEnvironment = false,
   aiAnalysisAllowed = false,
 } = {}) {
   if (!deliveryQueue) throw new Error("Snapshot delivery queue required");
@@ -72,11 +86,21 @@ function createWorkSnapshots({
   const notebookKey = (notebook) => notebook.uri.toString();
   const hasNotebookFailure = () =>
     notebookFailures.size > 0 || closedNotebookFailures.size > 0;
+  let liveTimer;
+  function changed() {
+    if (!initialized || disposed || !vscode.workspace.isTrusted) return;
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => {
+      if (!disposed && vscode.workspace.isTrusted && vscode.workspace.workspaceFolders?.length)
+        capture("live_update", fileName(activeUri()));
+    }, 2400);
+  }
   const evidence = createOfficialEvidence({
     collectAnalysisDetails: aiAnalysisAllowed,
     notebookFailureId: (cell) => notebookFailures.get(cell)?.id ?? null,
     onRuntimeStatusChange: () => {
       if (!disposed) Promise.resolve().then(publishSummary);
+      changed();
     },
     onTerminalError: (event) => failedExecution("terminal_error", event),
     onDebugError: (target) =>
@@ -243,7 +267,7 @@ function createWorkSnapshots({
     preferredTarget = null,
     snapshotId,
   ) {
-    if (disposed || !vscode.workspace.isTrusted) return;
+    if (disposed || !vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.length) return;
     const enqueueSnapshot =
       deliveryQueue.bindCapture?.() ??
       ((snapshot) => deliveryQueue.enqueue(snapshot));
@@ -268,13 +292,14 @@ function createWorkSnapshots({
     );
     const snapshot = {
       dashboardVersion: 1,
+      ...(shareEnvironment ? { environment: editorEnvironment() } : {}),
       id: snapshotId ?? randomUUID(),
       capturedAt: new Date(lastCaptureTime).toISOString(),
       trigger,
       hasError:
         ![
           "connected",
-          "file_saved",
+          "file_saved","live_update",
           "notebook_opened",
           "help_requested",
           "error_resolved",
@@ -327,12 +352,12 @@ function createWorkSnapshots({
 
       const sameFileSave = captureQueue.findIndex(
         (item) =>
-          item.trigger === "file_saved" && item.targetFile === targetFile,
+          (item.trigger === "file_saved" || item.trigger==="live_update") && item.targetFile === targetFile,
       );
       const queuedSave =
         sameFileSave >= 0
           ? sameFileSave
-          : captureQueue.findIndex((item) => item.trigger === "file_saved");
+          : captureQueue.findIndex((item) => (item.trigger === "file_saved" || item.trigger==="live_update"));
       const queuedErrors = captureQueue
         .map((item, index) => (item.isNewError ? index : -1))
         .filter((index) => index >= 0);
@@ -350,7 +375,7 @@ function createWorkSnapshots({
             ? queuedSave !== -1
               ? queuedSave
               : (queuedErrors[0] ?? -1)
-            : trigger === "file_saved"
+            : (trigger === "file_saved" || trigger === "live_update")
               ? queuedSave
               : -1;
       if (replaceIndex !== -1) {
@@ -810,7 +835,7 @@ function createWorkSnapshots({
     };
     pendingCaptures.add(task);
     publishSummary();
-    if (trigger === "file_saved") {
+    if (trigger === "file_saved" || trigger === "live_update") {
       captureQueue.push({
         trigger,
         targetFile,
@@ -822,7 +847,7 @@ function createWorkSnapshots({
     } else {
       const firstSave = captureQueue.findIndex(
         (item) =>
-          item.trigger === "file_saved" ||
+          (item.trigger === "file_saved" || item.trigger==="live_update") ||
           (trigger === "help_requested" && item.trigger.endsWith("_error")),
       );
       captureQueue.splice(firstSave < 0 ? captureQueue.length : firstSave, 0, {
@@ -863,10 +888,12 @@ function createWorkSnapshots({
     publishSummary();
   }
   listen(vscode.workspace.onDidDeleteFiles, (event) => {
+    changed();
     projectRevision++;
     for (const uri of event.files) forgetNotebookPath(uri);
   });
   listen(vscode.workspace.onDidRenameFiles, (event) => {
+    changed();
     projectRevision++;
     for (const { oldUri } of event.files) forgetNotebookPath(oldUri);
     for (const notebook of vscode.workspace.notebookDocuments ?? [])
@@ -879,6 +906,14 @@ function createWorkSnapshots({
     subscriptions.push(notebookWatcher);
     listen(notebookWatcher.onDidDelete, forgetNotebookPath);
   }
+  listen(vscode.workspace.onDidChangeTextDocument, (event) => {
+    if (event.contentChanges?.length && fileName(event.document.uri)) changed();
+  });
+  listen(vscode.window.onDidChangeActiveTextEditor, changed);
+
+  listen(vscode.workspace.onDidChangeConfiguration, changed);
+  listen(vscode.extensions?.onDidChange, changed);
+  listen(vscode.workspace.onDidCreateFiles, changed);
   listen(vscode.workspace.onDidSaveTextDocument, (document) => {
     if (document.uri.scheme === "vscode-notebook-cell") return;
     const file = fileName(document.uri);
@@ -1046,6 +1081,7 @@ function createWorkSnapshots({
     publishSummary();
   });
   listen(vscode.workspace.onDidChangeNotebookDocument, (event) => {
+    changed();
     const file = fileName(event.notebook.uri);
     if (!file || !vscode.workspace.isTrusted) return;
     let hasNewFailure = false;
@@ -1240,6 +1276,7 @@ function createWorkSnapshots({
     },
     async dispose() {
       disposed = true;
+      clearTimeout(liveTimer);
       for (const subscription of subscriptions) subscription.dispose();
       for (const controller of captureControllers) controller.abort();
       await Promise.allSettled([...pendingCaptures]);

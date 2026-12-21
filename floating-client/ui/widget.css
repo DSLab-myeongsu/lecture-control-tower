@@ -214,6 +214,12 @@ button:disabled { cursor: default; }
 .join label {font-size:13px;margin:8px 0 4px}
 .join input {padding:8px 12px}
 .join .primary {padding:10px}
+.join {overflow:auto}
+.join .choice {display:flex;align-items:center;gap:7px;font-weight:700}
+.join .choice input{width:16px;height:16px;accent-color:var(--blue);margin:0}
+.join .scope{margin:0 0 6px 23px;font-size:12px;color:#4c5b70;line-height:1.4}
+#stopShare{display:block;background:transparent;color:#455676;text-decoration:underline;margin:4px auto;padding:3px;font-size:12px}
+#stopShare[hidden]{display:none}
 #hint,#editorState{font-size:12px;line-height:1.4;text-align:center;color:var(--muted);margin:9px 0 0}
 #hint.bad{color:#b03929}
 #editorState.linked {color:#08785a}

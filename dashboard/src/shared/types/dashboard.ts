@@ -149,12 +149,14 @@ export interface DiagnosticCounts {
 }
 
 export interface WorkSnapshot {
+  environment?: { version: string; interpreter: string };
   id: string;
   capturedAt: string;
   trigger:
     | "connected"
     | "notebook_opened"
     | "notebook_error"
+    | "live_update"
     | "file_saved"
     | "help_requested"
     | "error_resolved"

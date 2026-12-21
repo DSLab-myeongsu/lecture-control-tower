@@ -54,12 +54,12 @@ class Lecture:
         finally:
             connection.close()
 
-    def connect(self, seat, mode, code):
+    def connect(self, seat, mode, code, share=False, ai=False):
         with self.lock:
             if self.token:
                 return {"status": 409, "data": {"error": "이미 접속 중이에요."}}
             self.code = code
-            self.registration = {"floating": True, "seatNumber": seat, "attendanceMode": mode}
+            self.registration = {"floating": True, "share": bool(share), "ai": bool(share and ai), "seatNumber": seat, "attendanceMode": mode}
             return self._register()
 
     def _register(self):
@@ -93,10 +93,13 @@ class Lecture:
     def send(self, action, extra, request_id=None):
         with self.lock:
             if not self.token or action not in {
-                    "floating/state", "floating/signal", "floating/question",
+                    "floating/sharing", "floating/state", "floating/signal", "floating/question",
                     "floating/cancel", "floating/help-image", "help-request", "help-cancel"}:
                 return {"status": 403, "data": {"error": "접속을 확인해 주세요."}}
             result = self._post(action, extra, request_id)
+            if action == "floating/sharing" and result["status"] == 200:
+                self.registration.update(share=extra["share"], ai=extra["ai"])
+                self._publish(None)
             if action == "floating/state":
                 if result["status"] == 404:
                     result = self._register()

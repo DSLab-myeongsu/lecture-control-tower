@@ -14,8 +14,8 @@ class Controls:
         from uuid import uuid4
         return str(uuid4())
 
-    def connect(self, seat, mode, code):
-        return lecture.connect(seat, mode, code)
+    def connect(self, seat, mode, code, share, ai):
+        return lecture.connect(seat, mode, code, share, ai)
 
     def send(self, action, data, request_id):
         return lecture.send(action, data, request_id)
@@ -41,7 +41,7 @@ class Controls:
 
         def show():
             area = Screen.FromControl(form).WorkingArea
-            width, height = round(360 * form._scale), round(376 * form._scale)
+            width, height = round(360 * form._scale), min(area.Height - 16, round(522 * form._scale))
             form.Bounds = Rectangle(area.Right - 28 - width, max(area.Top, area.Bottom - (125 if TEST_MODE else 28) - height), width, height)
             form.Show()
             form.Activate()

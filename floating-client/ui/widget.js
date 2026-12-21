@@ -34,7 +34,14 @@ function mountWidget(root, mode, name, host) {
   let active = "home", items = [], attachment = "", level;
   let disposed = false, busy = false, revision = 0, historyVersion;
   let timer, toastTimer, exitTimer, retry;
-  let captureReady = false;
+  let captureReady = false, imageCall = null;
+  get("#stopShare").onclick=()=>perform(async()=>{
+    await request("floating/sharing",{share:false,ai:false});
+    captureReady = false;
+    get("#editorState").textContent="VS Code 공유 꺼짐";
+    get("#stopShare").hidden=true;
+    toast("공유를 중단했어요. 다시 공유하려면 재입장해 주세요.");
+  });
   const read = new Set();
   const captureLabel = host.capture ? "전체 화면 캡처" : "화면 캡처";
   get(".person").textContent = name;
@@ -95,10 +102,10 @@ function mountWidget(root, mode, name, host) {
     const calling = active === "call";
     get("#callIntro").hidden = !calling || !!image;
     get(".attach").classList.toggle("call-preview", calling && !!image);
-    get("#confirmCall").textContent = image ? "화면과 함께 호출하기" : "바로 호출하기";
+    get("#confirmCall").textContent = image ? (imageCall ? "화면 보내기" : "화면과 함께 호출하기") : (imageCall?"괜찮아요":"화면 없이 호출하기");
     get("#confirmCall").className = image ? "primary" : "secondary";
     get("#captureHint").textContent = image ? "보내기 전에 개인정보가 없는지 확인해 주세요." :
-      (calling ? "화면 없이도 바로 호출할 수 있어요." : "필요하면 이 실습 질문에 화면을 첨부하세요.");
+      (calling ? (imageCall ? "화면 첨부는 선택 사항이에요." : "화면 없이도 바로 호출할 수 있어요.") : "필요하면 이 실습 질문에 화면을 첨부하세요.");
     get("#preview").hidden = get("#remove").hidden = !image;
     get("#capture span").textContent = image ? "다시 캡처" : captureLabel;
     for (const img of root.querySelectorAll("img")) {
@@ -114,9 +121,11 @@ function mountWidget(root, mode, name, host) {
     if (active in drafts) drafts[active] = note.value;
     if (active === "home") suggestHelp(false);
     active = screen;
+    if(screen !== "call") imageCall=null;
     // A capture belongs to one request and must never carry over to another.
     if (attachment) retry = undefined;
     setAttachment("");
+    if(screen==="call"&&!imageCall)get("#callIntro").hidden=true;
     notice.textContent = error.textContent = "";
     get("#pulse").hidden = get("#actions").hidden = screen !== "home";
     get("#subhead").hidden = !titles[screen];
@@ -276,6 +285,11 @@ function mountWidget(root, mode, name, host) {
       if (kind !== "call") note.value = "";
       get("#anonymous").checked = false;
       upsert(result);
+      if (kind === "call" && !attachment && !result.attached && !data.request.floatingCapture) {
+        imageCall=result.id;
+        show("call");
+        return;
+      }
       show("home");
       if(imageFailed) {
         error.textContent="호출은 접수됐어요. 화면은 전송하지 못했어요.";
@@ -287,15 +301,21 @@ function mountWidget(root, mode, name, host) {
   }
   get("#call").onclick = () => {
     if (hasCall()) return toast("이미 호출했어요. 내 질문 및 답변에서 취소할 수 있어요.");
-    if(captureReady) return send("call");
-    show("call");
+    return send("call");
   };
   get("#callImage").onclick = () => {
-    if (hasCall()) return toast("이미 호출했어요. 내 질문 및 답변에서 확인해 주세요.");
+    imageCall=items.find(i=>i.kind==="call"&&i.status==="waiting")?.id || null;
     show("call");
     get("#capture").click();
   };
-  get("#confirmCall").onclick = () => send("call");
+  get("#confirmCall").onclick = () => {
+    if(!imageCall)return send("call");
+    if(!attachment)return show("home");
+    return perform(async()=>{
+      await request("floating/help-image",{id:imageCall,image:attachment});
+      show("home");toast("화면을 첨부했어요.");
+    });
+  };
   get("#compose").onsubmit = event => {
     event.preventDefault();
     if (!note.value.trim()) { error.textContent = "질문을 입력해 주세요."; return; }
@@ -313,9 +333,10 @@ function mountWidget(root, mode, name, host) {
           const editor=get('#editorState');
           editor.classList.toggle('linked',state.editorConnected);
           captureReady = !online && state.helpCaptureReady === true;
-          get("#callImage").hidden = !captureReady;
+          get("#callImage").hidden = online;
+          get("#stopShare").hidden=!state.sharing;
           editor.textContent = captureReady ? '✓ VS Code 연결됨 · 호출 시 실습 정보 공유' :
-            state.editorConnected ? (online ? '✓ VS Code 연결됨' : '✓ VS Code 연결됨 · 호출 시 자료 공유 꺼짐') : '';
+            state.editorConnected ? (online ? '✓ VS Code 연결됨' : 'VS Code 연결됨 · 신뢰한 실습 폴더를 열어주세요') : state.sharing ? 'VS Code 대기 · 신뢰한 실습 폴더를 열어주세요' : 'VS Code 공유 꺼짐';
 
           root.classList.remove("offline");
           render();
@@ -335,6 +356,8 @@ async function ready(){
   const api=window.pywebview.api;
   const form=document.querySelector('#start');
   document.querySelector('#exit').onclick=()=>api.close();
+  const work=form.querySelector("#shareWork"),ai=form.querySelector("#shareAi");
+  work.onchange=()=>{ai.disabled=!work.checked;if(!work.checked)ai.checked=false};
   form.onsubmit=async e=>{
     e.preventDefault();
     const hint=document.querySelector('#hint');
@@ -345,7 +368,7 @@ async function ready(){
     hint.textContent='서버에 연결하고 있어요…';
     hint.className='';
     try{
-      const response=await api.connect(Number(document.querySelector('#seat').value),mode,document.querySelector('#code').value);
+      const response=await api.connect(Number(document.querySelector('#seat').value),mode,document.querySelector('#code').value,work.checked,ai.checked);
       if(response.status!==200) {
         hint.textContent=response.status===400?'배치도에 있는 좌석 번호를 입력하세요.':response.data.error;
         hint.className='bad';

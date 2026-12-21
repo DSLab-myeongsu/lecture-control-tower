@@ -412,7 +412,7 @@ test("single Ctrl+F5 launch uses the normal extension entrypoint without a fixed
       "utf8",
     ),
   );
-  assert.equal(manifest.version, "0.0.4");
+  assert.equal(manifest.version, "0.0.7");
   assert.equal(launch.inputs, undefined);
   assert.equal(manifest.main, "./src/extension.js");
   assert.equal(launch.configurations.length, 1);

@@ -6,7 +6,7 @@ const secret = () => randomBytes(32).toString("base64url");
 
 // The desktop owns the seat. Temporary tickets can only open a scoped editor session.
 export function ticketFor(student) {
-  if (!student.floating) return null;
+  if (!student.floating || student.floatingShare === false) return null;
   let state = credentials.get(student);
   if (!state) {
     state = {};
@@ -15,7 +15,7 @@ export function ticketFor(student) {
   if (state.editor) return null;
   if (!state.ticket || state.ticket.expires <= Date.now() + 5000)
     state.ticket = { value: secret(), expires: Date.now() + 60000 };
-  return state.ticket;
+  return { ...state.ticket, automatic: student.floatingShare === true };
 }
 export function pair(student, ticket, host) {
   const state = credentials.get(student);

@@ -16,6 +16,7 @@ import type {
 import { canStartHelp } from "../utils/helpQueue";
 import HelpRequestActions from "./HelpRequestActions";
 interface HelpRequestNotificationsProps {
+  onShowWork:(id:string)=>void;
   pendingRequests: HelpRequest[];
   studentStatuses: Record<string, StudentStatus>;
   acceptedNotices: HelpRequest[];
@@ -23,7 +24,7 @@ interface HelpRequestNotificationsProps {
 }
 
 export default function HelpRequestNotifications({
-  pendingRequests,
+  pendingRequests,onShowWork,
   studentStatuses,
   acceptedNotices,
   connectionStatus,
@@ -101,6 +102,7 @@ export default function HelpRequestNotifications({
                     </span>
                   </div>
                 </div>
+                <button type="button" className="help-snapshot-button" onClick={()=>onShowWork(request.seatId)}>실습 보기</button>
                 <HelpRequestActions
                   request={request}
                   disabled={isDisconnected}

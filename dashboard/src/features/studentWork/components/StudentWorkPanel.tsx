@@ -40,13 +40,16 @@ import {
 interface WorkPanelProps {
   seatId: string;
   connected: boolean;
+  awaitingEditor?: boolean;
+  awaitingWork?: boolean;
   helpSnapshotId?: string | null;
+  selectedCall?: { snapshotId?: string };
 }
 
 const triggerLabels = {
   connected: "최초 연결",
   notebook_opened: "노트북 열기",
-  file_saved: "파일 저장",
+  live_update:"실시간 변경", file_saved: "파일 저장",
   help_requested: "조교 호출",
   error_resolved: "오류 해결",
   diagnostic_error: "진단 오류",
@@ -895,6 +898,9 @@ export default function StudentWorkPanel({
   seatId,
   connected,
   helpSnapshotId,
+  awaitingEditor,
+  awaitingWork,
+  selectedCall,
 }: WorkPanelProps) {
   const [explorerWidth, setExplorerWidth] = useState(27);
   const [items, setItems] = useState<
@@ -907,7 +913,16 @@ export default function StudentWorkPanel({
     snapshot: WorkSnapshot;
   } | null>(null);
   const [detailStatus, setDetailStatus] = useState("");
-  const [selectedId, setSelectedId] = useState("");
+  const [selection, setSelection] = useState<{
+    call: WorkPanelProps["selectedCall"];
+    id: string;
+  }>();
+  const selectedId = selection && selection.call === selectedCall
+    ? selection.id
+    : selectedCall?.snapshotId ?? "";
+  function setSelectedId(id: string) {
+    setSelection({ call: selectedCall, id });
+  }
   const [aiAccess, setAiAccess] = useState({
     configured: false,
     allowed: false,
@@ -917,7 +932,7 @@ export default function StudentWorkPanel({
     resultVersions: {} as Record<string, string>,
   });
   const [status, setStatus] = useState(
-    "최초 작업 정보 수집 또는 다음 저장·오류·조교 호출 이벤트를 기다리는 중입니다.",
+    "VS Code에서 첫 실습 자료를 받는 중이에요. 실습 폴더와 공유 설정을 확인해 주세요.",
   );
   useEffect(() => {
     if (!connected) return;
@@ -929,7 +944,7 @@ export default function StudentWorkPanel({
     let failures = 0;
     let snapshotEtag: string | null = null;
     let hasSnapshots = false;
-    let latestSnapshotId: string | undefined;
+
     async function refresh() {
       if (disposed) return;
       if (refreshing) {
@@ -955,7 +970,7 @@ export default function StudentWorkPanel({
           setStatus(
             hasSnapshots
               ? ""
-              : "최초 작업 정보 수집 또는 다음 저장·오류·조교 호출 이벤트를 기다리는 중입니다.",
+              : "VS Code에서 첫 실습 자료를 받는 중이에요. 실습 폴더와 공유 설정을 확인해 주세요.",
           );
           return;
         }
@@ -986,16 +1001,6 @@ export default function StudentWorkPanel({
         hasSnapshots = data.items.length > 0;
         setSessionId(data.sessionId);
 
-        const nextLatest = data.items[0];
-        if (
-          nextLatest &&
-          nextLatest.id !== latestSnapshotId &&
-          !["file_saved", "connected", "notebook_opened"].includes(
-            nextLatest.trigger,
-          )
-        )
-          setSelectedId("");
-        latestSnapshotId = nextLatest?.id;
         setItems(data.items);
         setAiAccess({
           configured: data.aiConfigured === true,
@@ -1008,7 +1013,7 @@ export default function StudentWorkPanel({
         setStatus(
           hasSnapshots
             ? ""
-            : "최초 작업 정보 수집 또는 다음 저장·오류·조교 호출 이벤트를 기다리는 중입니다.",
+            : "VS Code에서 첫 실습 자료를 받는 중이에요. 실습 폴더와 공유 설정을 확인해 주세요.",
         );
       } catch (error) {
         if (!disposed) {
@@ -1138,6 +1143,7 @@ export default function StudentWorkPanel({
       ) : (
         <>
           <div className="lct-work-toolbar">
+            <button type="button" className="help-snapshot-button" aria-pressed={!selectedId} onClick={()=>setSelectedId("")}>현재 실습 상태</button>
             {helpSnapshotId &&
               items.some((item) => item.id === helpSnapshotId) && (
                 <button
@@ -1209,15 +1215,26 @@ export default function StudentWorkPanel({
             )}
           </div>
           {!snapshot ? (
-            <div className="lct-work-placeholder">{detailStatus || status}</div>
+            <div className="lct-work-placeholder">
+              {detailStatus || (!items.length && status.startsWith("VS Code") && awaitingEditor
+                ? "VS Code 미연결 · 플로팅에서 실습 공유를 선택한 뒤 VS Code를 열어 주세요."
+                : !items.length && status.startsWith("VS Code") && awaitingWork
+                  ? "VS Code 연결됨 · 신뢰한 실습 폴더를 열면 자료가 자동으로 표시돼요."
+                  : status)}
+            </div>
           ) : (
             <>
+              {awaitingWork && (
+                <p className="lct-work-note">
+                  이전에 받은 자료예요. 새 자료는 신뢰한 실습 폴더를 열면 표시돼요.
+                </p>
+              )}
               {status && <p className="lct-work-note">{status}</p>}
               <SnapshotView
                 key={`workbench:${seatId}:${sessionId}:${snapshot.id}`}
                 snapshot={snapshot}
                 liveScope={
-                  sessionId && items[0]?.id === snapshot.id
+                  !awaitingWork && sessionId && items[0]?.id === snapshot.id
                     ? { seatId, sessionId }
                     : undefined
                 }
@@ -1251,6 +1268,7 @@ function SnapshotView({
     <div className="lct-workbench">
       <div className="lct-work-title">
         <span>수집 당시 작업 상태 · {triggerLabels[snapshot.trigger]}</span>
+        {snapshot.environment && <span>VS Code {snapshot.environment.version} · {snapshot.environment.interpreter}</span>}
         <time>{new Date(snapshot.capturedAt).toLocaleString("ko-KR")}</time>
       </div>
       <ProjectPanel

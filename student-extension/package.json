@@ -2,7 +2,7 @@
   "name": "lecture-control-student",
   "displayName": "Lecture Control Student",
   "description": "Lecture Control Tower 수강생 연결 및 조교 호출 확장 프로그램",
-  "version": "0.0.4",
+  "version": "0.0.7",
   "publisher": "lecture-control-local",
   "engines": {
     "vscode": "^1.93.0"
@@ -11,6 +11,12 @@
     "Other"
   ],
   "main": "./src/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Allows joining the seat in Restricted Mode. Work collection requires a trusted workspace folder."
+    }
+  },
   "contributes": {
     "commands": [
       {
@@ -45,6 +51,7 @@
     "configuration": {
       "title": "Lecture Control",
       "properties": {
+        "lectureControl.floatingAuto": {"type":"boolean","default":true,"scope":"machine","description":"플로팅에서 공유한 좌석에 신뢰된 실습 폴더를 자동 연결합니다."},
         "lectureControl.serverUrl": {
           "type": "string",
           "default": "http://127.0.0.1:3000",

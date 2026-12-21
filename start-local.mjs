@@ -3,8 +3,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { existsSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 const testMode = process.argv.includes("--capture-test");
+const unifiedMode = process.argv.includes("--unified-local");
+const previewMode = testMode || unifiedMode;
 const serverPort = testMode ? 3100 : 3000;
-const dashboardPort = testMode ? 5175 : 5174;
+const dashboardPort = previewMode ? 5175 : 5174;
 const children = [];
 const local = "http://127.0.0.1:";
 async function healthy(port) {
@@ -116,7 +118,7 @@ async function ensure(port, cwd, args, env = process.env) {
 process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
 try {
-  if (testMode) {
+  if (previewMode) {
     if (!(await healthy(dashboardPort))) {
       const cwd = new URL("./dashboard/", import.meta.url);
       await runChild(
@@ -126,6 +128,8 @@ try {
       );
     }
     await ensureSeminar();
+  }
+  if (testMode) {
     const folder = new URL("./server/data/capture-test/", import.meta.url);
     mkdirSync(folder, { recursive: true });
     const path = (name) => fileURLToPath(new URL(name, folder));
@@ -148,6 +152,22 @@ try {
         TELEMETRY_ROOT: path("student-telemetry"),
       },
     );
+  } else if (unifiedMode) {
+    await ensure(
+      serverPort,
+      "server",
+      ["--use-system-ca", "--env-file-if-exists=.env", "src/index.js", "--unified-local"],
+      {
+        ...process.env,
+        PORT: String(serverPort),
+        HOST: "127.0.0.1",
+        TUNNEL_PORT: "0",
+        DASHBOARD_TUNNEL_PORT: "0",
+        TLS_CERT_FILE: "",
+        TLS_KEY_FILE: "",
+        RESET_SEAT_LAYOUT: "0",
+      },
+    );
   } else {
     await ensure(serverPort, "server", [
       "--env-file-if-exists=.env",
@@ -159,19 +179,19 @@ try {
     "dashboard",
     [
       "node_modules/vite/bin/vite.js",
-      ...(testMode ? ["preview"] : []),
+      ...(previewMode ? ["preview"] : []),
       "--host",
       "127.0.0.1",
       "--port",
       String(dashboardPort),
       "--strictPort",
     ],
-    testMode
+    previewMode
       ? { ...process.env, LCT_SERVER_URL: local + serverPort }
       : process.env,
   );
   console.log("조교·강사 대시보드  " + local + dashboardPort + "/");
-  if (testMode)
+  if (previewMode)
     console.log("설문·평가 관리  " + local + dashboardPort + "/#seminar-admin");
   if (children.length)
     console.log("이 창에서 시작한 프로세스는 Ctrl+C로 종료해요.");

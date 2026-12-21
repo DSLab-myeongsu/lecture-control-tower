@@ -17,6 +17,7 @@ interface SeatDetailPanelProps {
   studentStatus?: StudentStatus;
   viewingEnabled: boolean;
   helpRequest?: HelpRequest;
+  selectedCall?: { snapshotId?: string };
   connectionStatus: ConnectionStatus;
   serverRunId?: string;
   onOpenHelpRequests: (seat: Seat) => void;
@@ -28,6 +29,7 @@ export default function SeatDetailPanel({
   studentStatus,
   viewingEnabled,
   helpRequest,
+  selectedCall,
   connectionStatus,
   serverRunId,
   onOpenHelpRequests,
@@ -149,7 +151,11 @@ export default function SeatDetailPanel({
       {studentStatus?.floating && (
         <p className="floating-link">
           실습 도우미 ·{" "}
-          {studentStatus.editorConnected ? "VS Code 연결됨" : "플로팅 사용 중"}
+          {studentStatus.editorConnected
+            ? studentStatus.telemetrySummary
+              ? "VS Code 연결됨"
+              : "VS Code 연결됨 · 실습 자료 대기"
+            : "플로팅 사용 중"}
         </p>
       )}
       {helpRequest && (
@@ -208,7 +214,10 @@ export default function SeatDetailPanel({
         <StudentWorkPanel
           key={`${seat.id}:${connectionStatus}:${Boolean(studentStatus?.isConnected)}`}
           seatId={seat.id}
-          helpSnapshotId={helpRequest?.captureSnapshotId}
+          awaitingEditor={studentStatus?.floating && !studentStatus.editorConnected}
+          awaitingWork={studentStatus?.floating && studentStatus.editorConnected && !studentStatus.telemetrySummary}
+          selectedCall={selectedCall}
+          helpSnapshotId={selectedCall?.snapshotId ?? helpRequest?.captureSnapshotId}
           connected={
             connectionStatus === "connected" &&
             Boolean(studentStatus?.isConnected)

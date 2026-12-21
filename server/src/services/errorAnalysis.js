@@ -615,7 +615,7 @@ export function createErrorAnalyzer({
       const trigger = [
         "connected",
         "notebook_opened",
-        "file_saved",
+        "file_saved","live_update",
         "help_requested",
         "error_resolved",
         "diagnostic_error",

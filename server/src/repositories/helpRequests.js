@@ -551,6 +551,18 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
   }
   return {
     activeFor,
+    captureIdsFor(student) {
+      return new Set(
+        requests
+          .filter(
+            (request) =>
+              request.sessionId === student.telemetrySessionId &&
+              request.captureSnapshotId,
+          )
+          .slice(0, 20)
+          .map((request) => request.captureSnapshotId),
+      );
+    },
     forStudent(student) {
       // Staff notes and the seat's previous occupants are private.
       return requests

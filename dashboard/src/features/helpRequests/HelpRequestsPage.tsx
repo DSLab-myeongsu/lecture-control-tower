@@ -44,6 +44,7 @@ const formatTime = (value: string | null) =>
 type Props = ReturnType<typeof useLiveDashboard> & {
   historySeat: HistorySeat | null;
   onShowAll: () => void;
+  onShowWork: (id: string, snapshotId?: string) => void;
   onBack: () => void;
 };
 
@@ -56,7 +57,7 @@ export default function HelpRequestsPage({
   logRevision,
   historySeat,
   onShowAll,
-  onBack,
+  onBack,onShowWork,
 }: Props) {
   const [filter, setFilter] = useState<HelpRequestStatus | "all">("all");
   const [selectedRunId, setSelectedRunId] = useState("");
@@ -320,6 +321,16 @@ export default function HelpRequestsPage({
                     번 좌석
                   </h3>
                   <p>호출 시각: {formatTime(request.requestedAt)}</p>
+                  {!isArchive && studentStatuses[request.seatId]?.isConnected &&
+                    (request.status === "pending" || request.status === "in_progress" || request.captureSnapshotId) && (
+                    <button
+                      type="button"
+                      className="help-snapshot-button"
+                      onClick={() => onShowWork(request.seatId, request.captureSnapshotId ?? undefined)}
+                    >
+                      실습 보기
+                    </button>
+                  )}
                   {!isArchive && (
                     <HelpCaptureStatus
                       student={studentStatuses[request.seatId]}

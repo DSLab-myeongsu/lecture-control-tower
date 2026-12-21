@@ -17,6 +17,13 @@ if (
       throw new Error("The capture test must run on 127.0.0.1:3100");
     options.errorAnalyzer = createCaptureTestAnalyzer();
   }
+  if (process.argv.includes("--unified-local")) {
+    if (port !== 3000 || host !== "127.0.0.1" || dashboardTunnelPort !== 0)
+      throw new Error("Unified local mode requires 127.0.0.1:3000");
+    options.localCallArchive = true;
+    if (!process.env.OPENROUTER_API_KEY?.trim())
+      options.errorAnalyzer = createCaptureTestAnalyzer();
+  }
   const server = createLectureServer({ ...options, logger: consoleLogSink });
   const listeners = [
     server,

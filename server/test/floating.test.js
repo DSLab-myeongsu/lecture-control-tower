@@ -11,7 +11,7 @@ const {
   pairFloating,
 } = require("../../student-extension/src/network/floatingSession.js");
 const image = "data:image/jpeg;base64,/9j/2Q==";
-async function setup(t) {
+async function setup(t, options={}) {
   const server = createLectureServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -24,7 +24,7 @@ async function setup(t) {
   const { post } = makeClient(t, base);
   const a = { seatId: "seat-1", clientId: randomUUID() };
   const b = { seatId: "seat-2", clientId: randomUUID() };
-  const joined = await post("student/connect", { ...a, floating: true });
+  const joined = await post("student/connect", { ...a, floating: true, ...options });
   assert.equal(joined.status, 200);
   assert.equal(
     (await post("student/connect", { ...b, floating: true })).status,
@@ -189,8 +189,21 @@ test("30 local seats send simultaneous signals and questions without mixing repl
   );
 });
 
-async function withEditor(t) {
-  const context = await setup(t);
+test("floating opt-in pairs once and stopping sharing detaches the editor", async t=>{
+ const {editor,post,state,a,beat}=await withEditor(t,{share:true,ai:false});
+ assert.equal(editor.floatingShare,true);
+ assert.equal(editor.floatingAi,false);
+ await beat();
+ assert.equal((await state()).editorConnected,true);
+ assert.equal((await post("student/floating/sharing",{...a,share:false,ai:false})).status,200);
+ const stopped = await state();
+ assert.equal(stopped.editorConnected,false);
+ assert.equal(stopped.ticket,null);
+ await assert.rejects(beat());
+ assert.equal((await post("student/help-request",a)).status,200);
+});
+async function withEditor(t, options) {
+  const context = await setup(t,options);
   const { a, base, state, runId } = context;
   const host = randomUUID(),
     editor = await pairFloating(
@@ -263,7 +276,7 @@ test(
   },
 );
 test("paired floating help captures unsaved work once, then pins it to that call and shows receipt", async (t) => {
-  const { base, a, beat, editor, send, state, post } = await withEditor(t);
+  const { base, a, beat, editor, send, state, post } = await withEditor(t,{share:true,ai:false});
   const {
     setup: mockVS,
     waitFor,
@@ -280,6 +293,12 @@ test("paired floating help captures unsaved work once, then pins it to that call
   t.after(() => collector.dispose());
   await collector.initialize();
   await waitFor(() => collector.pending().length > 0);
+  env.setText("print('edited')");
+  env.events.edit({document:env.doc,contentChanges:[{}]});
+  await waitFor(()=>queued.some(s=>s.trigger==="live_update"),4000);
+  const live=queued.find(s=>s.trigger==="live_update");
+  assert.equal(live.sources[0].content,"print('edited')");
+  assert.deepEqual((await send("work:sync",{workSnapshots:[live],aiAnalysisAllowed:false})).acknowledgedSnapshotIds,[live.id]);
   env.setText("print('not saved')");
   editor.workSharingAllowed = true;
   editor.workSnapshots = collector;

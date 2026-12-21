@@ -67,6 +67,7 @@ export function createLectureServer({
   maxConcurrentUploads = 4,
   maxConcurrentCommits = 2,
   allowExternalHttp = false,
+  localCallArchive = false,
 } = {}) {
   requireAccessCode(studentAccessCode);
   if (dashboardTunnelEnabled) {
@@ -560,7 +561,9 @@ export function createLectureServer({
         }
       }
       if (!(await routeAction(request, response, mode)))
-        await requestHandler(request, response);
+        await requestHandler(request, response, {
+          showCallArchive: localCallArchive && mode === "main",
+        });
     } catch (error) {
       log("error", "http_dispatch_failed", {
         code: error.code ?? "HTTP_DISPATCH_FAILED",

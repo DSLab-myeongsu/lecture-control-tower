@@ -18,6 +18,10 @@
 <input type="number" min="1" max="10000" id="seat" required autofocus placeholder="예) 12">
 <label for="code">강의 접속 코드</label>
 <input id="code" required type="password" autocomplete="off" maxlength="128" placeholder="조교가 안내한 코드">
+<label class="choice"><input type="checkbox" id="shareWork"> VS Code 실습 정보 공유</label>
+<p class="scope">이 PC에서 활성화한 신뢰 폴더의 코드(미저장 포함), 파일 목록, 개발 환경, 실행 기록과 오류를 조교 서버에 전송·저장해요.</p>
+<label class="choice"><input type="checkbox" id="shareAi" disabled> 외부 AI 분석 허용</label>
+<p class="scope">조교가 요청할 때 관련 자료를 OpenRouter와 모델 제공사에 보내요. 두 항목 모두 선택 사항이에요.</p>
 <button class="primary" type="submit">수업 참여하기</button>
 <p id="hint" role="status">참여하면 화면에 원형 버튼이 떠요.</p>
 </form></main>
@@ -41,7 +45,7 @@
               <button data-level="yellow" aria-pressed="false"><i></i>빨라요</button>
               <button data-level="red" aria-pressed="false"><i></i>막혔어요</button>
             </div>
-            <p class="micro">선택한 수업 상태만 전달돼요.</p><div id="editorState"></div>
+            <p class="micro">선택한 수업 상태만 전달돼요.</p><div id="editorState"></div><button id="stopShare" hidden>실습 정보 공유 중단</button>
           </section>
           <div id="subhead" hidden>
             <button id="back" type="button" aria-label="뒤로">←</button><strong></strong>
@@ -52,7 +56,7 @@
             <button id="professor"><b>교수님께 질문</b><span>강의 내용, 개념, 업무 적용 방법</span></button>
           </div>
           <section id="callIntro" hidden>
-            <strong>현재 화면을 함께 보낼까요?</strong>
+            <strong>호출 접수 완료 · 화면을 첨부할까요?</strong>
             <p>캡처한 화면을 확인한 뒤 조교에게 보낼 수 있어요.</p>
           </section>
           <div class="attach" hidden>

@@ -23,6 +23,7 @@ import {
 const studentActions = new Set([
   "connect",
   "companion",
+  "floating/sharing",
   "floating/state",
   "floating/signal",
   "floating/question",
@@ -253,6 +254,8 @@ export function createActionRoutes({
           broadcastStudents();
           sendJson(response, 200, {
             sessionToken: editorToken,
+            floatingShare: requestStudent.floatingShare,
+            floatingAi: requestStudent.floatingAi,
             seatNumber: requestStudent.seatNumber,
             lectureId: activityLogs.run.lectureId,
             layoutGeneration: seatLayout.snapshot().generation,
@@ -507,6 +510,15 @@ export function createActionRoutes({
             sendJson(response, 200, { ok: accepted, accepted });
             return true;
           }
+          if (action === "floating/sharing") {
+            if (typeof body.share !== "boolean" || typeof body.ai !== "boolean")
+              return fail(400, "Invalid sharing choice");
+            student.floatingShare = body.share;
+            student.floatingAi = body.share && body.ai;
+            onDetach(student);
+            sendJson(response, 200, { ok: true });
+            return true;
+          }
           if (action === "heartbeat") {
             // 대용량 작업 전송 실패와 제어 메시지 확인을 분리한다.
             if (
@@ -595,6 +607,15 @@ export function createActionRoutes({
         ].includes(action);
       const key = `${role}:${clientId}:${requestStudent?.telemetrySessionId ?? ""}:${action}:${id}`;
       const performAction = () => {
+        if (
+          requestStudent?.floating &&
+          requestStudent.floatingShare !== undefined &&
+          (action.startsWith("work:") || action === "agent:result") &&
+          (!editor ||
+            !requestStudent.floatingShare ||
+            (body.aiAnalysisAllowed && !requestStudent.floatingAi))
+        )
+          return { status: 403, data: { error: "공유 권한을 확인해 주세요." } };
         if (
           requestStudent &&
           (students.get(body.seatId) !== requestStudent ||

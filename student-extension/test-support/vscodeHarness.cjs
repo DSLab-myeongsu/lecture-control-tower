@@ -65,6 +65,7 @@ function setup() {
           return Buffer.from("disk");
         },
       },
+      onDidChangeTextDocument: event("edit"),
       onDidSaveTextDocument: event("save"),
       onDidSaveNotebookDocument: event("notebookSave"),
       onDidChangeNotebookDocument: event("notebookChange"),

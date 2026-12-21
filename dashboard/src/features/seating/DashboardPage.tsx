@@ -1,7 +1,7 @@
 import { CalendarDays } from "lucide-react";
 import { Signals } from "../../shared/Floating";
 import { LayoutDashboard, WifiOff } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import DashboardSummary from "./components/DashboardSummary";
 import SeatLayout from "./components/SeatLayout";
 import SeatDetailPanel from "./components/SeatDetailPanel";
@@ -12,6 +12,7 @@ import { numberSavedSeats } from "./utils/seatLayout";
 
 type DashboardPageProps = ReturnType<typeof useLiveDashboard> & {
   onOpenHelpRequests: (seat: Seat) => void;
+  focusSeat: { id: string; snapshotId?: string } | null;
   viewingEnabled: boolean;
 };
 
@@ -25,6 +26,7 @@ export default function DashboardPage({
   serverRun,
   onOpenHelpRequests,
   viewingEnabled,
+  focusSeat,
 }: DashboardPageProps) {
   const layout = useSeatLayout(
     seatLayout,
@@ -72,12 +74,17 @@ export default function DashboardPage({
     section.focus({ preventScroll: true });
     section.scrollIntoView({ block: "start" });
   }
-  function openSeatDetails(seatId: string) {
+  const openSeatDetails = useCallback((seatId: string) => {
     setSelectedMonitoringSeatId(seatId);
     requestAnimationFrame(() => {
       focusSection(detailRef.current);
     });
-  }
+  }, []);
+  useEffect(()=>{
+    if(!focusSeat)return;
+    const id=requestAnimationFrame(()=>openSeatDetails(focusSeat.id));
+    return ()=>cancelAnimationFrame(id);
+  },[focusSeat, openSeatDetails]);
   function closeSeatDetails() {
     setSelectedMonitoringSeatId(null);
     focusSection(layoutGroupRef.current);
@@ -176,6 +183,7 @@ export default function DashboardPage({
             studentStatus={selectedStudent}
             viewingEnabled={viewingEnabled}
             helpRequest={activeRequest}
+            selectedCall={focusSeat?.id === selectedSeat.id ? focusSeat : undefined}
             connectionStatus={connectionStatus}
             serverRunId={serverRun?.id}
             onOpenHelpRequests={onOpenHelpRequests}

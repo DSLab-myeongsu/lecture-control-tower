@@ -443,7 +443,7 @@ export function workSnapshotValidationError(input) {
     ![
       "connected",
       "notebook_opened",
-      "file_saved",
+      "file_saved","live_update",
       "help_requested",
       "error_resolved",
       "diagnostic_error",
@@ -580,10 +580,18 @@ function normalizeDashboardSnapshot(input) {
     id: input.id,
     capturedAt: time(input.capturedAt),
     trigger: input.trigger,
+    ...(typeof input.environment?.version === "string" ? {
+      environment: {
+        version: input.environment.version.slice(0, 32),
+        interpreter: typeof input.environment.interpreter === "string"
+          ? input.environment.interpreter.split(/[\\/]/).pop().slice(0, 80)
+          : "확인 불가",
+      },
+    } : {}),
     hasError:
       ![
         "connected",
-        "file_saved",
+        "file_saved","live_update",
         "notebook_opened",
         "help_requested",
         "error_resolved",

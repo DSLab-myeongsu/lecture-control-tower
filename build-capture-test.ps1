@@ -1,3 +1,4 @@
+param([switch]$ExtensionOnly, [switch]$UnifiedLocal)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 # npm list redacts UUID-looking paths, which prevents vsce from finding files.
@@ -14,8 +15,10 @@ foreach ($item in @('src','README.md','LICENSE','.vscodeignore','package.json'))
 Push-Location -LiteralPath $stage
 try {
   $manifest = Get-Content -Raw -Encoding utf8 package.json | ConvertFrom-Json
-  $manifest.contributes.configuration.properties.'lectureControl.serverUrl'.default = 'http://127.0.0.1:3100'
-  $manifest.displayName = 'Lecture Control Student (Test 3100)'
+  if (!$UnifiedLocal) {
+    $manifest.contributes.configuration.properties.'lectureControl.serverUrl'.default = 'http://127.0.0.1:3100'
+    $manifest.displayName = 'Lecture Control Student (Test 3100)'
+  }
   [IO.File]::WriteAllText((Join-Path $stage 'package.json'), ($manifest | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
   foreach ($dep in $manifest.dependencies.PSObject.Properties) {
     if ($dep.Name -ne 'ws') { throw "Unreviewed runtime dependency: $($dep.Name)" }
@@ -25,7 +28,8 @@ try {
     New-Item -ItemType Directory -Force -Path 'node_modules' | Out-Null
     Copy-Item -LiteralPath $source -Destination 'node_modules\ws' -Recurse
   }
-  $package = Join-Path $target "lecture-control-student-test-$($manifest.version).vsix"
+  $packageName = if ($UnifiedLocal) { 'lecture-control-student' } else { 'lecture-control-student-test' }
+  $package = Join-Path $target "$packageName-$($manifest.version).vsix"
   node $vsce package --out $package
   if ($LASTEXITCODE) { throw 'VSIX build failed' }
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -36,9 +40,11 @@ try {
     }
   } finally { $zip.Dispose() }
 } finally { Pop-Location }
-if ($args -contains '-ExtensionOnly') { return }
+if ($ExtensionOnly) { return }
 Push-Location floating-client
 try {
-  .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --name LectureHelper-Test --specpath build --add-data "$($PWD.Path)\ui:ui" --runtime-hook "$($PWD.Path)\preview_env.py" --hidden-import webview.platforms.edgechromium --hidden-import webview.platforms.winforms --collect-all webview --collect-data pythonnet window.py
+  $exeName = if ($UnifiedLocal) { "LectureHelper-Local-$($manifest.version)" } else { 'LectureHelper-Test' }
+  $runtimeOptions = if ($UnifiedLocal) { @() } else { @('--runtime-hook', "$($PWD.Path)\preview_env.py") }
+  .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --name $exeName --specpath build --add-data "$($PWD.Path)\ui:ui" @runtimeOptions --hidden-import webview.platforms.edgechromium --hidden-import webview.platforms.winforms --collect-all webview --collect-data pythonnet window.py
   if ($LASTEXITCODE) { throw 'EXE build failed' }
 } finally { Pop-Location }

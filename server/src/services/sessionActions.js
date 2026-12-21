@@ -117,6 +117,8 @@ export function createSessionActions({
           }
           return reply(200, {
             ticket: ticketFor(student),
+            sharing:student.floatingShare===true,
+            aiSharing:student.floatingAi===true,
             editorConnected: editorBound(student),
             helpCaptureReady: canCapture(student),
             signal: student.signal,
@@ -705,6 +707,7 @@ export function createSessionActions({
               extensionHostId,
               screenShareAvailable: secureStudent,
               floating: body.floating === true,
+              ...(body.floating && typeof body.share === "boolean" ? {floatingShare:body.share,floatingAi:body.share && body.ai===true} : {}),
               lastSeen: Date.now(),
               telemetrySessionId: randomUUID(),
               pendingPing: null,
@@ -870,13 +873,17 @@ export function createSessionActions({
           }
           const activeHelpSnapshotId =
             helpRequests.activeFor(student)?.captureSnapshotId;
+          const recentCallSnapshots = helpRequests.captureIdsFor(student);
           student.workSnapshots = student.workSnapshots
             .sort(
               (first, second) =>
                 Date.parse(second.capturedAt) - Date.parse(first.capturedAt),
             )
             .filter(
-              (item, index) => index < 20 || item.id === activeHelpSnapshotId,
+              (item, index) =>
+                index < 20 ||
+                item.id === activeHelpSnapshotId ||
+                recentCallSnapshots.has(item.id),
             );
           if (
             activeHelpSnapshotId &&

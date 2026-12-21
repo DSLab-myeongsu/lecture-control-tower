@@ -51,6 +51,11 @@ export default function App() {
     navigate({ menu, historySeat: null });
   }
 
+  const [focusSeat, setFocusSeat] = useState<{ id: string; snapshotId?: string } | null>(null);
+  function showWork(id: string, snapshotId?: string) {
+    changeMenu("dashboard");
+    setFocusSeat({ id, snapshotId });
+  }
   function openSeatHistory(seat: Seat) {
     navigate({
       menu: "help-requests",
@@ -76,14 +81,14 @@ export default function App() {
       pendingHelpCount={live.pendingHelpRequests.length}
       connectionStatus={live.connectionStatus}
     >
-      <HelpRequestNotifications
+      <HelpRequestNotifications onShowWork={showWork}
         pendingRequests={live.pendingHelpRequests}
         studentStatuses={live.studentStatuses}
         acceptedNotices={live.acceptedNotices}
         connectionStatus={live.connectionStatus}
       />
       <div hidden={activeMenu !== "dashboard"}>
-        <DashboardPage
+        <DashboardPage focusSeat={focusSeat}
           key={live.serverRun?.id ?? "connecting"}
           {...live}
           onOpenHelpRequests={openSeatHistory}
@@ -91,7 +96,7 @@ export default function App() {
         />
       </div>
       {activeMenu === "help-requests" && (
-        <HelpRequestsPage
+        <HelpRequestsPage onShowWork={showWork}
           key={`${live.serverRun?.id ?? "connecting"}:${historySeat?.id ?? "all"}`}
           {...live}
           historySeat={historySeat}

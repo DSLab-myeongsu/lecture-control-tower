@@ -78,7 +78,7 @@ export function createRequestHandler({
   let activeAnalyses = 0;
   let activeDetailReads = 0;
   const analysisJobs = createAnalysisJobs();
-  const handler = async (request, response) => {
+  const handler = async (request, response, { showCallArchive = false } = {}) => {
     try {
       const url = new URL(request.url, "http://localhost");
       const path = url.pathname;
@@ -265,7 +265,9 @@ export function createRequestHandler({
         ].includes(path)
       ) {
         const requestedRunId = url.searchParams.get("runId");
-        if (requestedRunId && requestedRunId !== activityLogs.run.id)
+        const archiveRequest =
+          showCallArchive && path === "/api/dashboard/help-requests";
+        if (requestedRunId && requestedRunId !== activityLogs.run.id && !archiveRequest)
           return sendJson(response, 404, {
             error: "현재 서버 실행만 조회할 수 있습니다.",
           });
@@ -301,7 +303,7 @@ export function createRequestHandler({
       ) {
         return sendJson(response, 200, {
           currentRun: activityLogs.run,
-          runs: [activityLogs.run],
+          runs: showCallArchive ? helpRequests.listRuns() : [activityLogs.run],
         });
       }
       if (request.method === "GET" && path === "/api/dashboard/help-requests") {
