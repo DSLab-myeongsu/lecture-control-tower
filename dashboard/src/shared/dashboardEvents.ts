@@ -125,6 +125,7 @@ type DashboardAction =
   | "help-requests/requeue"
   | "help-requests/complete"
   | "help-requests/record"
+  | "attachment"
   | "questions/answer"
   | "screen-share/request"
   | "screen-share/subscribe"

@@ -71,8 +71,8 @@ export default function SeatLayout({
     gridColumns,
     isEditing,
   );
-  const areaTitle = "통합 좌석 배치";
-  const addAreaLabel = layout.addSeatType === "online" ? "온라인" : "일반";
+  const areaTitle = "좌석 배치";
+  const addAreaLabel = layout.addSeatType === "online" ? "온라인" : "현장";
   const onlineCount = seats.filter((seat) =>
     seat.id.startsWith("online-"),
   ).length;
@@ -208,7 +208,7 @@ export default function SeatLayout({
         <div className="lct-seat-area-identity">
           <div className="lct-seat-type-summary">
             <span>
-              <Monitor size={16} /> 일반 {seats.length - onlineCount}석
+              <Monitor size={16} /> 현장 {seats.length - onlineCount}석
             </span>
             <span className="lct-online-type">
               <Globe size={16} /> 온라인 {onlineCount}석
@@ -230,14 +230,11 @@ export default function SeatLayout({
                     onSelectMonitoringSeat(event.target.value);
                 }}
               >
-                <option
-                  value=""
-                  disabled
-                  hidden
-                  aria-label="선택된 좌석 없음"
-                />
+                <option value="" disabled hidden>
+                  좌석 선택
+                </option>
                 {seatLookupGroups.onsite.length > 0 && (
-                  <optgroup label="일반 좌석">
+                  <optgroup label="현장 좌석">
                     {seatLookupGroups.onsite.map((seat) => (
                       <option key={seat.id} value={seat.id}>
                         {seat.label}
@@ -306,7 +303,7 @@ export default function SeatLayout({
                     layout.setAddSeatType(event.target.value as SeatArea);
                   }}
                 >
-                  <option value="onsite">일반 좌석</option>
+                  <option value="onsite">현장 좌석</option>
                   <option value="online">온라인 좌석</option>
                 </select>
               </label>

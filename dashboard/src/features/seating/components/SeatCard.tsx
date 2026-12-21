@@ -1,3 +1,4 @@
+import { levels } from "../../../shared/levels";
 import {
   Bell,
   CircleAlert,
@@ -62,6 +63,7 @@ export default function SeatCard({
         isSupporting && "지원 중",
         hasHelpRequest && "조교 호출",
         hasError && "오류 발생",
+        studentStatus?.signal && levels[studentStatus.signal],
       ]
         .filter(Boolean)
         .join(", ");
@@ -75,6 +77,12 @@ export default function SeatCard({
       disabled={disabled}
       onClick={onSelect}
     >
+      {studentStatus?.signal && isConnected && (
+        <i
+          className={"floating-dot " + studentStatus.signal}
+          aria-hidden="true"
+        />
+      )}
       <SeatIcon size={22} aria-hidden="true" />
       <strong>{seat.label}</strong>
       <span className="lct-seat-indicators">

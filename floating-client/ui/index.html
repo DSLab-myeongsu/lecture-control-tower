@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>실습 도우미</title>
+<!--STYLE-->
+</head>
+<body class="join">
+<header><strong class="brand pywebview-drag-region"><i class="mark"></i>실습 도우미</strong>
+<button id="exit" aria-label="닫기">×</button></header>
+<main class="student">
+<form id="start">
+<fieldset><legend>수강 방식</legend>
+<label><input type="radio" name="mode" value="onsite" checked>현장 수업</label>
+<label><input type="radio" name="mode" value="online">온라인 수업</label>
+</fieldset>
+<label for="seat">좌석 번호</label>
+<input type="number" min="1" max="10000" id="seat" required autofocus placeholder="예) 12">
+<label for="code">강의 접속 코드</label>
+<input id="code" required type="password" autocomplete="off" maxlength="128" placeholder="조교가 안내한 코드">
+<button class="primary" type="submit">수업 참여하기</button>
+<p id="hint" role="status">참여하면 화면에 원형 버튼이 떠요.</p>
+</form></main>
+  <template id="helper">
+    <section class="widget compact">
+      <button id="bubble" aria-label="실습 도우미 펼치기" title="실습 도우미 펼치기">
+        <span class="bot" aria-hidden="true"><i></i></span>
+      </button>
+      <div class="panel" hidden>
+        <div class="bar">
+          <strong class="brand pywebview-drag-region"><i class="mark"></i>실습 도우미</strong>
+          <span class="person"></span>
+          <button id="fold" aria-label="접기" title="접기">−</button>
+          <button id="quit" aria-label="닫기" title="닫기">×</button>
+        </div>
+        <div class="content">
+          <section id="pulse">
+            <div class="signal-label">지금 수업은 어떤가요?</div>
+            <div class="signals" aria-label="강의 피드백" role="group">
+              <button data-level="green" aria-pressed="false"><i></i>좋아요</button>
+              <button data-level="yellow" aria-pressed="false"><i></i>빨라요</button>
+              <button data-level="red" aria-pressed="false"><i></i>막혔어요</button>
+            </div>
+            <p class="micro">선택한 수업 상태만 전달돼요.</p><div id="editorState"></div>
+          </section>
+          <div id="subhead" hidden>
+            <button id="back" type="button" aria-label="뒤로">←</button><strong></strong>
+          </div>
+          <div id="types" hidden>
+            <p>어떤 질문이 있으신가요?</p>
+            <button id="practice"><b>실습 관련 질문</b><span>오류, 환경 설정, 실습 진행 방법</span></button>
+            <button id="professor"><b>교수님께 질문</b><span>강의 내용, 개념, 업무 적용 방법</span></button>
+          </div>
+          <section id="callIntro" hidden>
+            <strong>현재 화면을 함께 보낼까요?</strong>
+            <p>캡처한 화면을 확인한 뒤 조교에게 보낼 수 있어요.</p>
+          </section>
+          <div class="attach" hidden>
+            <button id="capture"><i class="camera"></i><span>화면 캡처</span></button>
+            <button id="preview" aria-label="첨부 화면 크게 보기" hidden><img alt="첨부 화면"></button>
+            <button id="remove" aria-label="첨부 삭제" hidden>×</button>
+          </div>
+          <p class="micro" id="captureHint" hidden></p>
+          <button id="confirmCall" class="primary" hidden>바로 호출하기</button>
+          <div id="actions">
+            <div class="help-heading">
+              <strong id="helpTitle">도움이 필요하신가요?</strong>
+              <button id="dismissHelp" hidden>괜찮아요</button>
+            </div>
+            <div class="call-actions">
+              <button class="primary" id="call">조교 호출</button>
+              <button id="callImage" hidden>화면 첨부</button>
+            </div>
+            <button class="secondary" id="question">질문하기</button>
+            <button id="history">내 질문 및 답변 <span id="badge"></span></button>
+          </div>
+          <form id="compose" hidden>
+            <label for="note">질문 내용</label>
+            <textarea id="note" maxlength="500" required rows="4" placeholder="궁금한 점을 적어 주세요."></textarea>
+            <div id="privacy" hidden>
+              <label><input type="checkbox" id="anonymous"> 익명으로 질문하기</label>
+              <p>교수님 질문에는 화면과 VS Code 정보가 첨부되지 않아요.</p>
+            </div>
+            <button type="submit" class="primary">질문 보내기</button>
+          </form>
+          <section id="records" hidden></section>
+          <section id="ended" hidden>
+            <span class="mark"></span><h2>연결이 종료됐어요</h2>
+            <p>수고하셨습니다!</p>
+            <button class="primary" id="finish">도우미 종료</button>
+            <p class="micro" id="countdown"></p>
+          </section>
+          <p id="notice" role="status"></p>
+          <p class="error" role="alert"></p>
+        </div>
+        <dialog class="zoom"><button aria-label="미리보기 닫기">닫기</button><img alt="전송할 화면 미리보기"></dialog>
+      </div>
+    </section>
+  </template>
+<!--SCRIPT-->
+</body></html>

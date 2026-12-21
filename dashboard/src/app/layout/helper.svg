@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="184" height="140" viewBox="0 0 184 140" fill="none">
+  <defs>
+    <linearGradient id="shell" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="#8998FF"/><stop offset="1" stop-color="#364ACE"/>
+    </linearGradient>
+    <linearGradient id="page" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#EEF1FF"/>
+    </linearGradient>
+  </defs>
+  <path d="M20 99Q5 78 22 58T56 48C72 6 128 8 139 47C178 45 189 94 145 112H41Z" fill="#F0F3FF"/>
+  <ellipse cx="95" cy="127" rx="67" ry="5" fill="#E9EDFE"/>
+  <g stroke-linecap="round">
+    <path d="M23 88C10 76 26 55 57 58M141 82C170 71 176 48 148 43" stroke="#AAB5F8" stroke-width="1.6" stroke-dasharray="2.5 5"/>
+    <path d="M40 28v13m-6.5-6.5h13" stroke="#F6B636" stroke-width="3.5"/>
+    <path d="M148 56v9m-4.5-4.5h9" stroke="#98A6FF" stroke-width="3"/>
+  </g>
+  <path d="m134 15 3 9 9 3-9 3-3 9-3-9-9-3 9-3Z" fill="#42C69D"/>
+  <circle cx="22" cy="66" r="4" fill="#A2AEFC"/>
+  <circle cx="161" cy="87" r="3.5" fill="#F5BD53"/>
+  <g transform="rotate(-8 90 62)">
+    <path d="M91 35V22" stroke="#5367DA" stroke-width="4"/>
+    <circle cx="91" cy="20" r="6" fill="#41C69C" stroke="white" stroke-width="2"/>
+    <rect x="46" y="50" width="90" height="20" rx="8" fill="#8797F5"/>
+    <path d="M52 55q0-23 23-23h32q23 0 23 23v11q0 21-24 21H72L57 94q-5 2-5-4Z" fill="url(#shell)"/>
+    <rect x="60" y="41" width="62" height="36" rx="16" fill="white"/>
+    <g stroke="#364ACE" stroke-linecap="round">
+      <path d="M77 55v7m28-7v7" stroke-width="5"/>
+      <path d="M87 64q4 5 8 0" stroke-width="2.2"/>
+    </g>
+    <path d="M69 65h5m34 0h5" stroke="#FFCACA" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+  <path d="m38 88 54 9 54-9-3 30q-26-3-51 8-29-11-51-8Z" fill="#5368D9" stroke="#5368D9" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M92 96q-20-14-48-12l3 29q24-1 45 10 21-11 45-10l3-29q-28-2-48 12Z" fill="url(#page)" stroke="#94A1F6" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M92 96v26M57 94l22 5m-21 3 17 4m31-7 21-5m-18 12 17-4" stroke="#BEC7FF" stroke-width="2.5" stroke-linecap="round"/>
+  <g fill="#677ADF" stroke="white" stroke-width="2">
+    <rect x="30" y="97" width="20" height="13" rx="6.5" transform="rotate(14 40 104)"/>
+    <rect x="134" y="97" width="20" height="13" rx="6.5" transform="rotate(-14 144 104)"/>
+  </g>
+</svg>

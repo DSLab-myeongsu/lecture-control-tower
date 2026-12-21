@@ -416,7 +416,7 @@ async function heartbeat(session) {
   if (activeSession !== session) return;
   try {
     if (!session.ready) {
-      await register(session);
+      if (!session.companion) await register(session);
       if (activeSession !== session) return;
       session.ready = true;
       session.reconnecting = false;
@@ -432,6 +432,13 @@ async function heartbeat(session) {
     const state = await sendRequest(session, "heartbeat", {
       acknowledgedPing: session.acknowledgedPing,
       workSharingAllowed: session.workSharingAllowed === true,
+      ...(session.companion
+        ? {
+            helpCaptureReady:
+              session.workSharingAllowed === true &&
+              collector?.canCaptureHelp() === true,
+          }
+        : {}),
       telemetry,
     });
     if (
@@ -444,8 +451,15 @@ async function heartbeat(session) {
     if (
       activeSession === session &&
       helpRevision === (session.helpRevision ?? 0)
-    )
+    ) {
       applyStudentState(session, state);
+      if (session.companion)
+        require("./network/floatingSession").captureFloatingHelp(
+          session,
+          state,
+          log,
+        );
+    }
     if (activeSession === session) {
       // 최신 heartbeat가 취소되거나 만료된 작업을 대체한다.
       const jobs =
@@ -473,6 +487,13 @@ async function heartbeat(session) {
       isTransient(error)
     )
       return;
+    if (session.companion && [401, 403, 404, 409].includes(error.status)) {
+      session.revoked = true;
+      session.recoveryRejected = true;
+      vscode.window.showWarningMessage(
+        "플로팅 연결이 종료됐어요. 실습 도우미에서 다시 접속해 주세요.",
+      );
+    }
     session.ready = false;
     for (const operation of session.agentToolOperations?.values() ?? [])
       operation.controller.abort();
@@ -1294,7 +1315,8 @@ async function disconnect({ preserveResume = false } = {}) {
   if (!session || disconnecting) return;
   disconnecting = true;
   activeSession = null;
-  const releaseRequested = !preserveResume && !session.revoked;
+  const releaseRequested =
+    !session.companion && !preserveResume && !session.revoked;
   if (releaseRequested) {
     // 먼저 의도를 저장한다. 여기서 VS Code가 종료되어도 다음 실행은 복구 대신 해제를 수행한다.
     session.releasePending = true;
@@ -1322,6 +1344,8 @@ async function disconnect({ preserveResume = false } = {}) {
       await rememberSession(pendingReleaseSession);
       await releaseSavedSession(pendingReleaseSession);
       releaseConfirmed = true;
+    } else if (session.companion && !session.revoked) {
+      await sendRequest(session, "suspend", {}, { timeoutMs: 2500 });
     } else if (preserveResume && session.seatId && !session.revoked) {
       await sendRequest(session, "suspend", {}, { timeoutMs: 2500 });
     }
@@ -1332,7 +1356,7 @@ async function disconnect({ preserveResume = false } = {}) {
         "좌석 반납을 확인하지 못했습니다. 인증 정보를 유지하며 다음 Connect 또는 VS Code 실행 시 다시 반납을 시도합니다.",
       );
   } finally {
-    if (!preserveResume && releaseConfirmed) {
+    if (!session.companion && !preserveResume && releaseConfirmed) {
       await forgetSession(session.clientId);
       pendingReleaseSession = null;
     }
@@ -1358,7 +1382,7 @@ async function completeConnection(session) {
   );
   scheduleHeartbeat(session, Math.random() * 1000);
   const shareChoice = await vscode.window.showInformationMessage(
-    "최초 연결·저장·오류 발생·조교 호출 시 실습 코드, 파일 목록, 노트북, 실행 로그 및 오류를 조교 서버에 전송·저장합니다. 미전송·거부 데이터는 로컬에도 보관되며 재전송될 수 있습니다. 민감정보에 유의하세요. 미동의 시에도 조교 호출·질문은 가능합니다.",
+    "최초 연결·저장·오류 발생·조교 호출(플로팅 포함) 시 실습 코드, 파일 목록, 노트북, 실행 로그 및 오류를 조교 서버에 전송·저장합니다. 미전송·거부 데이터는 로컬에도 보관되며 재전송될 수 있습니다. 민감정보에 유의하세요. 미동의 시에도 조교 호출·질문은 가능합니다.",
     { modal: true },
     "작업 정보 공유",
     "연결만 유지",
@@ -1532,12 +1556,33 @@ async function connect() {
   let serverUrl;
   let connectionStage = "address";
   try {
-    if (await restoreSavedConnection()) return;
     // 배포 담당자가 지정한 주소로 연결하며 수강생에게 주소를 요청하지 않는다.
     const configuredUrl = vscode.workspace
       .getConfiguration("lectureControl")
       .get("serverUrl", "");
     serverUrl = parseServerUrl(configuredUrl || "http://127.0.0.1:3000");
+    if (process.platform === "win32" && !vscode.env.remoteName) {
+      const {
+        findFloating,
+        pairFloating,
+      } = require("./network/floatingSession");
+      const ticket = await findFloating(serverUrl);
+      if (ticket) {
+        const choice = await vscode.window.showInformationMessage(
+          "실습 도우미의 " +
+            (ticket.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
+            ticket.seatNumber +
+            "번에 VS Code를 연결할까요?",
+          { modal: true },
+          "연결하기",
+        );
+        if (choice !== "연결하기") return;
+        const paired = await pairFloating(serverUrl, ticket, extensionHostId);
+        await completeConnection(paired);
+        return;
+      }
+    }
+    if (await restoreSavedConnection()) return;
     const attendance = await vscode.window.showQuickPick(
       ["현장 수강생", "온라인 수강생"],
       { title: "수강 방식 선택", ignoreFocusOut: true },

@@ -55,10 +55,18 @@ export default function App() {
 
   return (
     <DashboardLayout
+      lectureName={live.serverRun?.lectureName}
       activeMenu={activeMenu}
       onMenuChange={changeMenu}
+      professorCount={
+        live.onlineQuestions.filter(
+          (q) => q.kind === "professor" && !q.answeredAt,
+        ).length
+      }
       pendingQuestionCount={
-        live.onlineQuestions.filter((question) => !question.answeredAt).length
+        live.onlineQuestions.filter(
+          (question) => question.kind !== "professor" && !question.answeredAt,
+        ).length
       }
       pendingHelpCount={live.pendingHelpRequests.length}
       connectionStatus={live.connectionStatus}
@@ -86,10 +94,13 @@ export default function App() {
           onBack={() => changeMenu("dashboard")}
         />
       )}
-      {activeMenu === "online-questions" && (
+      {(activeMenu === "online-questions" || activeMenu === "professor") && (
         <OnlineQuestionsPage
-          key={live.serverRun?.id ?? "connecting"}
-          questions={live.onlineQuestions}
+          key={activeMenu + (live.serverRun?.id ?? "connecting")}
+          professor={activeMenu === "professor"}
+          questions={live.onlineQuestions.filter(
+            (q) => (q.kind === "professor") === (activeMenu === "professor"),
+          )}
           studentStatuses={live.studentStatuses}
           connected={live.connectionStatus === "connected"}
         />
@@ -97,7 +108,7 @@ export default function App() {
       {activeMenu === "activity-logs" && (
         <ActivityLogsPage key={live.serverRun?.id ?? "connecting"} {...live} />
       )}
-      {activeMenu === "lecture-analysis" && <LectureAnalysisPage />}
+      {activeMenu === "lecture-analysis" && <LectureAnalysisPage {...live} />}
     </DashboardLayout>
   );
 }

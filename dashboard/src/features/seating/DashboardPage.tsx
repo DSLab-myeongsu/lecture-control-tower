@@ -1,3 +1,5 @@
+import { CalendarDays } from "lucide-react";
+import { Signals } from "../../shared/Floating";
 import { LayoutDashboard, WifiOff } from "lucide-react";
 import { useRef, useState } from "react";
 import DashboardSummary from "./components/DashboardSummary";
@@ -87,8 +89,16 @@ export default function DashboardPage({
           </span>
           <div>
             <h2>대시보드</h2>
-            <p>실습 환경과 수강생의 지원 상태를 한눈에 확인합니다.</p>
+            <p>수강생의 실습 상황과 도움이 필요한 좌석을 확인해요.</p>
           </div>
+        </div>
+        <div className="class-date">
+          <CalendarDays size={16} aria-hidden />
+          {new Date().toLocaleDateString("ko-KR", {
+            month: "long",
+            day: "numeric",
+            weekday: "long",
+          })}
         </div>
       </header>
       <DashboardSummary
@@ -97,6 +107,9 @@ export default function DashboardPage({
         helpRequests={helpRequests}
         connectionStatus={connectionStatus}
       />
+      {connectionStatus === "connected" && (
+        <Signals students={studentStatuses} />
+      )}
       {connectionStatus !== "connected" && (
         <div className="lct-connection-notice" role="status">
           <WifiOff size={17} aria-hidden="true" />
@@ -125,8 +138,7 @@ export default function DashboardPage({
       >
         <div className="lct-seat-group-heading">
           <div>
-            <h3>수강생 좌석 배치도</h3>
-            <p>일반 및 온라인 좌석의 접속·지원 상태를 확인합니다.</p>
+            <h3>좌석 배치도</h3>
           </div>
           <div className="lct-legend" aria-label="좌석 상태 범례">
             {[

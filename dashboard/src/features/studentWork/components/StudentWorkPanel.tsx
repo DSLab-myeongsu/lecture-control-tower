@@ -1134,6 +1134,17 @@ export default function StudentWorkPanel({
       ) : (
         <>
           <div className="lct-work-toolbar">
+            {helpSnapshotId &&
+              items.some((item) => item.id === helpSnapshotId) && (
+                <button
+                  type="button"
+                  className="help-snapshot-button"
+                  aria-pressed={selectedId === helpSnapshotId}
+                  onClick={() => setSelectedId(helpSnapshotId)}
+                >
+                  호출 당시 자료 보기
+                </button>
+              )}
             <select
               aria-label="작업 상태 이력"
               value={

@@ -377,44 +377,6 @@
 .lct-summary.lct-live-summary {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-.lct-stat {
-  min-height: 112px;
-  padding: 13px 15px;
-  gap: 6px;
-  align-content: start;
-}
-.lct-stat-heading > span:first-child,
-.lct-help-stat-heading > span:first-child {
-  color: #506078;
-  font-weight: 600;
-  font-size: 13px;
-}
-.lct-stat strong {
-  font-size: 31px;
-  font-weight: 700;
-  letter-spacing: -1.3px;
-  font-variant-numeric: tabular-nums;
-}
-.lct-stat .lct-stat-caption {
-  color: #64748b;
-  line-height: 1.4;
-  font-size: 11px;
-  font-weight: 500;
-}
-.lct-stat.support strong {
-  color: #2457c5;
-}
-.lct-stat.support .lct-stat-icon {
-  background: #eaf0ff;
-  color: #2457c5;
-}
-.lct-stat.help strong {
-  color: #a35b05;
-}
-.lct-stat.error strong {
-  color: #b4232a;
-}
-
 .lct-connection-notice {
   display: flex;
   align-items: center;
@@ -429,30 +391,273 @@
 .lct-connection-notice svg {
   flex: none;
 }
+
+/* 수강생 도우미와 같은 색상과 컨트롤을 사용하는 운영 화면 */
 .lct-page-heading h2 {
-  letter-spacing: -0.55px;
+  color: var(--color-text);
+  letter-spacing: -0.055em;
+  font-size: clamp(23px, 1.9vw, 28px);
+  font-weight: 760;
 }
-.lct-card {
-  box-shadow: var(--shadow-card);
+.lct-page-heading p {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  letter-spacing: -0.03em;
+  line-height: 1.55;
+  word-break: keep-all;
 }
-.lct-stat {
-  border-top: 2px solid var(--color-border);
+.lct-page-icon,
+.lct-help-page-icon {
+  border: none;
+  background: #e8edff;
+  border-radius: 15px;
+  width: 48px;
+  flex-basis: 48px;
+  height: 48px;
 }
-.lct-stat.normal {
-  border-top-color: #80b89b;
+.class-date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  font-weight: 550;
 }
-.lct-stat.help {
-  border-top-color: #d5a45d;
+.class-date svg {
+  color: #7a88a8;
 }
-.lct-stat.support {
-  border-top-color: #88a6dd;
+.lct-summary .lct-stat {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  align-content: center;
+  min-height: 112px;
+  padding: 16px 18px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
 }
-.lct-stat.error {
-  border-top-color: #dc9696;
+.lct-stat:not(.lct-help-stat) > .lct-stat-heading,
+.lct-stat.lct-help-stat > .lct-help-stat-heading {
+  min-height: 20px;
+  padding-right: 30px;
 }
-.lct-stat strong {
-  font-size: clamp(24px, 2.2vw, 32px);
+.lct-stat-heading > span:first-child,
+.lct-help-stat-heading > span:first-child,
+.lct-summary .lct-stat > span:first-child {
+  font-size: 14px;
+  font-weight: 600;
+  color: #495570;
 }
-.lct-actions button.primary {
+.lct-summary .lct-stat strong {
+  font-size: 30px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+  letter-spacing: -0.045em;
+  color: var(--color-text);
+}
+.lct-stat strong small {
+  font-weight: 500;
+  margin-left: 4px;
+  font-size: 14px;
+}
+.lct-summary .lct-stat .lct-stat-caption {
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 450;
+}
+.lct-stat .lct-stat-icon,
+.lct-stat .lct-help-stat-icon {
+  position: absolute;
+  top: 15px;
+  right: 15px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  width: 36px;
+  height: 36px;
+  color: var(--color-primary);
+  background: var(--brand-soft);
+}
+.lct-stat.normal .lct-stat-icon,
+.lct-help-stat.completed .lct-help-stat-icon {
+  color: #078361;
+  background: #e2f8ef;
+}
+.lct-stat.help .lct-stat-icon,
+.lct-help-stat.pending .lct-help-stat-icon {
+  color: #b66900;
+  background: #fff2d7;
+}
+.lct-stat.support .lct-stat-icon,
+.lct-help-stat.in_progress .lct-help-stat-icon {
+  color: #7845c4;
+  background: #f1eaff;
+}
+.lct-stat.error .lct-stat-icon {
+  color: #d84b4a;
+  background: #ffebeb;
+}
+.lct-stat.cancelled .lct-help-stat-icon {
+  color: var(--color-text-secondary);
+  background: var(--color-muted);
+}
+.lct-stat:is(.help, .error).has-activity strong {
+  color: var(--accent);
+}
+.lct-stat.help.has-activity {
+  --accent: #aa5c03;
+}
+.lct-stat.error.has-activity {
+  --accent: #c0353e;
+}
+
+.lct-dashboard-page
+  :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+  border-color: var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+}
+.lct-dashboard-page :is(select, input, textarea):focus-visible {
+  outline: 3px solid #e3e7fe;
+  outline-offset: 0;
+  color: var(--color-text);
+  border-color: #7585f1;
+}
+.lct-dashboard-page
+  :is(
+    .lct-actions,
+    .lct-question-actions,
+    .lct-log-actions,
+    .lct-help-actions,
+    .lct-log-pagination
+  )
+  button,
+.report-export {
+  min-height: 36px;
+  font-weight: 600;
+  border-radius: var(--radius-control);
+}
+.lct-dashboard-page .lct-actions button.primary,
+.lct-log-actions button[type="submit"],
+.lct-question-actions button[type="submit"],
+.lct-budget-actions button.primary {
   background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #fff;
+}
+.lct-actions button.primary:hover:not(:disabled),
+.lct-log-actions button[type="submit"]:hover:not(:disabled),
+.lct-question-actions button[type="submit"]:hover:not(:disabled),
+.lct-budget-actions button.primary:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+.lct-dashboard-page .lct-question-actions button[type="button"],
+.report-export,
+.floating-attachment button {
+  background: var(--brand-soft);
+  color: var(--color-primary);
+  border: 1px solid var(--brand-line);
+  border-radius: var(--radius-control);
+}
+.lct-dashboard-page
+  .lct-question-actions
+  button[type="button"]:hover:not(:disabled),
+.report-export:hover:not(:disabled),
+.floating-attachment button:hover {
+  background: #e1e7ff;
+}
+.lct-dashboard-page :is(.lct-status-filters, .lct-question-filters) {
+  gap: 6px;
+  display: flex;
+  flex-wrap: wrap;
+}
+.lct-dashboard-page :is(.lct-status-filters, .lct-question-filters) button {
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 550;
+  border-radius: var(--radius-control);
+  background: white;
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+  padding: 9px 15px;
+}
+.lct-dashboard-page
+  :is(.lct-status-filters, .lct-question-filters)
+  button:hover {
+  color: var(--color-primary);
+  border-color: var(--brand-line);
+}
+.lct-dashboard-page
+  :is(.lct-status-filters, .lct-question-filters)
+  button[aria-pressed="true"] {
+  color: white;
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+}
+.lct-status-filters button[aria-pressed="true"] span {
+  background: #ffffff30;
+  color: white;
+}
+.lct-dashboard-page :is(.lct-question-empty, .lct-empty-history) {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-height: clamp(245px, 36vh, 400px);
+  text-align: center;
+  gap: 10px;
+  color: var(--color-text-secondary);
+}
+.lct-dashboard-page :is(.lct-question-empty, .lct-empty-history) svg {
+  background: var(--brand-soft);
+  border-radius: 22px;
+  padding: 16px;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 7px;
+  color: var(--color-primary);
+}
+.lct-dashboard-page :is(.lct-question-empty, .lct-empty-history) strong {
+  font-size: 18px;
+  color: var(--color-text);
+  letter-spacing: -0.04em;
+}
+.lct-log-table th,
+.lct-question-answer {
+  background: var(--color-muted);
+}
+.lct-question-card .lct-question-answer {
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+.lct-question-answer strong {
+  color: var(--color-primary);
+}
+.lct-dashboard-page
+  :is(.lct-request-status, .lct-log-type, .lct-question-status) {
+  border-radius: 8px;
+}
+.lct-card.report-detail h3,
+.lct-section-heading h3,
+.lct-seat-group-heading h3 {
+  font-size: 18px;
+  line-height: 1.4;
+  letter-spacing: -0.04em;
+}
+.report-grid .lct-card,
+.report-detail.lct-card {
+  padding: 21px;
+}
+.report-grid .lct-card strong {
+  color: var(--color-text);
+  font-size: 26px;
+}
+.report-topic,
+.report-detail a {
+  color: var(--color-primary);
+}
+.report-topic {
+  background: var(--brand-soft);
+  border-color: var(--brand-line);
 }

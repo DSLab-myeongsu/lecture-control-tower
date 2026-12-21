@@ -4,24 +4,31 @@
   line-height: 1.5;
   color: var(--color-text);
   background: var(--color-background);
+  letter-spacing: -0.025em;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --color-primary: #2454a4;
-  --color-primary-hover: #1c4285;
-  --color-background: #f3f5f8;
+  --color-primary: #364ace;
+  --color-primary-hover: #2b3eb7;
+  --color-background: #f6f8fd;
   --color-surface: #fff;
-  --color-text: #18263b;
-  --color-text-secondary: #4d5e74;
-  --color-border: #dce3eb;
-  --color-muted: #f7f9fc;
-  --color-focus: #3869d8;
-  --radius-card: 12px;
-  --radius-control: 7px;
-  --shadow-card: 0 1px 2px rgb(20 35 58 / 4%), 0 5px 16px rgb(20 35 58 / 4%);
-  --header-height: 64px;
-  --sidebar-width: 224px;
+  --color-text: #17213a;
+  --color-text-secondary: #58647c;
+  --color-border: #dce2ef;
+  --color-muted: #f7f8fd;
+  --color-focus: #7585f1;
+  --brand-soft: #eef1ff;
+  --brand-line: #cbd4f9;
+  --signal-green: #25b583;
+  --signal-yellow: #ffb51d;
+  --signal-red: #f66560;
+  --radius-card: 18px;
+  --radius-control: 10px;
+  --shadow-card: 0 3px 12px #22366a06, 0 1px 2px #22366a03;
+  --header-height: 68px;
+  --sidebar-width: 226px;
   font-family:
-    Pretendard, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+    Pretendard, "Noto Sans KR", "Segoe UI", "Malgun Gothic",
+    "Apple SD Gothic Neo", sans-serif;
 }
 * {
   box-sizing: border-box;
@@ -35,6 +42,7 @@ input,
 select,
 textarea {
   font: inherit;
+  letter-spacing: inherit;
 }
 button {
   cursor: pointer;
@@ -65,8 +73,8 @@ textarea::placeholder {
   color: #6c7c90;
 }
 ::selection {
-  background: #dbeafe;
-  color: #173d83;
+  background: var(--brand-soft);
+  color: var(--color-primary-hover);
 }
 [hidden] {
   display: none !important;

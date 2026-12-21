@@ -28,6 +28,14 @@ import { createEventStream } from "./realtime/eventStream.js";
 import { createActionRoutes } from "./http/actionRoutes.js";
 import { createRuntimeLogger } from "./logging/runtimeLogger.js";
 
+import {
+  editorBound,
+  editorExpired,
+  expireCapture,
+  captureState,
+  detachEditor,
+  createAttachments,
+} from "./services/floating.js";
 const SESSION_TIMEOUT_MS = 30_000;
 const SESSION_RECOVERY_MS = 5 * 60_000;
 
@@ -63,6 +71,7 @@ export function createLectureServer({
     if (dashboardAccessCode === studentAccessCode)
       throw new Error("Dashboard and student access codes must differ");
   }
+  const attachments = createAttachments();
   const students = new Map();
   const agentTools = createAgentToolBroker();
   // 일시 단절 좌석은 복구 기간 동안 원래 수강생에게 예약된다.
@@ -185,9 +194,19 @@ export function createLectureServer({
         seatId: student.seatId,
         seatNumber: seatLayout.numberFor(student.seatId) ?? student.seatNumber,
         isConnected,
+        ...(student.floating
+          ? {
+              floating: true,
+              editorConnected: editorBound(student),
+              helpCapture: captureState(student, activeRequest),
+              signal: student.signal ?? null,
+            }
+          : {}),
         isRecovering: !isConnected,
         sessionId: student.telemetrySessionId,
-        screenShareAvailable: student.screenShareAvailable === true,
+        screenShareAvailable:
+          student.screenShareAvailable === true &&
+          (!student.floating || editorBound(student)),
         hasHelpRequest: Boolean(activeRequest),
         activeHelpRequestId: activeRequest?.id ?? null,
         hasError:
@@ -251,6 +270,7 @@ export function createLectureServer({
     try {
       const result = helpRequests.cancel(student, request.id, reason);
       if (result.error) return;
+      attachments.remove(request.id);
       pendingFinalizations.delete(student.telemetrySessionId);
       broadcastHelpRequests();
       flushHelpActivity();
@@ -278,6 +298,7 @@ export function createLectureServer({
       revokedClients.closeRegistration(student);
     const seatNumber =
       seatLayout.numberFor(student.seatId) ?? student.seatNumber;
+    if (student.floating) detachEditor(student);
     agentTools.cancel(student);
     students.delete(student.seatId);
     if (recoverable) {
@@ -351,6 +372,7 @@ export function createLectureServer({
     notify,
   });
   const handleAction = createSessionActions({
+    attachments,
     onlineQuestions,
     students,
     recoverableStudents,
@@ -381,6 +403,13 @@ export function createLectureServer({
     helpRequests,
     log,
   });
+  function onDetach(student) {
+    detachEditor(student);
+    agentTools.cancel(student);
+    notify("screen:ended", { seatId: student.seatId });
+    notify("work:changed", { seatId: student.seatId });
+    broadcastStudents();
+  }
   const routeAction = createActionRoutes({
     lectureSettings,
     studentAccessCode,
@@ -392,6 +421,7 @@ export function createLectureServer({
     releaseRecovery,
     broadcastStudents,
     handleAction,
+    onDetach,
     activityLogs,
     seatLayout,
     helpRequests,
@@ -540,6 +570,8 @@ export function createLectureServer({
     flushHelpActivity();
     void flushHelpLinks();
     for (const student of students.values()) {
+      if (editorExpired(student)) onDetach(student);
+      else if (expireCapture(student)) broadcastStudents();
       if (Date.now() - student.lastSeen > sessionTimeoutMs) {
         removeStudent(
           student,
@@ -587,6 +619,7 @@ export function createLectureServer({
   });
   server.on("close", () => {
     clearInterval(cleanupTimer);
+    attachments.clear();
     activityLogs.flushPending();
     recoverableStudents.clear();
     routeAction.close();

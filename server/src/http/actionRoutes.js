@@ -13,8 +13,20 @@ import { readBinary, readJson, sendJson, RequestBodyError } from "./json.js";
 import { CHUNK_BYTES, createChunkUploads } from "./chunkUploads.js";
 import { isLocalDashboardRequest } from "./localDashboard.js";
 
+import {
+  advertiseCapture,
+  captureCommand,
+  editorMatches,
+  pair,
+} from "../services/floating.js";
 const studentActions = new Set([
   "connect",
+  "companion",
+  "floating/state",
+  "floating/signal",
+  "floating/question",
+  "floating/cancel",
+  "floating/help-image",
   "disconnect",
   "suspend",
   "heartbeat",
@@ -39,6 +51,7 @@ const dashboardActions = new Set([
   "help-requests/complete",
   "help-requests/record",
   "questions/answer",
+  "attachment",
   "screen-share/request",
   "screen-share/subscribe",
   "screen-share/signal",
@@ -59,6 +72,7 @@ export function createActionRoutes({
   releaseRecovery,
   broadcastStudents,
   handleAction,
+  onDetach,
   activityLogs,
   seatLayout,
   helpRequests,
@@ -131,6 +145,11 @@ export function createActionRoutes({
     const headerHost = request.headers["x-lct-host-id"];
     const headerRun = request.headers["x-lct-run-id"];
     let requestStudent;
+    let editor = false;
+    const authorized = (student) =>
+      editor
+        ? editorMatches(student, token, headerHost)
+        : validSession(student, token);
     let recoveringSessionRequest = false;
     // 인증을 마치기 전에는 본문을 읽거나 업로드 슬롯을 예약하지 않는다.
     if (role === "student") {
@@ -168,12 +187,46 @@ export function createActionRoutes({
       } else {
         if (typeof headerRun !== "string" || !headerRun)
           return fail(401, "Session headers required", "SESSION_AUTH_REQUIRED");
-        if (headerRun !== activityLogs.run.id)
+        if (headerRun !== activityLogs.run.id) {
+          // Windows may reset a connection before the client can read the 409
+          // when a known student is still sending a binary chunk. Discard one
+          // bounded chunk without parsing or writing it to the upload store.
+          const owner = students.get(headerSeat);
+          const length = Number(request.headers["content-length"]);
+          if (
+            action === "work:chunk" &&
+            length > 0 &&
+            length <= CHUNK_BYTES &&
+            owner &&
+            owner.clientId === headerClient &&
+            validSession(owner, token) &&
+            (!owner.extensionHostId || owner.extensionHostId === headerHost) &&
+            activeLargeRequests < maxConcurrentUploads
+          ) {
+            activeLargeRequests++;
+            try {
+              await new Promise((resolve) => {
+                const finish = () => {
+                  clearTimeout(timeout);
+                  request.off("end", finish);
+                  request.off("close", finish);
+                  resolve();
+                };
+                const timeout = setTimeout(finish, 3000);
+                request.once("end", finish);
+                request.once("close", finish);
+                request.resume();
+              });
+            } finally {
+              activeLargeRequests--;
+            }
+          }
           return fail(
             409,
             "Server restarted; refresh session",
             "SERVER_RUN_CHANGED",
           );
+        }
         if (typeof headerSeat !== "string" || !isUuid(headerClient) || !token)
           return fail(401, "Session headers required", "SESSION_AUTH_REQUIRED");
         if (revokedClients.has(headerClient))
@@ -187,9 +240,37 @@ export function createActionRoutes({
           }
         }
         if (!requestStudent) return fail(404, "Session not found");
+        if (action === "companion") {
+          if (!isUuid(headerHost) || requestStudent.clientId !== headerClient)
+            return fail(403, "Invalid pairing request");
+          const editorToken = pair(requestStudent, token, headerHost);
+          if (!editorToken)
+            return fail(
+              403,
+              "연결 정보가 만료되었거나 이미 연결된 좌석이에요.",
+              "SESSION_AUTH_FAILED",
+            );
+          broadcastStudents();
+          sendJson(response, 200, {
+            sessionToken: editorToken,
+            seatNumber: requestStudent.seatNumber,
+            lectureId: activityLogs.run.lectureId,
+            layoutGeneration: seatLayout.snapshot().generation,
+            ...lectureSettings?.get(),
+          });
+          return true;
+        }
+        editor =
+          requestStudent.clientId === headerClient &&
+          editorMatches(requestStudent, token, headerHost);
+        if (
+          action.startsWith("floating/") &&
+          (editor || !requestStudent.floating)
+        )
+          return fail(403, "플로팅 연결이 필요해요.");
         if (
           requestStudent.clientId !== headerClient ||
-          !validSession(requestStudent, token)
+          !authorized(requestStudent)
         )
           return fail(
             403,
@@ -197,6 +278,7 @@ export function createActionRoutes({
             "SESSION_AUTH_FAILED",
           );
         if (
+          !editor &&
           requestStudent.extensionHostId &&
           requestStudent.extensionHostId !== headerHost
         )
@@ -207,7 +289,15 @@ export function createActionRoutes({
           );
       }
     }
-    const large = ["work:sync", "work:chunk"].includes(action);
+    const withImage = [
+      "help-request",
+      "floating/question",
+      "floating/help-image",
+    ].includes(action);
+    const large =
+      (withImage &&
+        Number(request.headers["content-length"] ?? Infinity) > 16384) ||
+      ["work:sync", "work:chunk"].includes(action);
     const layoutRequest = action === "seat-layout";
     const workRequest =
       role === "student" && ["work:sync", "work:chunk"].includes(action);
@@ -271,18 +361,23 @@ export function createActionRoutes({
           request,
           action === "work:chunk"
             ? 6 * 1024 * 1024
-            : large
-              ? maxRequestBytes
-              : layoutRequest
-                ? 2 * 1024 * 1024
-                : action === "screen-share/frame"
-                  ? 1210000
-                  : action === "screen-share/signal"
-                    ? 131072
-                    : action === "agent:result"
-                      ? 262144
-                      : 16384,
-          { spool: (large && action !== "work:chunk") || layoutRequest },
+            : withImage
+              ? 3 * 1024 * 1024 + 16384
+              : large
+                ? maxRequestBytes
+                : layoutRequest
+                  ? 2 * 1024 * 1024
+                  : action === "screen-share/frame"
+                    ? 1210000
+                    : action === "screen-share/signal"
+                      ? 131072
+                      : action === "agent:result"
+                        ? 262144
+                        : 16384,
+          {
+            spool:
+              (large && !withImage && action !== "work:chunk") || layoutRequest,
+          },
         );
       }
       const { id, runId, body, clientId } = packet;
@@ -380,15 +475,16 @@ export function createActionRoutes({
             return true;
           }
           const student = students.get(body.seatId);
-          if (
-            !student ||
-            student !== requestStudent ||
-            !validSession(student, token)
-          )
+          if (!student || student !== requestStudent || !authorized(student))
             return fail(404, "Session changed");
+          if (editor && ["disconnect", "suspend"].includes(action)) {
+            onDetach(student);
+            sendJson(response, 200, { ok: true });
+            return true;
+          }
           acknowledgeSession(student);
           if (workRequest) body.uploadSessionId = student.telemetrySessionId;
-          student.lastSeen = Date.now();
+          if (!editor) student.lastSeen = Date.now();
           if (action === "agent:result") {
             if (
               runId !== activityLogs.run.id ||
@@ -422,6 +518,7 @@ export function createActionRoutes({
 
             if (typeof body.workSharingAllowed === "boolean")
               student.workSharingAllowed = body.workSharingAllowed;
+            if (editor) advertiseCapture(student, body.helpCaptureReady);
             const telemetry =
               body.telemetry === undefined
                 ? null
@@ -433,6 +530,14 @@ export function createActionRoutes({
             sendJson(response, 200, {
               ok: true,
               ...studentState(student),
+              ...(editor
+                ? {
+                    helpCaptureId: captureCommand(
+                      student,
+                      helpRequests.activeFor(student),
+                    ),
+                  }
+                : {}),
               ...lectureSettings?.get(),
               ...(telemetry ? { telemetryAccepted: telemetry.accepted } : {}),
             });
@@ -477,6 +582,8 @@ export function createActionRoutes({
         "suspend",
         "screen-share/frame",
         "questions/list",
+        "floating/state",
+        "attachment",
       ].includes(action);
       const key = `${role}:${clientId}:${requestStudent?.telemetrySessionId ?? ""}:${action}:${id}`;
       const now = Date.now();
@@ -498,8 +605,10 @@ export function createActionRoutes({
             role,
             action,
             body: requestBody,
+            editor,
             connectId: id,
             token,
+            authorized,
             normalizedWork: normalized,
             normalizedPath,
             secureStudent:
@@ -511,7 +620,7 @@ export function createActionRoutes({
           action === "work:sync" && body.uploadId
             ? chunkUploads.commit(body, (snapshot, normalizedPath) =>
                 students.get(body.seatId) === requestStudent &&
-                validSession(requestStudent, token)
+                authorized(requestStudent)
                   ? invoke(
                       { ...body, workSnapshots: [snapshot] },
                       true,

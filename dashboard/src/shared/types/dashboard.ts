@@ -21,6 +21,12 @@ export interface SeatLayoutSnapshot {
 }
 
 export interface StudentStatus {
+  signal?: "green" | "yellow" | "red";
+  floating?: boolean;
+  editorConnected?: boolean;
+  helpCapture?:
+    | { status: "pending" | "unavailable" }
+    | { status: "received"; capturedAt: string };
   seatNumber: number;
   isConnected: boolean;
   isRecovering?: boolean;
@@ -53,6 +59,10 @@ export interface StudentStatus {
 }
 
 export interface OnlineQuestion {
+  kind?: "question" | "professor";
+  attached?: boolean;
+  anonymous?: boolean;
+  cancelled?: boolean;
   id: string;
   seatId: string;
   seatNumber: number;
@@ -66,6 +76,7 @@ export type HelpRequestStatus =
   "pending" | "in_progress" | "completed" | "cancelled";
 
 export interface HelpRequest {
+  attached?: boolean;
   id: string;
   seatId: string;
   seatNumber: number;

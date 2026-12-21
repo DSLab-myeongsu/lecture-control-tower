@@ -249,6 +249,7 @@ function createWorkSnapshots({
     terminalFailure = null,
     targetCells = [],
     preferredTarget = null,
+    snapshotId,
   ) {
     if (disposed || !vscode.workspace.isTrusted) return;
     const enqueueSnapshot =
@@ -275,7 +276,7 @@ function createWorkSnapshots({
     );
     const snapshot = {
       dashboardVersion: 1,
-      id: randomUUID(),
+      id: snapshotId ?? randomUUID(),
       capturedAt: new Date(lastCaptureTime).toISOString(),
       trigger,
       hasError:
@@ -1206,8 +1207,15 @@ function createWorkSnapshots({
   return {
     initialize,
     // 기존 수집 동의 및 작업 공간 신뢰 조건을 유지한다.
-    captureHelpRequest: () =>
-      initialized ? capture("help_requested") : undefined,
+    canCaptureHelp: () =>
+      initialized &&
+      !disposed &&
+      vscode.workspace.isTrusted &&
+      Boolean(vscode.workspace.workspaceFolders?.length),
+    captureHelpRequest: (snapshotId) =>
+      initialized
+        ? capture("help_requested", null, null, null, [], null, snapshotId)
+        : undefined,
     // 조교 조회는 외부 AI 전송 없이 동일 읽기 전용 도구를 사용한다.
     readDashboardSource: (args, signal) =>
       evidence.invoke("read_source_file", args, signal),

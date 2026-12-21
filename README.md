@@ -1,5 +1,7 @@
 # Lecture Control Tower
 
+Windows 플로팅 버전은 [로컬 실행과 VS Code 연결 안내](floating-client/README.md)를 참고하세요.
+
 ## 1. 프로젝트 개요
 
 ### 1.1. 개발 배경 및 목적
@@ -38,6 +40,17 @@
 ### 2.2. 실습 환경 모니터링
 
 ### 2.3. AI 기반 오류 원인 분석
+
+#### Agent Tool 목록
+
+수강생이 작업 공유와 외부 AI 분석에 동의한 뒤 조교가 분석을 요청하면 다음 읽기 전용 도구를 사용할 수 있어요.
+
+- 진단 · 편집기 — `get_diagnostics`, `get_active_document`, `get_open_documents`, `read_source_file`
+- 터미널 · 작업 — `get_terminal_status`, `get_terminal_execution`, `get_task_execution`
+- 프로젝트 — `get_workspace_info`, `find_workspace_files`, `read_directory`
+- 노트북 — `get_notebook_documents`, `get_notebook_cells`, `get_notebook_execution`
+- 디버깅 — `get_debug_session`, `get_debug_execution`
+- 환경 — `get_environment_info`, `get_workspace_configuration`, `get_extension_info`
 
 ### 2.4. 온라인 수강생 화면 공유
 

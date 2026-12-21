@@ -1,3 +1,4 @@
+import { Attachment, HelpCaptureStatus } from "../../../shared/Floating";
 import { Monitor, ArrowUpLeft, History, Unplug } from "lucide-react";
 import { useState } from "react";
 import { dashboardMutation } from "../../../shared/dashboardEvents";
@@ -145,6 +146,16 @@ export default function SeatDetailPanel({
           </dd>
         </div>
       </dl>
+      {studentStatus?.floating && (
+        <p className="floating-link">
+          실습 도우미 ·{" "}
+          {studentStatus.editorConnected ? "VS Code 연결됨" : "플로팅 사용 중"}
+        </p>
+      )}
+      {helpRequest && (
+        <HelpCaptureStatus student={studentStatus} requestId={helpRequest.id} />
+      )}
+      {helpRequest?.attached && <Attachment id={helpRequest.id} />}
       {!isOnline && helpRequest && (
         <HelpRequestActions
           key={helpRequest.id}

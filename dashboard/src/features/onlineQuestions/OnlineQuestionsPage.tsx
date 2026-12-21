@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { MessageSquare, Send } from "lucide-react";
+import { GraduationCap, MessageSquare, Send } from "lucide-react";
 import { dashboardMutation } from "../../shared/dashboardEvents";
 import type {
   OnlineQuestion,
   StudentStatus,
 } from "../../shared/types/dashboard";
 import "./onlineQuestions.css";
+import { Attachment } from "../../shared/Floating";
 
 function QuestionCard({
   question,
@@ -17,14 +18,14 @@ function QuestionCard({
   const [answer, setAnswer] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  async function sendAnswer() {
-    if (sending || !connected || !answer.trim()) return;
+  async function sendAnswer(spoken = false) {
+    if (sending || !connected || (!spoken && !answer.trim())) return;
     setSending(true);
     setError("");
     try {
       const response = await dashboardMutation("questions/answer", {
         id: question.id,
-        text: answer.trim(),
+        text: spoken ? "수업 중 구두로 답변했어요." : answer.trim(),
       });
       if (response.status !== 200)
         throw Error(response.data.error || "답변 전송 실패");
@@ -37,7 +38,13 @@ function QuestionCard({
   return (
     <article className="lct-card lct-question-card">
       <div className="lct-question-meta">
-        <strong>온라인 {question.seatNumber}번</strong>
+        <strong>
+          {question.anonymous
+            ? "익명"
+            : (question.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
+              question.seatNumber +
+              "번"}
+        </strong>
         <time dateTime={question.askedAt}>
           {new Date(question.askedAt).toLocaleString("ko-KR")}
         </time>
@@ -48,9 +55,14 @@ function QuestionCard({
         </span>
       </div>
       <p className="lct-question-text">{question.text}</p>
+      {question.attached && !question.answeredAt && (
+        <Attachment id={question.id} />
+      )}
       {question.answeredAt ? (
         <div className="lct-question-answer">
-          <strong>조교 답변</strong>
+          <strong>
+            {question.kind === "professor" ? "교수님 답변" : "조교 답변"}
+          </strong>
           <p>{question.answer}</p>
           <time dateTime={question.answeredAt}>
             {new Date(question.answeredAt).toLocaleString("ko-KR")}
@@ -73,7 +85,17 @@ function QuestionCard({
             placeholder="수강생에게 전달할 답변을 입력하세요."
           />
           <div className="lct-question-actions">
-            <small>질문을 보낸 연결에만 답변 전달</small>
+            {question.kind === "professor" ? (
+              <button
+                type="button"
+                disabled={!!answer.trim() || !connected || sending}
+                onClick={() => void sendAnswer(true)}
+              >
+                구두 답변 완료
+              </button>
+            ) : (
+              <small>질문한 수강생에게만 답변이 전달돼요.</small>
+            )}
             <button
               type="submit"
               disabled={!connected || sending || !answer.trim()}
@@ -95,13 +117,16 @@ function QuestionCard({
 
 export default function OnlineQuestionsPage({
   questions,
+  professor,
   connected,
 }: {
   questions: OnlineQuestion[];
+  professor: boolean;
   studentStatuses: Record<string, StudentStatus>;
   connected: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | "pending" | "answered">("all");
+  const Icon = professor ? GraduationCap : MessageSquare;
   const pendingCount = questions.filter(
     (question) => !question.answeredAt,
   ).length;
@@ -117,11 +142,15 @@ export default function OnlineQuestionsPage({
       <header className="lct-page-heading">
         <div className="lct-page-title">
           <span className="lct-page-icon">
-            <MessageSquare size={23} />
+            <Icon size={23} />
           </span>
           <div>
-            <h2>온라인 질의응답</h2>
-            <p>온라인 수강생의 질문을 확인하고 개별 답변을 전달합니다.</p>
+            <h2>{professor ? "교수님 질문" : "실습 질문"}</h2>
+            <p>
+              {professor
+                ? "강의 내용과 업무 적용에 관한 질문이에요. 익명 질문은 좌석을 표시하지 않아요."
+                : "현장과 온라인 수강생의 실습 질문에 답변해 주세요."}
+            </p>
           </div>
         </div>
       </header>
@@ -150,9 +179,21 @@ export default function OnlineQuestionsPage({
       </div>
       {!visibleQuestions.length ? (
         <section className="lct-card lct-question-empty">
-          <MessageSquare size={30} />
-          <strong>표시할 질문이 없습니다.</strong>
-          <span>온라인 수강생이 질문을 보내면 여기에 표시됩니다.</span>
+          <Icon size={30} />
+          <strong>
+            {filter === "all"
+              ? "아직 질문이 없어요"
+              : filter === "pending"
+                ? "답변을 기다리는 질문이 없어요"
+                : "아직 답변한 질문이 없어요"}
+          </strong>
+          <span>
+            {filter === "all"
+              ? professor
+                ? "교수님께 보낸 질문은 여기에 모여요."
+                : "현장과 온라인 수강생의 실습 질문이 여기에 모여요."
+              : "전체 탭에서 다른 질문을 확인해 보세요."}
+          </span>
         </section>
       ) : (
         visibleQuestions.map((question) => (

@@ -37,7 +37,7 @@ export function createOnlineQuestions(
       if (!requests) requestsByOwner.set(key, (requests = new Map()));
       requests.set(question.requestId, question.id);
     }
-    if (question.answeredAt && !previous?.answeredAt)
+    if (question.answeredAt && !question.cancelled && !previous?.answeredAt)
       repliesByOwner.set(key, (repliesByOwner.get(key) ?? 0) + 1);
     questions.set(question.id, question);
   }
@@ -77,16 +77,27 @@ export function createOnlineQuestions(
     indexQuestion(question);
     return true;
   }
-  const publicQuestion = ({ clientId, requestId, ...question }) => question;
+  const publicQuestion = ({ clientId, requestId, ...question }) =>
+    question.anonymous
+      ? { ...question, seatId: "anonymous", seatNumber: 0 }
+      : question;
   const own = (student) =>
     [...(studentQuestions.get(ownerKey(student)) ?? [])].map((id) =>
       questions.get(id),
     );
   return {
-    snapshot: () => [...questions.values()].map(publicQuestion).reverse(),
-    forStudent: (student) => own(student).map(publicQuestion).reverse(),
+    snapshot: () =>
+      [...questions.values()]
+        .filter((q) => !q.cancelled)
+        .map(publicQuestion)
+        .reverse(),
+    forStudent: (student) =>
+      own(student)
+        .filter((q) => !q.cancelled)
+        .map(publicQuestion)
+        .reverse(),
     replyCount: (student) => repliesByOwner.get(ownerKey(student)) ?? 0,
-    create(student, text, seatNumber, requestId) {
+    create(student, text, seatNumber, requestId, options = {}) {
       // 재시작 후에도 같은 요청 ID를 중복 등록하지 않는다.
       if (
         requestId !== undefined &&
@@ -100,7 +111,9 @@ export function createOnlineQuestions(
         requestId &&
         questions.get(requestsByOwner.get(ownerKey(student))?.get(requestId));
       if (existing)
-        return existing.text === text?.trim?.()
+        return existing.text === text?.trim?.() &&
+          existing.kind === options.kind &&
+          Boolean(existing.anonymous) === Boolean(options.anonymous)
           ? { status: 200, question: publicQuestion(existing) }
           : { status: 409, error: "Question request ID already used" };
       if (typeof text !== "string" || !text.trim() || text.trim().length > 1000)
@@ -121,6 +134,13 @@ export function createOnlineQuestions(
         seatId: student.seatId,
         seatNumber,
         text: text.trim(),
+        ...(options.kind
+          ? {
+              kind: options.kind,
+              anonymous: options.anonymous === true,
+              attached: options.attached === true,
+            }
+          : {}),
         askedAt: new Date().toISOString(),
         answer: null,
         answeredAt: null,
@@ -128,6 +148,21 @@ export function createOnlineQuestions(
       if (!commit(question))
         return { status: 503, error: "질문 저장 실패. 다시 시도하세요." };
       return { status: 200, question: publicQuestion(question) };
+    },
+    cancel(student, id) {
+      const item = questions.get(id);
+      if (!item || ownerKey(item) !== ownerKey(student))
+        return { status: 404, error: "질문을 찾을 수 없어요." };
+      if (item.answeredAt)
+        return { status: 409, error: "이미 처리한 질문이에요." };
+      const cancelled = {
+        ...item,
+        answeredAt: new Date().toISOString(),
+        cancelled: true,
+      };
+      if (!commit(cancelled))
+        return { status: 503, error: "취소하지 못했어요." };
+      return { status: 200, question: publicQuestion(cancelled) };
     },
     answer(id, text) {
       const question = questions.get(id);

@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url";
 import { createLectureServer } from "./app.js";
 import { loadServerConfig } from "./config.js";
 import { consoleLogSink } from "./logging/runtimeLogger.js";
+import { createCaptureTestAnalyzer } from "./services/captureTestAnalyzer.js";
 
 export { createLectureServer } from "./app.js";
 
@@ -11,6 +12,11 @@ if (
 ) {
   const { host, port, tlsPort, tunnelPort, dashboardTunnelPort, ...options } =
     loadServerConfig();
+  if (process.argv.includes("--capture-test")) {
+    if (port !== 3100 || host !== "127.0.0.1")
+      throw new Error("The capture test must run on 127.0.0.1:3100");
+    options.errorAnalyzer = createCaptureTestAnalyzer();
+  }
   const server = createLectureServer({ ...options, logger: consoleLogSink });
   const listeners = [
     server,

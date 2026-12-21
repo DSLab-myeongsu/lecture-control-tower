@@ -1174,11 +1174,11 @@
 /* 좌석 유형별 집계와 미접속 좌석의 배경색을 동일하게 유지한다. */
 .lct-seat-area {
   --onsite-seat-background: #fff;
-  --onsite-seat-border: #e4e9f1;
-  --onsite-seat-text: #475569;
-  --online-seat-background: #f3f5f8;
-  --online-seat-border: #d1e9ed;
-  --online-seat-text: #0e6574;
+  --onsite-seat-border: #dfe4f0;
+  --onsite-seat-text: #52617c;
+  --online-seat-background: #edf0ff;
+  --online-seat-border: #d3dafa;
+  --online-seat-text: #4557b0;
 }
 .lct-seat-type-summary {
   gap: 6px 8px;
@@ -1591,5 +1591,119 @@
 }
 
 .lct-seat-area .lct-room .lct-seat.offline strong {
+  color: inherit;
+}
+
+.lct-seat-layout-group .lct-seat-group-heading {
+  gap: 8px 18px;
+  margin-bottom: 12px;
+}
+.lct-seat-group-heading h3 {
+  font-size: 18px;
+  letter-spacing: -0.04em;
+}
+.lct-seat-group-heading .lct-legend {
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+.lct-legend i {
+  border-radius: 50%;
+  width: 9px;
+  height: 9px;
+}
+.lct-seat-layout-group .lct-seat-area-heading {
+  padding-top: 13px;
+  border-top: 1px solid #e9edf7;
+  margin-bottom: 14px;
+}
+.lct-seat-type-summary > span {
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.lct-seat-area-heading .lct-actions button,
+.lct-seat-jump select {
+  border-radius: var(--radius-control);
+  font-size: 13px;
+}
+.lct-seat-area-heading
+  .lct-actions
+  button:not(.primary):not(.danger):not(:disabled) {
+  background: var(--brand-soft);
+  border-color: var(--brand-line);
+  color: var(--color-primary);
+}
+.lct-seat-area-heading .lct-actions button:not(.primary) svg {
+  color: inherit;
+}
+.lct-seat-area .lct-layout-zones {
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+}
+.lct-seat-area .lct-room:not(.editing) {
+  background: #f6f8fd;
+}
+.lct-seat-area .lct-screen {
+  color: #52618a;
+  background: #e6eafb;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  border: none;
+  min-width: 145px;
+  border-radius: 8px;
+}
+.lct-room-orientation-line {
+  background: #dce3f6;
+}
+.lct-seat-area .lct-seat {
+  border-radius: 11px;
+}
+.lct-seat-area .lct-seat.offline:not(.selected) > svg {
+  opacity: 0.66;
+}
+.lct-seat-area .lct-seat.offline:not(.editable) {
+  gap: 5px;
+}
+.lct-seat-area .lct-seat.offline:not(.editable) strong {
+  font-size: 16px;
+}
+.lct-seat-area .lct-seat.offline.online-seat:not(.editable) strong {
+  font-size: 14px;
+}
+/* 미접속 상태는 좌석의 접근성 이름과 툴팁에 유지 */
+.lct-seat.offline:not(.editable) .lct-seat-indicators:not(:has(svg)) {
+  display: none;
+}
+.lct-seat-area .lct-seat.in_progress:is(:not(.editable), .online-seat) {
+  background: #f2efff;
+  color: #6f3fb7;
+  border-color: #ad94ea;
+}
+.lct-seat-area .lct-seat.in_progress .lct-seat-help-label {
+  background: #e8e0ff;
+  color: #6032a3;
+}
+.lct-legend i.in_progress {
+  background: #8052ce;
+}
+.lct-seat-area .lct-seat.recovering {
+  background: #f1f5ff;
+  color: #3456b4;
+  border: 1px dashed #6588eb;
+}
+.lct-seat.recovering .lct-online-connection i,
+.lct-legend i.recovering {
+  background: #6588eb;
+}
+.lct-seat-area .lct-room:not(.editing) .lct-seat:not(.selected):hover {
+  border-color: #95a2ee;
+  box-shadow: 0 0 0 2px #364ace14;
+}
+.lct-seat-area .lct-seat.selected {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+.lct-seat-area .lct-seat.selected strong {
   color: inherit;
 }

@@ -80,9 +80,13 @@ export function useLiveDashboard() {
     );
     events.on("online-question-changed", (question: OnlineQuestion) => {
       setOnlineQuestions((previous) =>
-        previous.some((item) => item.id === question.id)
-          ? previous.map((item) => (item.id === question.id ? question : item))
-          : [question, ...previous],
+        question.cancelled
+          ? previous.filter((item) => item.id !== question.id)
+          : previous.some((item) => item.id === question.id)
+            ? previous.map((item) =>
+                item.id === question.id ? question : item,
+              )
+            : [question, ...previous],
       );
     });
     events.on("help-requests", (nextRequests: HelpRequest[]) => {

@@ -7,8 +7,10 @@ import Sidebar from "./Sidebar";
 
 interface DashboardLayoutProps {
   activeMenu: NavigationId;
+  lectureName?: string;
   onMenuChange: (menuId: NavigationId) => void;
   pendingHelpCount: number;
+  professorCount: number;
   pendingQuestionCount: number;
   connectionStatus: ConnectionStatus;
   children?: ReactNode;
@@ -16,8 +18,10 @@ interface DashboardLayoutProps {
 
 export default function DashboardLayout({
   activeMenu,
+  lectureName,
   onMenuChange,
   pendingHelpCount,
+  professorCount,
   pendingQuestionCount,
   connectionStatus,
   children,
@@ -38,7 +42,7 @@ export default function DashboardLayout({
       className={`dashboard-layout ${isSidebarOpen ? "" : "sidebar-collapsed"}`}
     >
       <Header
-        activeMenu={activeMenu}
+        lectureName={lectureName}
         connectionStatus={connectionStatus}
         isSidebarOpen={isSidebarOpen}
         onSidebarToggle={toggleSidebar}
@@ -49,6 +53,7 @@ export default function DashboardLayout({
           activeMenu={activeMenu}
           onMenuChange={onMenuChange}
           pendingHelpCount={pendingHelpCount}
+          professorCount={professorCount}
           pendingQuestionCount={pendingQuestionCount}
         />
       )}

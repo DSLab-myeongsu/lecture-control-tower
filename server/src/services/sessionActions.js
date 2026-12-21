@@ -38,6 +38,12 @@ function revokeAnalysisConsent(student) {
   student.aiResults?.clear();
 }
 
+import {
+  ticketFor,
+  editorBound,
+  canCapture,
+  requestCapture,
+} from "./floating.js";
 const SCREEN_VIEWER_TIMEOUT_MS = 120_000;
 const MAX_SCREEN_FRAME_LENGTH = 900_000;
 const MAX_SCREEN_FRAME_BODY_BYTES = MAX_SCREEN_FRAME_LENGTH + 8192;
@@ -46,6 +52,7 @@ const reply = (status, data) => ({ status, data });
 // 통신 방식과 독립적으로 수강생 및 조교의 업무 요청을 처리한다.
 export function createSessionActions({
   onlineQuestions,
+  attachments,
   students,
   recoverableStudents,
   revokedClients = new Set(),
@@ -70,10 +77,12 @@ export function createSessionActions({
     action,
     body,
     secureStudent,
+    editor = false,
     normalizedWork = false,
     normalizedPath = null,
     connectId,
     token,
+    authorized = (student) => validSession(student, token),
   }) {
     const actionKey = `${role}/${action}`;
     let stage = "handle_action";
@@ -92,6 +101,92 @@ export function createSessionActions({
       return body;
     }
     try {
+      if (actionKey === "dashboard/attachment") {
+        const image = attachments.get(readBody().id);
+        return image
+          ? reply(200, { image })
+          : reply(404, { error: "화면이 만료되었거나 이미 처리됐어요." });
+      }
+      if (role === "student" && action.startsWith("floating/")) {
+        const student = students.get(body.seatId);
+        if (!student?.floating || student.clientId !== body.clientId)
+          return reply(403, { error: "좌석 연결이 필요해요." });
+        if (action === "floating/state") {
+          const ping = student.pendingPing;
+          if (ping) {
+            student.pendingPing = null;
+            student.lastPingAt = new Date().toISOString();
+            broadcastStudents();
+          }
+          return reply(200, {
+            ticket: ticketFor(student),
+            editorConnected: editorBound(student),
+            helpCaptureReady: canCapture(student),
+            signal: student.signal,
+            calls: helpRequests.forStudent(student),
+            questions: onlineQuestions.forStudent(student),
+          });
+        }
+        if (action === "floating/help-image") {
+          const { id, image } = readBody(3 * 1024 * 1024 + 16384);
+          const error = attachments.validate(image);
+          if (!image || error)
+            return reply(400, { error: error || "첨부 화면이 없어요." });
+          if (!helpRequests.attachImage(student, id))
+            return reply(404, { error: "진행 중인 호출을 확인해 주세요." });
+          attachments.save(id, image);
+          broadcastHelpRequests();
+          return reply(200, { ok: true });
+        }
+        if (action === "floating/signal") {
+          const { level } = readBody();
+          if (!["green", "yellow", "red"].includes(level))
+            return reply(400, { error: "신호를 확인해 주세요." });
+          student.signal = level;
+          broadcastStudents();
+          return reply(200, { level });
+        }
+        if (action === "floating/cancel") {
+          const result = onlineQuestions.cancel(student, readBody().id);
+          if (result.error)
+            return reply(result.status, { error: result.error });
+          attachments.remove(result.question.id);
+          notify("online-question-changed", result.question);
+          return reply(200, { ok: true });
+        }
+        if (action === "floating/question") {
+          const { kind, text, anonymous, image } = body;
+          if (
+            !["question", "professor"].includes(kind) ||
+            (kind === "professor" && image) ||
+            (kind === "question" && anonymous)
+          )
+            return reply(400, { error: "질문 유형과 첨부를 확인해 주세요." });
+          const error = attachments.validate(image);
+          if (error) return reply(400, { error });
+          const result = onlineQuestions.create(
+            student,
+            text,
+            seatLayout.numberFor(student.seatId),
+            connectId,
+            {
+              kind,
+              anonymous: kind === "professor" && anonymous === true,
+              attached: !!image,
+            },
+          );
+          if (result.error)
+            return reply(result.status, { error: result.error });
+          const q = result.question;
+          if (!q.answeredAt && q.attached) attachments.save(q.id, image);
+          if (!q.anonymous) {
+            activityLogs.recordQuestion(q);
+            broadcastActivityLogs();
+          }
+          notify("online-question-changed", q);
+          return reply(200, { question: q });
+        }
+      }
       if (
         actionKey === "student/questions/send" ||
         actionKey === "student/questions/list"
@@ -121,6 +216,7 @@ export function createSessionActions({
       if (actionKey === "dashboard/questions/answer") {
         const { id, text } = readBody(16384);
         const result = onlineQuestions.answer(id, text);
+        if (!result.error) attachments?.remove(id);
         if (result.error) return reply(result.status, { error: result.error });
         notify("online-question-changed", result.question);
         return reply(200, { question: result.question });
@@ -544,6 +640,7 @@ export function createSessionActions({
               deviceId,
               extensionHostId,
               screenShareAvailable: secureStudent,
+              floating: body.floating === true,
               lastSeen: Date.now(),
               telemetrySessionId: randomUUID(),
               pendingPing: null,
@@ -646,10 +743,7 @@ export function createSessionActions({
             const validation = normalizedWork
               ? { snapshot: input, reason: null }
               : await processUpload({ snapshot: input, normalize: true });
-            if (
-              students.get(seatId) !== student ||
-              !validSession(student, token)
-            )
+            if (students.get(seatId) !== student || !authorized(student))
               return reply(404, { error: "Session changed" });
             const item = validation?.snapshot;
             if (!item) {
@@ -684,10 +778,7 @@ export function createSessionActions({
                 helpRequests.requestForSnapshot(student, item)?.id ?? null,
                 normalizedPath,
               );
-              if (
-                students.get(seatId) !== student ||
-                !validSession(student, token)
-              )
+              if (students.get(seatId) !== student || !authorized(student))
                 return reply(404, { error: "Session not found" });
               log("info", "work_snapshot_stored", {
                 seatId,
@@ -722,6 +813,11 @@ export function createSessionActions({
             .filter(
               (item, index) => index < 20 || item.id === activeHelpSnapshotId,
             );
+          if (
+            activeHelpSnapshotId &&
+            acknowledgedSnapshotIds.includes(activeHelpSnapshotId)
+          )
+            broadcastStudents();
           const retainedIds = new Set(
             student.workSnapshots.map((item) => item.id),
           );
@@ -785,6 +881,7 @@ export function createSessionActions({
           return reply(400, { error: "호출 ID가 필요합니다." });
         const result = helpRequests.cancel(student, id);
         if (result.error) return reply(result.status, { error: result.error });
+        attachments?.remove(result.request.id);
         const publicRequest = helpRequests.publicRequest(result.request);
 
         log("info", "help_cancelled", {
@@ -798,7 +895,13 @@ export function createSessionActions({
         return reply(200, { ok: true, request: publicRequest });
       }
       if (actionKey === "student/help-request") {
-        const { seatId, clientId, snapshotId } = readBody();
+        const { seatId, clientId, snapshotId, image } = readBody(
+          3 * 1024 * 1024 + 16384,
+        );
+        if (image) {
+          const error = attachments.validate(image);
+          if (error) return reply(400, { error });
+        }
         const student = students.get(seatId);
         if (!student || student.clientId !== clientId)
           return reply(404, { error: "Session not found" });
@@ -807,17 +910,30 @@ export function createSessionActions({
             error: "온라인 수강생은 질문 기능을 이용하세요.",
           });
         const existingRequest = helpRequests.activeFor(student);
+        const floatingCapture =
+          !existingRequest &&
+          student.floating &&
+          !editor &&
+          canCapture(student);
         const helpRequest = helpRequests.create(
           student,
           null,
           seatLayout.numberFor(student.seatId) ?? student.seatNumber,
-          typeof snapshotId === "string" &&
-            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-              snapshotId,
-            )
-            ? snapshotId
-            : null,
+          floatingCapture
+            ? randomUUID()
+            : (editor || !student.floating) &&
+                typeof snapshotId === "string" &&
+                /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+                  snapshotId,
+                )
+              ? snapshotId
+              : null,
+          Boolean(image),
+          floatingCapture,
         );
+        if (floatingCapture)
+          requestCapture(student, helpRequest.captureSnapshotId);
+        if (!existingRequest && image) attachments.save(helpRequest.id, image);
         // 호출 통지는 작업 로그의 비동기 저장 완료를 기다리지 않는다.
         if (!existingRequest) {
           void helpRequests.flushLinks(
@@ -901,6 +1017,7 @@ export function createSessionActions({
           });
         broadcastHelpRequests();
         broadcastStudents();
+        if (action === "complete") attachments?.remove(id);
         const logsChanged = flushHelpActivity();
         // 이전 실행의 기록은 별도 조회이므로 로그 장애 중에도 화면을 갱신할 수 있게 한다.
         if (runId !== activityLogs.run.id && !logsChanged)

@@ -1,23 +1,17 @@
-import {
-  PanelLeftClose,
-  PanelLeftOpen,
-  MonitorCheck,
-  ChevronRight,
-} from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, BookOpen } from "lucide-react";
 
 import AnalysisSettings from "./AnalysisSettings";
-import { NAVIGATION_ITEMS, type NavigationId } from "../navigation";
 import type { ConnectionStatus } from "../../shared/hooks/useLiveDashboard";
 
 interface HeaderProps {
-  activeMenu: NavigationId;
+  lectureName?: string;
   connectionStatus: ConnectionStatus;
   isSidebarOpen: boolean;
   onSidebarToggle: () => void;
 }
 
 export default function Header({
-  activeMenu,
+  lectureName,
   connectionStatus,
   isSidebarOpen,
   onSidebarToggle,
@@ -40,18 +34,21 @@ export default function Header({
           )}
         </button>
 
-        <div className="brand-logo">
-          <MonitorCheck size={23} aria-hidden="true" />
-        </div>
-        <div className="brand-text">
-          <h1 className="brand-name">Lecture Control Tower</h1>
-        </div>
+        <img
+          className="brand-logo"
+          src="/favicon.svg"
+          width="36"
+          height="36"
+          alt=""
+        />
+        <h1 className="brand-name">실습 도우미</h1>
       </div>
-
-      <div className="header-location" aria-label="현재 메뉴">
-        <ChevronRight size={16} aria-hidden="true" />
-        {NAVIGATION_ITEMS.find((item) => item.id === activeMenu)?.label}
-      </div>
+      {lectureName && lectureName !== "Lecture Control Tower" && (
+        <div className="header-location" title={lectureName}>
+          <BookOpen size={17} aria-hidden="true" />
+          <span>{lectureName}</span>
+        </div>
+      )}
       <div className={`header-connection ${connectionStatus}`} role="status">
         <span aria-hidden="true" />
         {connectionStatus === "connected"
@@ -63,10 +60,7 @@ export default function Header({
       <AnalysisSettings />
       <div className="header-profile">
         <div className="profile-avatar">TA</div>
-        <div className="profile-text">
-          <span className="profile-name">조교</span>
-          <span className="profile-caption">운영 워크스페이스</span>
-        </div>
+        <span className="profile-name">강의 운영</span>
       </div>
     </header>
   );

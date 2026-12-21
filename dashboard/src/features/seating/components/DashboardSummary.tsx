@@ -49,7 +49,7 @@ export default function DashboardSummary({
       count: seats.length,
       icon: Monitor,
       tone: "neutral",
-      caption: `일반 ${seats.length - onlineCount} · 온라인 ${onlineCount}`,
+      caption: `현장 ${seats.length - onlineCount} · 온라인 ${onlineCount}`,
     },
     {
       label: "접속 중",
@@ -63,21 +63,21 @@ export default function DashboardSummary({
       count: pendingCount,
       icon: Bell,
       tone: "help",
-      caption: "조교 호출 접수",
+      caption: "도움 요청",
     },
     {
       label: "지원 중",
       count: supportingCount,
       icon: LifeBuoy,
       tone: "support",
-      caption: "지원 진행 중",
+      caption: "조교가 지원 중",
     },
     {
       label: "오류 발생",
       count: errorCount,
       icon: CircleAlert,
       tone: "error",
-      caption: `상태 수집 ${telemetryCount}석`,
+      caption: `실습 정보 ${telemetryCount}석`,
     },
   ];
   return (
@@ -88,7 +88,10 @@ export default function DashboardSummary({
       {summaryItems.map(({ label, count, icon: Icon, tone, caption }) => {
         const available = connected || tone === "neutral";
         return (
-          <article className={`lct-card lct-stat ${tone}`} key={label}>
+          <article
+            className={`lct-card lct-stat ${tone}${available && count > 0 ? " has-activity" : ""}`}
+            key={label}
+          >
             <div className="lct-stat-heading">
               <span>{label}</span>
               <span className="lct-stat-icon">

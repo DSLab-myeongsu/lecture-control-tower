@@ -4,6 +4,7 @@ import {
   Bell,
   ClipboardList,
   MessageSquare,
+  GraduationCap,
 } from "lucide-react";
 
 export const NAVIGATION_ITEMS = [
@@ -19,8 +20,13 @@ export const NAVIGATION_ITEMS = [
   },
   {
     id: "online-questions",
-    label: "온라인 질의응답",
+    label: "실습 질문",
     icon: MessageSquare,
+  },
+  {
+    id: "professor",
+    label: "교수님 질문",
+    icon: GraduationCap,
   },
   {
     id: "activity-logs",

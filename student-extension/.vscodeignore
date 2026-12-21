@@ -3,6 +3,8 @@
 .git/**
 .gitignore
 .vscodeignore
+build/**
+dist/**
 test/**
 test-support/**
 test-workspace/**

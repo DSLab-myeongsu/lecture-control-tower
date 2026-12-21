@@ -1,3 +1,4 @@
+import { Attachment, HelpCaptureStatus } from "../../shared/Floating";
 import {
   Bell,
   Clock3,
@@ -144,7 +145,7 @@ export default function HelpRequestsPage({
           </span>
           <div>
             <h2>조교 호출</h2>
-            <p>수강생의 지원 요청 및 처리 이력을 관리합니다.</p>
+            <p>도움 요청을 확인하고 지원 내용을 기록해요.</p>
           </div>
         </div>
       </header>
@@ -204,7 +205,7 @@ export default function HelpRequestsPage({
         <p>
           {isArchive
             ? "이전 실행 종료 당시의 호출 상태입니다. 미처리 호출은 현재 실행에 자동으로 포함되지 않으며, 인증된 재접속 시 별도로 복구될 수 있습니다."
-            : "현재 서버 실행 중 발생한 호출만 표시합니다."}
+            : "이번 실행에서 접수한 호출만 보여요."}
         </p>
         {runsError && (
           <p role="alert" className="lct-help-error">
@@ -286,13 +287,13 @@ export default function HelpRequestsPage({
         {(!isArchive || archiveReady) && visibleRequests.length === 0 && (
           <div className="lct-empty-history">
             <Inbox size={28} aria-hidden="true" />
-            <strong>표시할 호출 내역이 없습니다.</strong>
+            <strong>아직 해당하는 호출이 없어요.</strong>
             <span>
               {filter !== "all"
                 ? "다른 처리 상태를 선택해 보세요."
                 : isArchive
                   ? "선택한 실행에 호출 내역이 없습니다."
-                  : "새로운 요청이 접수되면 이곳에 표시됩니다."}
+                  : "수강생이 조교를 호출하면 여기에 표시돼요."}
             </span>
           </div>
         )}
@@ -317,6 +318,17 @@ export default function HelpRequestsPage({
                     번 좌석
                   </h3>
                   <p>호출 시각: {formatTime(request.requestedAt)}</p>
+                  {!isArchive && (
+                    <HelpCaptureStatus
+                      student={studentStatuses[request.seatId]}
+                      requestId={request.id}
+                    />
+                  )}
+                  {!isArchive &&
+                    request.attached &&
+                    ["pending", "in_progress"].includes(request.status) && (
+                      <Attachment id={request.id} />
+                    )}
                 </div>
               </div>
               <span className={`lct-request-status ${request.status}`}>

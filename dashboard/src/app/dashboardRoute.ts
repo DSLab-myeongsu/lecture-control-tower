@@ -24,6 +24,7 @@ export function readDashboardRoute(hash: string): DashboardRoute {
       };
     }
     case "online-questions":
+    case "professor":
     case "activity-logs":
     case "lecture-analysis":
       return { menu: page, historySeat: null };

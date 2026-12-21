@@ -29,6 +29,8 @@ function runExtensionInContext(context, { mockAccessCode = true } = {}) {
     ...context,
     require: (name) => {
       if (name === "node:perf_hooks") return nativeRequire(name);
+      if (name === "./network/floatingSession")
+        return { findFloating: async () => null };
       if (name === "./network/sessionPersistence")
         return nativeRequire(
           "../../student-extension/src/network/sessionPersistence",
@@ -406,7 +408,7 @@ test("single Ctrl+F5 launch uses the normal extension entrypoint without a fixed
       "utf8",
     ),
   );
-  assert.equal(manifest.version, "0.0.1");
+  assert.equal(manifest.version, "0.0.3");
   assert.equal(launch.inputs, undefined);
   assert.equal(manifest.main, "./src/extension.js");
   assert.equal(launch.configurations.length, 1);

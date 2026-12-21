@@ -252,6 +252,8 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     restored = null,
     seatNumber = student.seatNumber,
     captureSnapshotId = null,
+    attached = false,
+    floatingCapture = false,
   ) {
     const existing = activeFor(student);
     if (existing) return existing;
@@ -263,6 +265,7 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       clientId: student.clientId,
       sessionId: student.telemetrySessionId,
       status: "pending",
+      ...(attached ? { attached: true } : {}),
       revision: 1,
       requestedAt: restored?.requestedAt ?? now,
       startedAt: null,
@@ -274,19 +277,24 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       recordUpdatedAt: null,
       recoveryIdentity: recoveryIdentity(student),
       captureSnapshotId,
+      ...(floatingCapture ? { floatingCapture: true } : {}),
       // 비동기 작업에 앞서 호출 및 연결 의도를 함께 기록한다.
       pendingLink: restored
         ? { kind: "restore" }
-        : captureSnapshotId
-          ? { kind: "capture", snapshotId: captureSnapshotId }
-          : (student.telemetry?.diagnostics?.counts?.errors > 0 ||
-                student.telemetry?.runtimeError) &&
-              student.workSnapshots?.[0]?.hasError &&
-              (!student.telemetry?.errorEvidenceAt ||
-                student.workSnapshots[0].capturedAt >=
-                  student.telemetry.errorEvidenceAt)
-            ? { kind: "snapshot", snapshotId: student.workSnapshots[0].id }
-            : null,
+        : // A server-issued capture ID always precedes upload. recordWork links
+          // the snapshot directly, so an offline editor leaves no pending journal job.
+          floatingCapture
+          ? null
+          : captureSnapshotId
+            ? { kind: "capture", snapshotId: captureSnapshotId }
+            : (student.telemetry?.diagnostics?.counts?.errors > 0 ||
+                  student.telemetry?.runtimeError) &&
+                student.workSnapshots?.[0]?.hasError &&
+                (!student.telemetry?.errorEvidenceAt ||
+                  student.workSnapshots[0].capturedAt >=
+                    student.telemetry.errorEvidenceAt)
+              ? { kind: "snapshot", snapshotId: student.workSnapshots[0].id }
+              : null,
       ...(restored
         ? {
             restoredAt: now,
@@ -518,7 +526,34 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
   }
   return {
     activeFor,
+    forStudent(student) {
+      // Staff notes and the seat's previous occupants are private.
+      return requests
+        .filter(
+          (r) =>
+            r.clientId === student.clientId &&
+            r.sessionId === student.telemetrySessionId &&
+            r.seatId === student.seatId,
+        )
+        .map(({ id, requestedAt, status, attached }) => ({
+          id,
+          requestedAt,
+          status,
+          attached,
+        }));
+    },
     requestForSnapshot,
+    attachImage(student, id) {
+      const request = activeFor(student);
+      if (!request || request.id !== id) return false;
+      if (!request.attached)
+        save(
+          requests.map((item) =>
+            item.id === id ? { ...item, attached: true } : item,
+          ),
+        );
+      return true;
+    },
     create,
     restore,
     refreshRecovery,

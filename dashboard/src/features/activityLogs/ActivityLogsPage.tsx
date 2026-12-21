@@ -167,7 +167,7 @@ export default function ActivityLogsPage({
           </span>
           <div>
             <h2>로그 관리</h2>
-            <p>실습 활동 기록을 조회하고 필요한 데이터를 내보냅니다.</p>
+            <p>수강생의 활동 기록을 조회하고 필요한 기록을 파일로 저장해요.</p>
           </div>
         </div>
       </header>
@@ -375,7 +375,7 @@ export default function ActivityLogsPage({
             </p>
           )}
           {!loading && !error && !result?.items.length && (
-            <p className="lct-log-empty">표시할 로그가 없습니다.</p>
+            <p className="lct-log-empty">조건에 맞는 활동 기록이 없어요.</p>
           )}
         </div>
         <div className="lct-log-pagination" aria-label="로그 페이지">
