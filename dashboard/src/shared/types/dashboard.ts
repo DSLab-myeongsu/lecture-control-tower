@@ -145,6 +145,7 @@ export interface WorkSnapshot {
     | "notebook_opened"
     | "notebook_error"
     | "file_saved"
+    | "file_structure_changed"
     | "help_requested"
     | "error_resolved"
     | "diagnostic_error"
@@ -155,7 +156,15 @@ export interface WorkSnapshot {
   activeFile: string | null;
   openEditorFiles?: string[] | null;
   projectFiles?: string[];
+  projectFolders?: string[];
+  removedPaths?: string[];
+  collectorGenerationId?: string;
+  changedFiles?: { file: string; revision: number }[];
+  projectFileObservedAt?: Record<string, string>;
+  projectFileOrigins?: Record<string, string>; // 실시간 탐색기 전용 조회 근거
   projectRootNames?: string[];
+  workspaceRoots?: { id: string; prefix: string }[];
+  pathRemovals?: { path: string; removedAt: string }[];
   notebooks?: NotebookSnapshot[];
   projectScanStartedAt?: string | null;
   projectScanCompletedAt?: string | null;
@@ -166,11 +175,13 @@ export interface WorkSnapshot {
     totalLines: number | null;
     content: string;
     truncated: boolean | null;
+    contentVersion?: string;
   }[];
   diagnostics: {
     file: string;
     severity: "errors" | "warnings" | "information" | "hints";
     cellIndex?: number | null;
+    diagnosticId?: string;
     message: string;
     line: number | null;
     column?: number | null;
@@ -199,7 +210,9 @@ export interface NotebookOutputItem {
 }
 export interface NotebookSnapshot {
   file: string;
+  collectionIncomplete?: boolean;
   totalCells?: number | null;
+  contentVersion?: string;
   cells: {
     index: number;
     kind: number;

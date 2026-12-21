@@ -76,6 +76,28 @@ function student(seatNumber, deviceId = randomUUID()) {
 const pause = (milliseconds) =>
   new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+// 실제 HTTP 요청 사이에 테스트 시각만 진행하고 서버의 정리 주기를 기다린다.
+function controlSessionTime(t) {
+  let currentTime = Date.now();
+  t.mock.method(Date, "now", () => currentTime);
+  return (milliseconds) => {
+    currentTime += milliseconds;
+  };
+}
+async function waitForState(readState, predicate) {
+  for (let attempt = 0; attempt < 160; attempt++) {
+    const state = await readState();
+    if (predicate(state)) return state;
+    await pause(50);
+  }
+  assert.fail("Expected session state was not reached");
+}
+const waitForOffline = (get, seatId) =>
+  waitForState(
+    () => get(`dashboard/work-snapshots?view=list&seatId=${seatId}`),
+    (state) => !state.sessionId,
+  );
+
 test("CLI uses only .env access codes; no fallback to environment or old credential files", (t) => {
   const folder = mkdtempSync(join(tmpdir(), "lct-credentials-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
@@ -119,7 +141,8 @@ test("CLI uses only .env access codes; no fallback to environment or old credent
 });
 
 test("an installation cannot occupy two active or reserved seats, but explicit release permits a new seat", async (t) => {
-  const { post } = await setup(t, { sessionTimeoutMs: 100 });
+  const advanceTime = controlSessionTime(t);
+  const { post, get } = await setup(t, { sessionTimeoutMs: 100 });
   const first = student(1);
   const registration = await post("student/connect", first, {
     code: commonCode,
@@ -130,7 +153,8 @@ test("an installation cannot occupy two active or reserved seats, but explicit r
     (await post("student/connect", second, { code: commonCode })).data.code,
     "DEVICE_ALREADY_CONNECTED",
   );
-  await pause(1150);
+  advanceTime(101);
+  await waitForOffline(get, registration.data.seatId);
   assert.equal(
     (await post("student/connect", second, { code: commonCode })).data.code,
     "DEVICE_ALREADY_CONNECTED",
@@ -148,6 +172,7 @@ test("an installation cannot occupy two active or reserved seats, but explicit r
 });
 
 test("reloaded extension restores the original reserved session and invalidates previous AI consent", async (t) => {
+  const advanceTime = controlSessionTime(t);
   const { post, get } = await setup(t, { sessionTimeoutMs: 100 });
   const first = student(1);
   const initial = (await post("student/connect", first, { code: commonCode }))
@@ -162,7 +187,8 @@ test("reloaded extension restores the original reserved session and invalidates 
     session: initial,
   });
   assert.equal(help.status, 200);
-  await pause(1150);
+  advanceTime(101);
+  await waitForOffline(get, initial.seatId);
   const restored = await post(
     "student/connect",
     { ...identity, resetConsent: true },
@@ -285,6 +311,7 @@ test("server restart cannot silently map an old seat ID to a newly created seat 
 });
 
 test("recovery expiry cancels only unfinished support and keeps its reason in history", async (t) => {
+  const advanceTime = controlSessionTime(t);
   const { post, get } = await setup(t, {
     sessionTimeoutMs: 100,
     sessionRecoveryMs: 100,
@@ -295,16 +322,21 @@ test("recovery expiry cancels only unfinished support and keeps its reason in hi
   const identity = { ...first, seatId: session.seatId };
   const request = (await post("student/help-request", identity, { session }))
     .data.request;
-  await pause(1150);
+  advanceTime(101);
+  await waitForOffline(get, session.seatId);
   assert.equal(
     (await get("dashboard/help-requests")).items.find(
       (item) => item.id === request.id,
     ).status,
     "pending",
   );
-  await pause(1100);
-  const closed = (await get("dashboard/help-requests")).items.find(
-    (item) => item.id === request.id,
+  advanceTime(101);
+  const closed = await waitForState(
+    async () =>
+      (await get("dashboard/help-requests")).items.find(
+        (item) => item.id === request.id,
+      ),
+    (item) => item?.status === "cancelled",
   );
   assert.equal(closed.status, "cancelled");
   assert.equal(closed.cancelReason, "재접속 대기 시간 만료");
@@ -584,7 +616,8 @@ test("legacy security files preserve revoked sessions but discard seat code rota
 });
 
 test("lost takeover response can be recovered with the same saved request ID even after another extension host restarts", async (t) => {
-  const { post } = await setup(t, { sessionTimeoutMs: 100 });
+  const advanceTime = controlSessionTime(t);
+  const { post, get } = await setup(t, { sessionTimeoutMs: 100 });
   const originalHost = { ...student(1), extensionHostId: randomUUID() };
   const initial = (
     await post("student/connect", originalHost, { code: commonCode })
@@ -641,7 +674,8 @@ test("lost takeover response can be recovered with the same saved request ID eve
     ).data.code,
     "HOST_ALREADY_ACTIVE",
   );
-  await pause(1150);
+  advanceTime(101);
+  await waitForOffline(get, initial.seatId);
   const restored = await post("student/connect", thirdHost, {
     code: commonCode,
     session: initial,

@@ -64,7 +64,7 @@ const time = (value) =>
 const allowedSource =
   /\.(?:py|js|jsx|ts|tsx|mjs|cjs|java|c|cpp|h|hpp|cs|go|rs|rb|php|swift|kt|scala|r|sql|html|css|vue|svelte|sh|ps1|json|toml|yaml|yml|xml|md|txt|ipynb|pyi|cfg)$/i;
 const excludedPath =
-  /(?:^|\/)(?:node_modules|\.venv|venv|\.git|\.ssh|\.aws|\.vscode|\.idea|dist|build|\.env(?:\.[^/]*)?|[^/]*(?:credential|secret|token|password|private[_-]?key)[^/]*)(?:\/|$)|\.(?:pem|key|pfx|p12|lock)$/i;
+  /(?:^|\/)(?:node_modules|\.venv|venv|\.git|\.ssh|\.aws|\.vscode|\.idea|dist|build|__pycache__|\.ipynb_checkpoints|\.env(?:\.[^/]*)?|[^/]*(?:credential|secret|token|password|private[_-]?key)[^/]*)(?:\/|$)|\.(?:pem|key|pfx|p12|lock)$/i;
 
 function redactContent(value) {
   return String(value ?? "")
@@ -444,6 +444,7 @@ export function workSnapshotValidationError(input) {
       "connected",
       "notebook_opened",
       "file_saved",
+      "file_structure_changed",
       "help_requested",
       "error_resolved",
       "diagnostic_error",
@@ -479,6 +480,75 @@ function normalizeDashboardSnapshot(input) {
     Array.isArray(value) ? value.filter(object).slice(0, max) : [];
   const safeText = (value, max) =>
     redactContent(typeof value === "string" ? value : "").slice(0, max);
+
+  function normalizeNotebookOutputs(cell) {
+    let remainingText = 8000;
+    let imageIncluded = false;
+    let outputsLimited =
+      cell.outputsLimited === true || (cell.outputs?.length ?? 0) > 4;
+    const outputs = limited(cell.outputs, 4)
+      .map((output) => {
+        outputsLimited ||= (output.items?.length ?? 0) > 4;
+        const items = limited(output.items, 4).flatMap((entry) => {
+          if (
+            entry.encoding === "base64" &&
+            /^image\/(png|jpeg|gif|webp)$/.test(entry.mime) &&
+            typeof entry.data === "string" &&
+            entry.data.length <= 87384 &&
+            /^[A-Za-z0-9+/]+={0,2}$/.test(entry.data) &&
+            Buffer.from(entry.data, "base64").length <= 65536 &&
+            !imageIncluded
+          ) {
+            imageIncluded = true;
+            return [{ mime: entry.mime, encoding: "base64", data: entry.data }];
+          }
+          if (
+            entry.encoding === "utf8" &&
+            /^(text\/|application\/(json|x\.notebook\.stream\.(stdout|stderr)|vnd\.code\.notebook\.(stdout|stderr|error)))/.test(
+              entry.mime,
+            )
+          ) {
+            const data = safeText(entry.data, remainingText);
+            const truncated =
+              entry.truncated === true ||
+              String(entry.data ?? "").length > data.length;
+            remainingText -= data.length;
+            outputsLimited ||= truncated;
+            return data
+              ? [
+                  {
+                    mime: entry.mime,
+                    encoding: "utf8",
+                    data,
+                    ...(truncated ? { truncated: true } : {}),
+                  },
+                ]
+              : [];
+          }
+          outputsLimited = true;
+          return [];
+        });
+        return { items };
+      })
+      .filter((output) => output.items.length);
+    return { outputs, ...(outputsLimited ? { outputsLimited: true } : {}) };
+  }
+
+  const safeNotebookText = (content) => {
+    try {
+      return JSON.stringify(JSON.parse(content), (key, value) =>
+        /^(?:api[_ -]?key|password|passwd|secret|token|authorization|client[_-]?secret|access[_-]?key)$/i.test(
+          key,
+        )
+          ? "[REDACTED]"
+          : typeof value === "string"
+            ? redactContent(value)
+            : value,
+      ).slice(0, 1024 * 1024);
+    } catch {
+      return safeText(content, 1024 * 1024);
+    }
+  };
 
   const target = input.analysisTarget;
   let analysisTarget = null;
@@ -584,6 +654,7 @@ function normalizeDashboardSnapshot(input) {
       ![
         "connected",
         "file_saved",
+        "file_structure_changed",
         "notebook_opened",
         "help_requested",
         "error_resolved",
@@ -592,13 +663,54 @@ function normalizeDashboardSnapshot(input) {
       (Array.isArray(input.diagnostics) &&
         input.diagnostics.some((item) => item?.severity === "errors")),
     ...(analysisTarget ? { analysisTarget } : {}),
-    triggerFile: workFile(input.triggerFile),
-    activeFile: workFile(input.activeFile),
+    triggerFile: safePath(input.triggerFile),
+    activeFile: safePath(input.activeFile),
     openEditorFiles: paths(input.openEditorFiles, 100),
     projectFiles: paths(input.projectFiles, 2001, safePath),
+    projectFolders: paths(input.projectFolders, 2000, safePath),
+    removedPaths: paths(input.removedPaths, 2000, safePath),
+    ...(Array.isArray(input.pathRemovals)
+      ? {
+          pathRemovals: limited(input.pathRemovals, 2000).flatMap((item) => {
+            const path = safePath(item.path),
+              removedAt = time(item.removedAt);
+            return path && removedAt && removedAt <= time(input.capturedAt)
+              ? [{ path, removedAt }]
+              : [];
+          }),
+        }
+      : {}),
+    ...(occurrenceId(input.collectorGenerationId)
+      ? { collectorGenerationId: input.collectorGenerationId }
+      : {}),
+    changedFiles: limited(input.changedFiles, 2000).flatMap((item) => {
+      const file = safePath(item.file);
+      return file && Number.isSafeInteger(item.revision) && item.revision > 0
+        ? [{ file, revision: item.revision }]
+        : [];
+    }),
     projectTruncated: input.projectTruncated === true,
     projectScanStartedAt: time(input.projectScanStartedAt),
     projectScanCompletedAt: time(input.projectScanCompletedAt),
+    ...(Array.isArray(input.workspaceRoots) &&
+    input.workspaceRoots.length <= 1000
+      ? {
+          workspaceRoots: input.workspaceRoots.flatMap((root) => {
+            if (
+              !object(root) ||
+              !/^[a-f0-9]{64}$/.test(root.id ?? "") ||
+              (root.prefix !== "" && !safePath(root.prefix))
+            )
+              return [];
+            return [
+              {
+                id: root.id,
+                prefix: root.prefix === "" ? "" : safePath(root.prefix),
+              },
+            ];
+          }),
+        }
+      : {}),
     projectRootNames: Array.isArray(input.projectRootNames)
       ? input.projectRootNames
           .filter((item) => typeof item === "string")
@@ -612,13 +724,22 @@ function normalizeDashboardSnapshot(input) {
       reason: safeText(issue.reason, 80),
       file: safePath(issue.file),
     })),
-    sources: limited(input.sources, 2000)
+    sources: limited(
+      input.sources,
+      Math.max(0, 8 - limited(input.notebooks, 4).length),
+    )
       .filter((item) => safePath(item.file))
       .map((item) => ({
         file: safePath(item.file),
         startLine: nullableCount(item.startLine),
         totalLines: nullableCount(item.totalLines),
-        content: safeText(item.content, 1024 * 1024),
+        content: /\.ipynb$/i.test(item.file)
+          ? safeNotebookText(item.content)
+          : safeText(item.content, 1024 * 1024),
+        ...(typeof item.contentVersion === "string" &&
+        /^[a-f0-9]{64}$/.test(item.contentVersion)
+          ? { contentVersion: item.contentVersion }
+          : {}),
         truncated:
           item.truncated === true ||
           (typeof item.content === "string" &&
@@ -650,6 +771,13 @@ function normalizeDashboardSnapshot(input) {
       .map((item) => ({
         file: workFile(item.file),
         totalCells: nullableCount(item.totalCells),
+        ...(item.collectionIncomplete === true
+          ? { collectionIncomplete: true }
+          : {}),
+        ...(typeof item.contentVersion === "string" &&
+        /^[a-f0-9]{64}$/.test(item.contentVersion)
+          ? { contentVersion: item.contentVersion }
+          : {}),
         cells: limited(item.cells, 64).map((cell) => ({
           index: nullableCount(cell.index),
           ...(occurrenceId(cell.failureId)
@@ -687,40 +815,7 @@ function normalizeDashboardSnapshot(input) {
                   : null,
               }
             : null,
-          outputs: limited(cell.outputs, 4)
-            .map((output) => ({
-              items: limited(output.items, 4).flatMap((entry) => {
-                if (
-                  entry.encoding === "base64" &&
-                  /^image\/(png|jpeg|gif|webp)$/.test(entry.mime) &&
-                  typeof entry.data === "string" &&
-                  entry.data.length <= 87384 &&
-                  /^[A-Za-z0-9+/=]+$/.test(entry.data)
-                )
-                  return [
-                    { mime: entry.mime, encoding: "base64", data: entry.data },
-                  ];
-                if (
-                  entry.encoding === "utf8" &&
-                  /^(text\/|application\/(json|x\.notebook\.stream\.(stdout|stderr)|vnd\.code\.notebook\.(stdout|stderr|error)))/.test(
-                    entry.mime,
-                  )
-                )
-                  return [
-                    {
-                      mime: entry.mime,
-                      encoding: "utf8",
-                      data: safeText(entry.data, 8000),
-                      ...(entry.truncated === true ||
-                      String(entry.data ?? "").length > 8000
-                        ? { truncated: true }
-                        : {}),
-                    },
-                  ];
-                return [];
-              }),
-            }))
-            .filter((output) => output.items.length),
+          ...normalizeNotebookOutputs(cell),
         })),
       })),
     terminalCoverage: ["none", "integrated", "partial"].includes(

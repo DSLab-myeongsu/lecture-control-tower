@@ -88,7 +88,7 @@ export function createRequestHandler({
       ) {
         const view = url.searchParams.get("view");
         if (
-          !["list", "detail"].includes(view) ||
+          !["list", "detail", "sync", "sync-detail"].includes(view) ||
           url.searchParams.has("delta") ||
           url.searchParams.has("knownIds") ||
           url.searchParams.has("limit")
@@ -101,12 +101,40 @@ export function createRequestHandler({
           ({ id, capturedAt, trigger }) => ({ id, capturedAt, trigger }),
         );
 
-        if (view === "detail") {
+        const syncEvents = student?.workSyncEvents ?? [];
+        if (view === "sync") {
+          const after = Number(url.searchParams.get("after"));
+          if (
+            !student ||
+            url.searchParams.get("sessionId") !== student.telemetrySessionId ||
+            !url.searchParams.has("after") ||
+            !Number.isSafeInteger(after) ||
+            after < 0 ||
+            after > syncEvents.length
+          )
+            return sendJson(response, 409, {
+              error: "Session or cursor changed",
+            });
+          const events = syncEvents.slice(after, after + 32);
+          return sendJson(response, 200, {
+            items: events.map(({ id, capturedAt, trigger }) => ({
+              id,
+              capturedAt,
+              trigger,
+            })),
+            nextCursor: after + events.length,
+          });
+        }
+
+        if (view === "detail" || view === "sync-detail") {
           const snapshotId = url.searchParams.get("snapshotId");
           if (
             !student ||
             url.searchParams.get("sessionId") !== student.telemetrySessionId ||
-            !workSnapshots.some((item) => item.id === snapshotId)
+            !(view === "sync-detail"
+              ? student.workSyncById?.has(snapshotId) ||
+                workSnapshots.some((item) => item.id === snapshotId)
+              : workSnapshots.some((item) => item.id === snapshotId))
           )
             return sendJson(response, 404, { error: "Snapshot not found" });
           if (activeDetailReads >= 2) {
@@ -160,6 +188,7 @@ export function createRequestHandler({
               JSON.stringify({
                 sessionId: student?.telemetrySessionId ?? null,
                 snapshotIds: workSnapshots.map((item) => item.id),
+                syncCursor: syncEvents.length,
                 ...aiAccess,
               }),
             )
@@ -173,6 +202,7 @@ export function createRequestHandler({
         return sendJson(response, 200, {
           sessionId: student?.telemetrySessionId ?? null,
           items: workSnapshots,
+          syncCursor: syncEvents.length,
           ...aiAccess,
         });
       }
@@ -182,13 +212,43 @@ export function createRequestHandler({
         const snapshotId = url.searchParams.get("snapshotId");
         const file = url.searchParams.get("file");
         const startLine = Number(url.searchParams.get("startLine") || 1);
+        const full = url.searchParams.has("offset");
+        const offset = Number(url.searchParams.get("offset"));
+        const version = url.searchParams.get("version");
         const student = students.get(seatId);
+        const rootFor = (roots) =>
+          roots
+            ?.filter(
+              ({ prefix }) =>
+                !prefix || file === prefix || file?.startsWith(prefix + "/"),
+            )
+            .sort(
+              (first, second) => second.prefix.length - first.prefix.length,
+            )[0];
+        const previousRoots =
+          student?.workSyncById?.get(snapshotId)?.workspaceRoots;
+        const expectedRoot = rootFor(previousRoots);
+        const sameWorkspacePath = () => {
+          const currentRoots = student?.workSnapshots?.[0]?.workspaceRoots;
+          if (!previousRoots || !currentRoots || !file) return true;
+          const current = rootFor(currentRoots);
+          return Boolean(
+            expectedRoot &&
+            current &&
+            expectedRoot.id === current.id &&
+            expectedRoot.prefix === current.prefix,
+          );
+        };
         const canSend = () =>
           Boolean(student) &&
           students.get(seatId) === student &&
           student.telemetrySessionId === sessionId &&
           student.workSharingAllowed === true &&
-          student.workSnapshots?.[0]?.id === snapshotId;
+          sameWorkspacePath() &&
+          (full
+            ? student.workSyncById?.has(snapshotId) ||
+              student.workSnapshots?.some((item) => item.id === snapshotId)
+            : student.workSnapshots?.[0]?.id === snapshotId);
         if (!canSend())
           return sendJson(response, 409, {
             error: "현재 작업 공유 상태가 변경되었습니다.",
@@ -197,7 +257,11 @@ export function createRequestHandler({
           !file ||
           file.length > 1024 ||
           !Number.isSafeInteger(startLine) ||
-          startLine < 1
+          startLine < 1 ||
+          (full &&
+            (!Number.isSafeInteger(offset) ||
+              offset < 0 ||
+              (offset > 0 && !/^[a-f0-9]{64}$/.test(version ?? ""))))
         )
           return sendJson(response, 400, { error: "Invalid source request" });
         if (activeDetailReads >= 2)
@@ -214,12 +278,33 @@ export function createRequestHandler({
               await telemetryStore.loadDashboardWork(student, snapshotId)
             ).toString("utf8"),
           );
-          if (!snapshot.projectFiles?.includes(file) || !canSend())
+          if (
+            !(
+              snapshot.projectFiles?.includes(file) ||
+              snapshot.sources?.some((source) => source.file === file) ||
+              snapshot.notebooks?.some((notebook) => notebook.file === file) ||
+              snapshot.triggerFile === file ||
+              snapshot.activeFile === file ||
+              snapshot.openEditorFiles?.includes(file) ||
+              snapshot.changedFiles?.some((item) => item.file === file) ||
+              snapshot.diagnostics?.some((item) => item.file === file)
+            ) ||
+            !canSend()
+          )
             return sendJson(response, 404, { error: "File not available" });
           const result = await agentTools.invoke(
             student,
             "read_source_file",
-            { file, startLine, lineCount: 100 },
+            full
+              ? {
+                  file,
+                  dashboardOffset: offset,
+                  ...(expectedRoot
+                    ? { dashboardWorkspaceRoot: expectedRoot.id }
+                    : {}),
+                  ...(offset > 0 ? { dashboardVersion: version } : {}),
+                }
+              : { file, startLine, lineCount: 100 },
             canSend,
             { purpose: "dashboard", signal: controller.signal },
           );

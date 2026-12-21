@@ -699,6 +699,8 @@ export function createSessionActions({
         if (Array.isArray(workSnapshots)) {
           student.workSnapshots ??= [];
           student.seenWorkIds ??= new Set();
+          student.workSyncEvents ??= [];
+          student.workSyncById ??= new Map();
           student.seatNumber =
             seatLayout.numberFor(seatId) ?? student.seatNumber;
           if (workSnapshots.length)
@@ -754,6 +756,11 @@ export function createSessionActions({
                 !validSession(student, token)
               )
                 return reply(404, { error: "Session not found" });
+              // 병렬 재전송도 단일 수신 순번만 부여한다.
+              if (student.seenWorkIds.has(item.id)) {
+                acknowledgedSnapshotIds.push(item.id);
+                continue;
+              }
               log("info", "work_snapshot_stored", {
                 seatId,
                 snapshotId: item.id,
@@ -771,7 +778,11 @@ export function createSessionActions({
                 analysisTargetId:
                   item.analysisTarget?.id ?? item.analysisTargetId ?? null,
                 aiAllowedAtCapture: student.aiAllowed,
+                workspaceRoots: item.workspaceRoots,
               };
+              // 실시간 동기화는 최근 20건의 화면 이력과 분리한다. 본문은 기존 저장소를 재사용한다.
+              student.workSyncEvents.push(snapshotMetadata);
+              student.workSyncById.set(item.id, snapshotMetadata);
               student.workSnapshots.unshift(snapshotMetadata);
               rememberAnalysisEvent(student, snapshotMetadata);
             }
@@ -790,14 +801,7 @@ export function createSessionActions({
           const retainedIds = new Set(
             student.workSnapshots.map((item) => item.id),
           );
-          // 이전 이벤트 재전송으로 철회된 동의가 복원되지 않도록 한다.
-          student.seenWorkIds = new Set([
-            ...retainedIds,
-            ...Array.from(
-              student.analysisEventReferences?.values() ?? [],
-              (item) => item.id,
-            ),
-          ]);
+          // 세션 내 이미 수신한 ID를 유지하여 오래된 재전송도 중복 등록하지 않는다.
           for (const id of student.aiResults?.keys() ?? [])
             if (!retainedIds.has(id)) student.aiResults.delete(id);
         }

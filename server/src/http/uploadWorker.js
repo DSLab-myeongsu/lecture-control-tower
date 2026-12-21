@@ -45,6 +45,7 @@ try {
             analysisTargetId: snapshot.analysisTarget?.id ?? null,
             sourceCount: snapshot.sources?.length ?? 0,
             projectFileCount: snapshot.projectFiles?.length ?? 0,
+            workspaceRoots: snapshot.workspaceRoots,
           },
           reason: null,
         };

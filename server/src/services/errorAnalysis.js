@@ -616,6 +616,7 @@ export function createErrorAnalyzer({
         "connected",
         "notebook_opened",
         "file_saved",
+        "file_structure_changed",
         "help_requested",
         "error_resolved",
         "diagnostic_error",

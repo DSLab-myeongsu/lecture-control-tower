@@ -22,6 +22,9 @@ jobs:
           cache: npm
           cache-dependency-path: ${{ matrix.component }}/package-lock.json
       - run: npm ci
+      # 확장 프로그램의 실제 서버 연동 테스트에 필요한 의존성
+      - if: matrix.component == 'student-extension'
+        run: npm --prefix ../server ci
       - run: npm test
       - if: matrix.component == 'dashboard'
         run: npm run build

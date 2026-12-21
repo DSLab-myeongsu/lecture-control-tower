@@ -25,8 +25,7 @@ export default function SeminarAdminPage() {
           target="_blank"
           rel="noopener noreferrer"
         >
-          <ExternalLink size={15} aria-hidden="true" />
-          새 탭에서 열기
+          <ExternalLink size={15} aria-hidden="true" />새 탭에서 열기
         </a>
       </header>
       <iframe

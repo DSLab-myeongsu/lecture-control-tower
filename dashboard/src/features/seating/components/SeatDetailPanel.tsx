@@ -195,7 +195,7 @@ export default function SeatDetailPanel({
         )}
       {viewingEnabled && (
         <StudentWorkPanel
-          key={`${seat.id}:${connectionStatus}:${Boolean(studentStatus?.isConnected)}`}
+          key={`${seat.id}:${studentStatus?.sessionId ?? "empty"}`}
           seatId={seat.id}
           helpSnapshotId={helpRequest?.captureSnapshotId}
           connected={

@@ -4,10 +4,9 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 import {
   createLectureServer,
@@ -218,7 +217,7 @@ function requireFile(relativePath) {
   );
 }
 
-test("real LCT source files survive extension schema, disk queue, upload, journal, SSE notification and dashboard list and detail", async (t) => {
+test("a representative project survives extension disk queue, upload, journal, SSE notification and dashboard detail", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "lct-project-regression-"));
   const {
     createSnapshotQueue,
@@ -227,43 +226,19 @@ test("real LCT source files survive extension schema, disk queue, upload, journa
     requestJson,
   } = require("../../../student-extension/src/network/httpClient.js");
   const queue = await createSnapshotQueue(join(root, "queue"));
-  const workspace = fileURLToPath(new URL("../../../", import.meta.url));
-  const projectSources = [];
-
-  for (const folder of [
-    "server/src",
-    "student-extension/src",
-    "dashboard/src",
-  ]) {
-    for (const entry of await readdir(join(workspace, folder), {
-      recursive: true,
-      withFileTypes: true,
-    })) {
-      if (
-        !entry.isFile() ||
-        !/\.(?:js|cjs|ts|tsx|css|py|html)$/.test(entry.name)
-      )
-        continue;
-      const path = join(entry.parentPath, entry.name);
-      projectSources.push({
-        file: relative(workspace, path).replaceAll("\\", "/"),
-        ...(entry.name === "App.tsx"
-          ? {
-              content: (await readFile(path, "utf8")).slice(0, 24000),
-              startLine: 1,
-            }
-          : {}),
-      });
-    }
-  }
+  // 실제 저장소의 파일명이나 파일 수가 바뀌어도 전송 계약은 동일하다.
+  const mainFile = "src/실습/main.py";
+  const mainSource = "# 한글 실습\nprint(42)\n";
+  const projectFiles = [
+    mainFile,
+    ...Array.from({ length: 48 }, (_, index) => `src/module-${index}/util.py`),
+  ];
   const raw = {
     ...snapshot(),
     dashboardVersion: 1,
-    triggerFile: "dashboard/src/App.tsx",
-    projectFiles: projectSources.map((source) => source.file),
-    sources: projectSources.filter(
-      (source) => typeof source.content === "string",
-    ),
+    triggerFile: mainFile,
+    projectFiles,
+    sources: [{ file: mainFile, content: mainSource, startLine: 1 }],
     collectionStatus: "completed",
   };
   await queue.enqueue(raw);
@@ -316,15 +291,13 @@ test("real LCT source files survive extension schema, disk queue, upload, journa
     `${base}/api/dashboard/work-snapshots?seatId=seat-1`,
   );
   assert.equal(data.items[0].id, raw.id);
-  assert.equal(
-    data.items[0].sources.find(
-      (source) => source.file === "dashboard/src/App.tsx",
-    ).content,
-    projectSources.find((source) => source.file === "dashboard/src/App.tsx")
-      .content,
-  );
+  assert.equal(data.items[0].sources[0].file, mainFile);
+  assert.equal(data.items[0].sources[0].content, mainSource);
   assert.equal(data.items[0].sources.length, 1);
-  assert.ok(data.items[0].projectFiles.length > 30);
+  assert.deepEqual(
+    [...data.items[0].projectFiles].sort(),
+    [...projectFiles].sort(),
+  );
   assert.equal(data.items[0].analysis, undefined);
 });
 

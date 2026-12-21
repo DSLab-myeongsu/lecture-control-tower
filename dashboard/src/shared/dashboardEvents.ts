@@ -31,6 +31,7 @@ let socketWatchdog: ReturnType<typeof setTimeout> | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let reconnectFailures = 0;
 let realtimeEnabled = false;
+let rpcSupported = false;
 let disconnectedNotified = false;
 let stopScreenPolling: (() => void) | null = null;
 let desiredScreenSeat: string | null = null;
@@ -88,6 +89,9 @@ function connectFallback() {
 }
 
 export const dashboardEvents = {
+  get socketConnected() {
+    return activeTransport === "socket";
+  },
   get connected() {
     return activeTransport !== undefined && currentRunId !== undefined;
   },
@@ -186,6 +190,8 @@ function connectRealtime() {
         );
         if (!initialRunId || !allReceived) return fail();
         ready = true;
+        rpcSupported =
+          (incoming as DashboardEvent & { rpc?: boolean }).rpc === true;
         reconnectFailures = 0;
         resetWatchdog(40000);
         stopPolling?.();
@@ -245,15 +251,22 @@ export async function dashboardMutation<T = Record<string, unknown>>(
     if (currentRunId && currentRunId !== requestRunId)
       throw Error("서버 실행이 변경되었습니다. 다시 요청하세요.");
     try {
-      const response = await fetch(`/api/dashboard/${action}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: payload,
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
-          : AbortSignal.timeout(10000),
-        redirect: "error",
-      });
+      const socket = realtimeSocket;
+      const response =
+        activeTransport === "socket" &&
+        rpcSupported &&
+        socket?.readyState === WebSocket.OPEN &&
+        new TextEncoder().encode(payload).length <= 2 * 1024 * 1024
+          ? await requestRealtime(socket, action, payload, signal)
+          : await fetch(`/api/dashboard/${action}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: payload,
+              signal: signal
+                ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
+                : AbortSignal.timeout(10000),
+              redirect: "error",
+            });
       if (
         attempt < maxAttempts - 1 &&
         [408, 425, 429, 500, 502, 503, 504].includes(response.status)
@@ -285,6 +298,68 @@ export async function dashboardMutation<T = Record<string, unknown>>(
     }
   }
   throw Error("서버 응답을 확인하지 못했습니다.");
+}
+
+// 요청별 응답을 연결하고 종료·취소 시 리스너를 정리한다.
+function requestRealtime(
+  socket: WebSocket,
+  action: DashboardAction,
+  payload: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const requestId = crypto.randomUUID();
+    const fail = () => {
+      finish(Error("Realtime response unavailable"));
+      if (socket.readyState === WebSocket.OPEN) socket.close();
+    };
+    const abort = () => finish(signal?.reason ?? Error("Aborted"));
+    const receive = (event: MessageEvent) => {
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (message.event !== "rpc:result" || message.requestId !== requestId)
+        return;
+      const headers = new Headers();
+      if (message.retryAfter != null)
+        headers.set("Retry-After", String(message.retryAfter));
+      finish(
+        undefined,
+        new Response(JSON.stringify(message.data), {
+          status: message.status,
+          headers,
+        }),
+      );
+    };
+    const timer = setTimeout(fail, 10000);
+    function finish(error?: unknown, response?: Response) {
+      clearTimeout(timer);
+      socket.removeEventListener("message", receive);
+      socket.removeEventListener("close", fail);
+      signal?.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else if (response) resolve(response);
+    }
+    socket.addEventListener("message", receive);
+    socket.addEventListener("close", fail, { once: true });
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) return abort();
+    try {
+      socket.send(
+        JSON.stringify({
+          event: "rpc",
+          requestId,
+          action,
+          packet: JSON.parse(payload),
+        }),
+      );
+    } catch {
+      fail();
+    }
+  });
 }
 
 function waitRetry(

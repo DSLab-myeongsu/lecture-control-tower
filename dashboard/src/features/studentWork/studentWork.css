@@ -1161,3 +1161,134 @@
     font-size: 15px;
   }
 }
+
+/* 워크벤치의 탭과 크기 조절 핸들은 기존 VS Code 색상 체계를 유지한다. */
+.lct-workbench [hidden] {
+  display: none !important;
+}
+.lct-work-toggle,
+.lct-editor-tab button {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+.lct-work-toggle {
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.lct-work-toggle:hover,
+.lct-editor-tab button:hover {
+  background: #37373d;
+}
+.lct-editor-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  overflow-x: auto;
+  background: #252526;
+  border-bottom: 1px solid #383838;
+}
+.lct-editor-tab {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  border-right: 1px solid #383838;
+  border-top: 2px solid transparent;
+  color: #aaa;
+}
+.lct-editor-tab[data-active="true"] {
+  background: #1e1e1e;
+  border-top-color: #3794ff;
+  color: #fff;
+}
+.lct-editor-tab button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px;
+  white-space: nowrap;
+}
+.lct-work-horizontal-splitter {
+  height: 6px;
+  cursor: row-resize;
+  touch-action: none;
+  background: #252526;
+}
+.lct-work-horizontal-splitter:hover,
+.lct-work-horizontal-splitter:focus-visible {
+  background: #007acc;
+}
+/* 하단 패널과 편집기는 동일한 높이 예산을 공유한다. */
+.lct-workbench .lct-work-body {
+  height: max(
+    180px,
+    calc(clamp(520px, 75vh, 1000px) - var(--lct-diagnostics-height, 220px))
+  );
+}
+.lct-workbench.is-panel-resizing {
+  user-select: none;
+  cursor: row-resize;
+  overflow-anchor: none;
+}
+.lct-workbench .lct-work-horizontal-splitter {
+  flex-shrink: 0;
+}
+.lct-workbench .lct-work-editor {
+  grid-column: 3;
+}
+.lct-workbench .lct-work-problem-row {
+  background: transparent;
+}
+.lct-workbench .lct-work-explorer[hidden] + .lct-work-splitter {
+  grid-column: 2;
+}
+
+/* 패널 전체 높이에 탭을 포함하여 접기 전후 편집기 하단 위치를 유지한다. */
+.lct-workbench .lct-work-panel-content {
+  height: var(--lct-diagnostics-height, 220px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.lct-work-panel-content > .lct-vscode-tabs {
+  flex: 0 0 auto;
+}
+.lct-work-panel-content > div:not(.lct-vscode-tabs) {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.lct-work-panel-content :is(.lct-work-problems, .lct-work-output) {
+  height: 100%;
+}
+
+/* 탭 전환 시 높이와 테두리 위치를 고정하고 활성 상태만 강조한다. */
+.lct-workbench .lct-vscode-tabs button {
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 7px 14px;
+  border-bottom-width: 2px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.lct-workbench .lct-vscode-tabs button:hover {
+  color: #fff;
+  background: #303030;
+}
+.lct-workbench .lct-vscode-tabs button:focus-visible {
+  outline: 1px solid #3794ff;
+  outline-offset: -3px;
+}
+.lct-workbench .lct-vscode-tabs span {
+  background: #3c3c3c;
+  border-radius: 9px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.lct-workbench .lct-work-title {
+  border-bottom: 1px solid #383838;
+}
+.lct-workbench .lct-vscode-problem-file:hover {
+  background: #2a2d2e;
+}

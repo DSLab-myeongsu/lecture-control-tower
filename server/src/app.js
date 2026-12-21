@@ -418,6 +418,7 @@ export function createLectureServer({
     runId: activityLogs.run.id,
     dashboardAccessCode,
     transport,
+    routeAction: (...args) => routeAction(...args),
     adaptiveHeartbeat: sessionTimeoutMs >= 35_000,
     log,
   });
