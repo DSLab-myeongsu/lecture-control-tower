@@ -1,3 +1,4 @@
+import { createRealtimeSockets } from "./realtime/websocket.js";
 import { requireAccessCode } from "./services/studentAuth.js";
 import { existsSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { isLocalDashboardRequest } from "./http/localDashboard.js";
 import {
   authorizeRemoteDashboard,
+  loginRemoteDashboard,
   createRemoteDashboardSite,
 } from "./http/remoteDashboard.js";
 import { sendJson } from "./http/json.js";
@@ -17,7 +19,7 @@ import { createErrorAnalyzer } from "./services/errorAnalysis.js";
 import { createActivityLogStore } from "./logging/activityLogs.js";
 import { createOnlineQuestions } from "./repositories/onlineQuestions.js";
 import { createHelpRequestStore } from "./repositories/helpRequests.js";
-import { createSeatSecurityStore } from "./repositories/seatSecurity.js";
+import { createSessionRevocationStore } from "./repositories/sessionRevocations.js";
 import { createSeatLayoutStore } from "./repositories/seatLayout.js";
 import { createTelemetryStore } from "./repositories/studentTelemetry.js";
 
@@ -36,7 +38,7 @@ import {
   detachEditor,
   createAttachments,
 } from "./services/floating.js";
-const SESSION_TIMEOUT_MS = 30_000;
+const SESSION_TIMEOUT_MS = 40_000;
 const SESSION_RECOVERY_MS = 5 * 60_000;
 
 export function createLectureServer({
@@ -50,7 +52,7 @@ export function createLectureServer({
   historyFile = null,
   activityLogFile = null,
   layoutFile = null,
-  seatSecurityFile = layoutFile ? `${layoutFile}.security.json` : null,
+  sessionRevocationFile = layoutFile ? `${layoutFile}.revocations.json` : null,
   telemetryRoot = null,
   analysisSettingsFile = null,
   logger = () => {},
@@ -61,6 +63,7 @@ export function createLectureServer({
   dashboardTunnelEnabled = false,
   dashboardAccessCode = null,
   dashboardDistDirectory,
+  stunUrls = ["stun:stun.l.google.com:19302"],
   maxConcurrentUploads = 4,
   maxConcurrentCommits = 2,
   allowExternalHttp = false,
@@ -73,7 +76,11 @@ export function createLectureServer({
   }
   const attachments = createAttachments();
   const students = new Map();
-  const agentTools = createAgentToolBroker();
+  let realtimeSockets;
+  const agentTools = createAgentToolBroker({
+    onPending: (student) => realtimeSockets?.wake(student),
+    onCancelled: (student) => realtimeSockets?.wake(student),
+  });
   // 일시 단절 좌석은 복구 기간 동안 원래 수강생에게 예약된다.
   const recoverableStudents = new Map();
 
@@ -119,20 +126,40 @@ export function createLectureServer({
       return destination;
     };
     layoutFile = scopedFile("seat-layout.json");
-    seatSecurityFile = scopedFile("seat-security.json");
+    sessionRevocationFile = scopedFile("session-revocations.json");
+    // 기존 강의의 접속 폐기 기록을 유지한다.
+    if (
+      !existsSync(sessionRevocationFile) &&
+      previousDirectory &&
+      existsSync(join(previousDirectory, "seat-security.json"))
+    )
+      copyFileSync(
+        join(previousDirectory, "seat-security.json"),
+        sessionRevocationFile,
+      );
     analysisSettingsFile = scopedFile("analysis-settings.json");
   }
+  if (
+    !scoped &&
+    sessionRevocationFile &&
+    layoutFile &&
+    !existsSync(sessionRevocationFile) &&
+    existsSync(`${layoutFile}.security.json`)
+  )
+    copyFileSync(`${layoutFile}.security.json`, sessionRevocationFile);
   const analysisSettings = createAnalysisSettings(analysisSettingsFile);
   let invalidSavedLayout = false;
   const seatLayout = createSeatLayoutStore(layoutFile, {
     reset: resetSeatLayout,
-    recoverMissing: Boolean(seatSecurityFile && existsSync(seatSecurityFile)),
+    recoverMissing: Boolean(
+      sessionRevocationFile && existsSync(sessionRevocationFile),
+    ),
     onInvalid: () => {
       invalidSavedLayout = true;
     },
   });
-  const revokedClients = createSeatSecurityStore(
-    seatSecurityFile,
+  const revokedClients = createSessionRevocationStore(
+    sessionRevocationFile,
     lectureId,
     seatLayout.snapshot().generation,
   );
@@ -229,7 +256,7 @@ export function createLectureServer({
 
   let transport;
   function broadcastStudents() {
-    transport?.emit("students", snapshot());
+    transport?.emitStudents();
   }
 
   function broadcastHelpRequests() {
@@ -301,6 +328,7 @@ export function createLectureServer({
     if (student.floating) detachEditor(student);
     agentTools.cancel(student);
     students.delete(student.seatId);
+    realtimeSockets?.closeStudent(student);
     if (recoverable) {
       delete student.screenShare;
       student.screenShareInvite = null;
@@ -373,6 +401,7 @@ export function createLectureServer({
   });
   const handleAction = createSessionActions({
     attachments,
+    stunUrls,
     onlineQuestions,
     students,
     recoverableStudents,
@@ -391,10 +420,10 @@ export function createLectureServer({
     flushHelpActivity,
     removeStudent,
     notify,
+    wakeStudent: (student) => realtimeSockets?.wake(student),
     screenFrame: (seatId, share) => transport?.screenFrame(seatId, share),
   });
   transport = createEventStream({
-    remotePollingEnabled: dashboardTunnelEnabled,
     onlineQuestions,
     students,
     activityLogs,
@@ -402,8 +431,20 @@ export function createLectureServer({
     snapshot,
     helpRequests,
     log,
+    onEvent: (event, payload, legacyPayload) =>
+      realtimeSockets?.emit(event, payload, legacyPayload),
+  });
+  realtimeSockets = createRealtimeSockets({
+    students,
+    revokedClients,
+    runId: activityLogs.run.id,
+    dashboardAccessCode,
+    transport,
+    adaptiveHeartbeat: sessionTimeoutMs >= 35_000,
+    log,
   });
   function onDetach(student) {
+    realtimeSockets?.closeStudent(student);
     detachEditor(student);
     agentTools.cancel(student);
     notify("screen:ended", { seatId: student.seatId });
@@ -444,6 +485,12 @@ export function createLectureServer({
       const path = new URL(request.url, "http://localhost").pathname;
       const dashboardApi = path.startsWith("/api/dashboard/");
       if (mode === "dashboard") {
+        if (path === "/dashboard-login")
+          return await loginRemoteDashboard(
+            request,
+            response,
+            dashboardAccessCode,
+          );
         if (path.startsWith("/api/") && !dashboardApi)
           return sendJson(response, 403, { error: "Dashboard endpoint only" });
         if (
@@ -456,12 +503,38 @@ export function createLectureServer({
         )
           return;
         if (!dashboardApi) return await serveDashboard(request, response, path);
+        if (
+          path === "/api/dashboard/events" ||
+          path === "/api/dashboard/screen-share/subscribe"
+        )
+          return sendJson(response, 404, { error: "Use dashboard polling" });
+      } else if (mode === "main") {
+        if (dashboardApi && !isLocalDashboardRequest(request))
+          return sendJson(response, 403, { error: "Local dashboard only" });
+      } else {
+        if (path !== "/api/health" && !path.startsWith("/api/student/"))
+          return sendJson(response, 403, { error: "Student endpoint only" });
+        // Tunnel의 HTTPS 전달 헤더는 전용 루프백 리스너에서만 신뢰한다.
+        if (
+          mode === "tunnel" &&
+          (!/^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(
+            request.socket.remoteAddress ?? "",
+          ) ||
+            request.headers["x-forwarded-proto"] !== "https")
+        )
+          return sendJson(response, 403, { error: "HTTPS tunnel required" });
+      }
+      if (mode === "main" || mode === "dashboard") {
         if (path === "/api/dashboard/poll" && request.method === "GET") {
           const query = new URL(request.url, "http://localhost").searchParams;
           return sendJson(
             response,
             200,
-            transport.poll(query.get("runId"), query.get("cursor")),
+            transport.poll(
+              query.get("runId"),
+              query.get("cursor"),
+              query.get("studentDelta") === "1",
+            ),
           );
         }
         if (
@@ -485,27 +558,6 @@ export function createLectureServer({
             frame: active ? share.frame.toString("base64") : null,
           });
         }
-
-        if (
-          path === "/api/dashboard/events" ||
-          path === "/api/dashboard/screen-share/subscribe"
-        )
-          return sendJson(response, 404, { error: "Use dashboard polling" });
-      } else if (mode === "main") {
-        if (dashboardApi && !isLocalDashboardRequest(request))
-          return sendJson(response, 403, { error: "Local dashboard only" });
-      } else {
-        if (path !== "/api/health" && !path.startsWith("/api/student/"))
-          return sendJson(response, 403, { error: "Student endpoint only" });
-        // Tunnel의 HTTPS 전달 헤더는 전용 루프백 리스너에서만 신뢰한다.
-        if (
-          mode === "tunnel" &&
-          (!/^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(
-            request.socket.remoteAddress ?? "",
-          ) ||
-            request.headers["x-forwarded-proto"] !== "https")
-        )
-          return sendJson(response, 403, { error: "HTTPS tunnel required" });
       }
       if (!(await routeAction(request, response, mode)))
         await requestHandler(request, response);
@@ -562,8 +614,20 @@ export function createLectureServer({
     });
   });
 
-  server.closeEventStreams = () => transport.close();
+  for (const [listener, mode] of [
+    [server, "main"],
+    [studentTlsServer, "tls"],
+    [studentTunnelServer, "tunnel"],
+    [dashboardTunnelServer, "dashboard"],
+  ])
+    realtimeSockets.attach(listener, mode);
+  server.closeEventStreams = () => {
+    requestHandler.close();
+    realtimeSockets.close();
+    transport.close();
+  };
   const cleanupTimer = setInterval(() => {
+    requestHandler.prune();
     activityLogs.flushPending();
     for (const { student, reason } of pendingFinalizations.values())
       finalizeStudent(student, reason);
@@ -624,6 +688,8 @@ export function createLectureServer({
     recoverableStudents.clear();
     routeAction.close();
     telemetryStore.close();
+    requestHandler.close();
+    realtimeSockets.close();
     transport.close();
     studentTlsServer?.close();
     studentTlsServer?.closeAllConnections();

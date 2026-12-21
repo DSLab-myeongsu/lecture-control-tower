@@ -75,6 +75,8 @@ export function createOnlineQuestions(
       }
     }
     indexQuestion(question);
+    snapshotCache = null;
+    studentSnapshotCache.delete(ownerKey(question));
     return true;
   }
   const publicQuestion = ({ clientId, requestId, ...question }) =>
@@ -85,17 +87,39 @@ export function createOnlineQuestions(
     [...(studentQuestions.get(ownerKey(student)) ?? [])].map((id) =>
       questions.get(id),
     );
+  // 변경이 없으면 전체 질문의 공개 형태를 다시 생성하지 않는다.
+  let snapshotCache = null;
+  const studentSnapshotCache = new Map();
+  const MAX_CACHED_QUESTIONS = 500;
+  function cachedStudentSnapshot(student) {
+    const key = ownerKey(student);
+    if (!studentSnapshotCache.has(key)) {
+      const entries = own(student)
+        .filter((q) => !q.cancelled)
+        .map(publicQuestion)
+        .reverse();
+      // 긴 질문 이력은 중복 캐싱하지 않고 원본 인덱스에서 조회한다.
+      if (entries.length > MAX_CACHED_QUESTIONS) return entries;
+      studentSnapshotCache.set(key, entries);
+      if (studentSnapshotCache.size > 128)
+        studentSnapshotCache.delete(studentSnapshotCache.keys().next().value);
+    }
+    return studentSnapshotCache.get(key).map((question) => ({ ...question }));
+  }
   return {
-    snapshot: () =>
-      [...questions.values()]
+    snapshot: () => {
+      if (questions.size > MAX_CACHED_QUESTIONS)
+        return [...questions.values()]
+          .filter((q) => !q.cancelled)
+          .map(publicQuestion)
+          .reverse();
+      snapshotCache ??= [...questions.values()]
         .filter((q) => !q.cancelled)
         .map(publicQuestion)
-        .reverse(),
-    forStudent: (student) =>
-      own(student)
-        .filter((q) => !q.cancelled)
-        .map(publicQuestion)
-        .reverse(),
+        .reverse();
+      return snapshotCache.map((question) => ({ ...question }));
+    },
+    forStudent: cachedStudentSnapshot,
     replyCount: (student) => repliesByOwner.get(ownerKey(student)) ?? 0,
     create(student, text, seatNumber, requestId, options = {}) {
       // 재시작 후에도 같은 요청 ID를 중복 등록하지 않는다.
@@ -167,8 +191,11 @@ export function createOnlineQuestions(
     answer(id, text) {
       const question = questions.get(id);
       if (!question) return { status: 404, error: "질문을 찾을 수 없습니다." };
+      // 응답 유실 후 동일한 답변을 재전송해도 저장과 알림을 중복하지 않는다.
       if (question.answeredAt)
-        return { status: 409, error: "이미 답변한 질문입니다." };
+        return typeof text === "string" && question.answer === text.trim()
+          ? { status: 200, question: publicQuestion(question), replayed: true }
+          : { status: 409, error: "이미 답변한 질문입니다." };
       if (typeof text !== "string" || !text.trim() || text.trim().length > 2000)
         return { status: 400, error: "답변은 1~2000자로 입력하세요." };
       const answered = {

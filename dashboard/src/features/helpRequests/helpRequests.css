@@ -126,7 +126,7 @@
   font: inherit;
   color: var(--color-text);
   border: 1px solid var(--color-border);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: white;
   max-width: 100%;
 }
@@ -175,7 +175,7 @@
   background: #fff;
   border: 1px solid #f3d28e;
   border-left: 4px solid #d97706;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   padding: 14px 18px;
   box-shadow: 0 4px 16px #1e293b12;
 }
@@ -375,7 +375,7 @@
   animation: lct-help-spin 0.8s linear infinite;
 }
 .lct-help-record {
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   padding: 19px;
 }
@@ -433,7 +433,7 @@
   justify-content: center;
   gap: 5px;
   border: 1px solid #dfd5c4;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: #fff;
   color: #76521d;
   min-height: 32px;
@@ -464,7 +464,7 @@
   padding: 7px 12px;
   min-height: 36px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: #526178;
   font-size: 13px;

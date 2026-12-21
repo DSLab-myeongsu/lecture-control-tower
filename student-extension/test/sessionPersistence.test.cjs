@@ -133,6 +133,10 @@ test("a new extension host restores the saved token and requests renewed consent
             return { ok: true, status: 200, json: async () => body };
           },
         };
+      if (name === "./network/realtimeTiming")
+        return require("../src/network/realtimeTiming");
+      if (name === "./network/floatingSession")
+        return { findFloating: async () => null };
       return require(name);
     },
   };
@@ -254,6 +258,10 @@ test("a second VS Code window leaves the active host's saved connection untouche
                   };
             },
           };
+        if (name === "./network/realtimeTiming")
+          return require("../src/network/realtimeTiming");
+        if (name === "./network/floatingSession")
+          return { findFloating: async () => null };
         return require(name);
       },
     },
@@ -308,6 +316,10 @@ function extensionRecoveryHarness(
       if (name === "./network/httpClient") return { requestJson };
       if (name === "node:timers/promises" && skipRetryDelay)
         return { setTimeout: async () => {} };
+      if (name === "./network/realtimeTiming")
+        return require("../src/network/realtimeTiming");
+      if (name === "./network/floatingSession")
+        return { findFloating: async () => null };
       return require(name);
     },
   };

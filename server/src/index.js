@@ -48,9 +48,7 @@ if (
   console.log(`Lecture: ${options.lectureName}`);
   console.log(`Student access code: ${options.studentAccessCode}`);
   if (options.dashboardTunnelEnabled) {
-    console.log(
-      `Dashboard credentials: username ta, password ${options.dashboardAccessCode}`,
-    );
+    console.log(`Dashboard access code: ${options.dashboardAccessCode}`);
   }
   server.listen(port, host);
   server.studentTlsServer?.listen(tlsPort, host);

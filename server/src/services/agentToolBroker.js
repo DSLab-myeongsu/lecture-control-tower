@@ -6,6 +6,8 @@ const { validateCall } = contract;
 export function createAgentToolBroker({
   timeoutMs = 30000,
   now = Date.now,
+  onPending = () => {},
+  onCancelled = () => {},
 } = {}) {
   const pending = new Map(),
     accepted = new WeakMap();
@@ -15,8 +17,10 @@ export function createAgentToolBroker({
     if (!pending.get(student).size) pending.delete(student);
     clearTimeout(job.timer);
     job.signal?.removeEventListener("abort", job.abort);
-    if (error) job.reject(error);
-    else job.resolve(result);
+    if (error) {
+      job.reject(error);
+      onCancelled(student);
+    } else job.resolve(result);
   }
   function current(student) {
     const jobs = [...(pending.get(student)?.values() ?? [])];
@@ -72,6 +76,7 @@ export function createAgentToolBroker({
           duration,
         );
         signal?.addEventListener("abort", job.abort, { once: true });
+        onPending(student);
       });
     },
     next(student) {

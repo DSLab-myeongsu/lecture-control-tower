@@ -84,11 +84,11 @@ export function captureState(student, request) {
     status: captureCommand(student, request) ? "pending" : "unavailable",
   };
 }
-export function editorMatches(student, token, host) {
+export function editorMatches(student, token, host, { touch = true } = {}) {
   const editor = credentials.get(student)?.editor;
   if (!editor || editor.host !== host || !matchesSecret(token, editor.token))
     return false;
-  editor.lastSeen = Date.now();
+  if (touch) editor.lastSeen = Date.now();
   return true;
 }
 export function detachEditor(student) {

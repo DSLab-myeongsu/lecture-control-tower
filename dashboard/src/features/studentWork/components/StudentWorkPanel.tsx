@@ -1,4 +1,8 @@
 import { dashboardEvents } from "../../../shared/dashboardEvents";
+import {
+  dashboardReadSignal,
+  LIVE_SOURCE_TIMEOUT_MS,
+} from "../../../shared/dashboardReadTimeout";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent } from "react";
 import {
@@ -291,7 +295,7 @@ function ProjectPanel({
     });
     void fetch(`/api/dashboard/live-source?${query}`, {
       cache: "no-store",
-      signal: controller.signal,
+      signal: dashboardReadSignal(controller.signal, LIVE_SOURCE_TIMEOUT_MS),
     })
       .then(async (response) => {
         if (!response.ok) throw Error("파일을 조회할 수 없습니다.");

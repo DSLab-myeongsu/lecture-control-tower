@@ -32,9 +32,9 @@ test("dashboard poll preserves cursor, resets after failure and cancels timers",
   await tick();
   assert.match(requests[1], /runId=run&cursor=7/);
   assert.equal(disconnects, 1);
-  t.mock.timers.tick(1000);
+  t.mock.timers.tick(2000);
   await tick();
-  assert.equal(requests[2], "/api/dashboard/poll?");
+  assert.equal(requests[2], "/api/dashboard/poll?studentDelta=1");
   assert.equal(results.length, 2);
   stop();
   t.mock.timers.tick(10000);

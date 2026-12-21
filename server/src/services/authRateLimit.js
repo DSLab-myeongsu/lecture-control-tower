@@ -4,7 +4,10 @@ export function createAuthRateLimit({
   windowMs = 60_000,
 } = {}) {
   const failures = new Map();
+  let nextPruneAt = 0;
   function prune(now) {
+    if (now < nextPruneAt) return;
+    nextPruneAt = now + Math.min(windowMs, 1000);
     for (const [key, value] of failures) {
       if (value.expiresAt <= now) failures.delete(key);
     }
@@ -14,6 +17,10 @@ export function createAuthRateLimit({
       const now = Date.now();
       prune(now);
       const value = failures.get(key);
+      if (value && value.expiresAt <= now) {
+        failures.delete(key);
+        return 0;
+      }
       return value?.count >= maxFailures
         ? Math.ceil((value.expiresAt - now) / 1000)
         : 0;
@@ -22,8 +29,9 @@ export function createAuthRateLimit({
       const now = Date.now();
       prune(now);
       const previous = failures.get(key);
-      if (previous) previous.count++;
+      if (previous && previous.expiresAt > now) previous.count++;
       else {
+        failures.delete(key);
         if (failures.size >= 4096)
           failures.delete(failures.keys().next().value);
         failures.set(key, { count: 1, expiresAt: now + windowMs });

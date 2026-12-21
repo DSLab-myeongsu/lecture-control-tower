@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Eye, Info, Loader2, Sparkles } from "lucide-react";
 import type { WorkSnapshot } from "../../../shared/types/dashboard";
+import { runAnalysisJob } from "../utils/analysisJobTransport";
 import { getAnalysisPresentation } from "../utils/analysisPresentation";
 
 interface AnalysisResult {
@@ -177,7 +178,7 @@ export default function ErrorAnalysisPanel({
     setError("");
     try {
       const endpoint = "/api/dashboard/error-analysis";
-      const response =
+      const { response, data } =
         action === "read"
           ? await fetch(
               `${endpoint}?${new URLSearchParams({ seatId, snapshotId: snapshot.id })}`,
@@ -188,22 +189,14 @@ export default function ErrorAnalysisPanel({
                   AbortSignal.timeout(10_000),
                 ]),
               },
-            )
-          : await fetch(endpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                seatId,
-                snapshotId: snapshot.id,
-                confirmationToken,
-                refresh,
-              }),
-              signal: AbortSignal.any([
-                controller.signal,
-                AbortSignal.timeout(610_000),
-              ]),
-            });
-      const data = await response.json();
+            ).then(async (response) => ({
+              response,
+              data: await response.json(),
+            }))
+          : await runAnalysisJob(
+              { seatId, snapshotId: snapshot.id, confirmationToken, refresh },
+              controller.signal,
+            );
       if (controller.signal.aborted || activeRequest.current !== controller)
         return;
       if (

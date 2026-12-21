@@ -38,7 +38,7 @@
   max-width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--color-border);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: white;
   color: var(--color-text);
   font: inherit;
@@ -527,7 +527,7 @@
   padding: 10px 12px;
   background: #f8fafc;
   border: 1px solid var(--color-border);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   color: var(--color-text-secondary);
   font-size: 12px;
   line-height: 1.65;
@@ -868,7 +868,7 @@
 .lct-workbench {
   gap: 0;
   border: 1px solid #383838;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   overflow: hidden;
   background: #1e1e1e;
   color: #cccccc;
@@ -963,7 +963,7 @@
 .lct-vscode-problem-file span {
   background: #287b9b;
   color: white;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   padding: 1px 7px;
   font-size: 11px;
 }

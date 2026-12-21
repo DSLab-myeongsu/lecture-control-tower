@@ -170,54 +170,56 @@ export default function HelpRequestsPage({
           </div>
         </section>
       )}
-      <section className="lct-card lct-help-run-selector">
-        <div className="lct-section-heading">
-          <h3 className="lct-help-heading-icon">
-            <History size={17} aria-hidden="true" /> 서버 실행별 호출 이력
-          </h3>
-          <label>
-            조회할 실행{" "}
-            <select
-              value={selectedRunId}
-              onChange={(event) => {
-                setSelectedRunId(event.target.value);
-                setArchiveError("");
-                setArchive(null);
-                setFilter("all");
-              }}
-            >
-              <option value="">
-                현재 서버 실행
-                {serverRun ? ` · ${formatTime(serverRun.startedAt)}` : ""}
-              </option>
-              {runs
-                .filter((run) => run.id !== serverRun?.id)
-                .map((run) => (
-                  <option key={run.id} value={run.id}>
-                    {run.startedAt
-                      ? `이전 실행 · ${formatTime(run.startedAt)} · ${run.id.slice(-8)}`
-                      : "기존 통합 이력 (실행 구분 없음)"}
-                  </option>
-                ))}
-            </select>
-          </label>
-        </div>
-        <p>
-          {isArchive
-            ? "이전 실행 종료 당시의 호출 상태입니다. 미처리 호출은 현재 실행에 자동으로 포함되지 않으며, 인증된 재접속 시 별도로 복구될 수 있습니다."
-            : "이번 실행에서 접수한 호출만 보여요."}
-        </p>
-        {runsError && (
-          <p role="alert" className="lct-help-error">
-            {runsError}
+      {(runs.length > 1 || runsError || isArchive) && (
+        <section className="lct-card lct-help-run-selector">
+          <div className="lct-section-heading">
+            <h3 className="lct-help-heading-icon">
+              <History size={17} aria-hidden="true" /> 서버 실행별 호출 이력
+            </h3>
+            <label>
+              조회할 실행{" "}
+              <select
+                value={selectedRunId}
+                onChange={(event) => {
+                  setSelectedRunId(event.target.value);
+                  setArchiveError("");
+                  setArchive(null);
+                  setFilter("all");
+                }}
+              >
+                <option value="">
+                  현재 서버 실행
+                  {serverRun ? ` · ${formatTime(serverRun.startedAt)}` : ""}
+                </option>
+                {runs
+                  .filter((run) => run.id !== serverRun?.id)
+                  .map((run) => (
+                    <option key={run.id} value={run.id}>
+                      {run.startedAt
+                        ? `이전 실행 · ${formatTime(run.startedAt)} · ${run.id.slice(-8)}`
+                        : "기존 통합 이력 (실행 구분 없음)"}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+          <p>
+            {isArchive
+              ? "이전 실행 종료 당시의 호출 상태입니다. 미처리 호출은 현재 실행에 자동으로 포함되지 않으며, 인증된 재접속 시 별도로 복구될 수 있습니다."
+              : "이번 실행에서 접수한 호출만 보여요."}
           </p>
-        )}
-        {isArchive && archiveError && (
-          <p role="alert" className="lct-help-error">
-            {archiveError}
-          </p>
-        )}
-      </section>
+          {runsError && (
+            <p role="alert" className="lct-help-error">
+              {runsError}
+            </p>
+          )}
+          {isArchive && archiveError && (
+            <p role="alert" className="lct-help-error">
+              {archiveError}
+            </p>
+          )}
+        </section>
+      )}
       <section
         className="lct-summary lct-help-summary"
         aria-label="호출 상태 요약"

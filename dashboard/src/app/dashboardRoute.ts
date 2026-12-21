@@ -27,6 +27,7 @@ export function readDashboardRoute(hash: string): DashboardRoute {
     case "professor":
     case "activity-logs":
     case "lecture-analysis":
+    case "seminar-admin":
       return { menu: page, historySeat: null };
     default:
       return { menu: "dashboard", historySeat: null };

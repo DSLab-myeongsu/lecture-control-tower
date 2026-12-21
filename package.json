@@ -4,7 +4,12 @@
   },
   "scripts": {
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "test": "node scripts/run-tests.mjs",
+    "test:coverage": "node scripts/run-tests.mjs --coverage",
+    "test:server": "npm --prefix server test",
+    "test:dashboard": "npm --prefix dashboard test",
+    "test:student": "npm --prefix student-extension test"
   },
   "version": "0.0.1"
 }

@@ -21,19 +21,21 @@ async function openScreenShare(session, sendRequest, invite) {
   let shareId = null,
     closed = false,
     lastActivity = Date.now();
-  let iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
+  let iceServers = [];
   let registration = null;
-  // 시작과 복구 요청은 하나의 등록 작업을 공유한다.
+  // 공유 등록 및 종료가 겹치더라도 하나의 등록 작업만 유지한다.
   function registerShare(payload) {
     if (!registration) {
       registration = (async () => {
+        const deadline = Date.now() + 25_000;
         const result = await sendRequest(
           session,
           "screen-share/start",
-          payload,
+          { ...payload, trickle: true },
+          { timeoutMs: 8_000, remainingMs: () => deadline - Date.now() },
         );
         shareId = result.shareId;
-        iceServers = result.iceServers ?? iceServers;
+        iceServers = result.iceServers ?? [];
         if (closed) {
           await sendRequest(session, "screen-share/stop", { shareId }).catch(
             () => {},
@@ -48,6 +50,7 @@ async function openScreenShare(session, sendRequest, invite) {
   }
   const server = createServer(async (request, response) => {
     const reply = (code, body) => {
+      if (response.destroyed || response.writableEnded) return;
       response.writeHead(code, {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
@@ -99,27 +102,30 @@ async function openScreenShare(session, sendRequest, invite) {
       } else if (action === "signal") {
         if (!shareId) return reply(409, {});
         const signalingShareId = shareId;
-        try {
-          return reply(
-            200,
-            await sendRequest(session, "screen-share/signal", {
+        const signalingController = new AbortController();
+        response.once("close", () => {
+          if (!response.writableEnded) signalingController.abort();
+        });
+        // 재연결 중에는 기존 P2P를 유지하되 새 시그널링은 보내지 않는다.
+        if (!session.ready) return reply(503, {});
+        return reply(
+          200,
+          await sendRequest(
+            session,
+            "screen-share/signal",
+            {
               shareId: signalingShareId,
               answers: body.answers,
-            }),
-          );
-        } catch (error) {
-          // 서버에서 기존 공유 세션이 만료된 경우에만 새 세션을 등록한다.
-          if (
-            error.status !== 409 ||
-            !String(error.message).includes("Share ended") ||
-            closed
-          )
-            throw error;
-          if (shareId === signalingShareId || registration)
-            await registerShare();
-          if (closed) return reply(409, {});
-          return reply(200, { viewers: [], iceServers });
-        }
+              candidateUpdates: body.candidateUpdates,
+            },
+            // 브라우저가 다음 조회를 담당하므로 내부 재시도를 중첩하지 않는다.
+            {
+              signal: signalingController.signal,
+              maxAttempts: 1,
+              timeoutMs: 7_000,
+            },
+          ),
+        );
       } else {
         reply(200, { ok: true });
         await close();
@@ -165,6 +171,11 @@ async function openScreenShare(session, sendRequest, invite) {
     await close();
     throw error;
   }
-  return { close };
+  return {
+    close,
+    get shareId() {
+      return shareId;
+    },
+  };
 }
 module.exports = { openScreenShare };

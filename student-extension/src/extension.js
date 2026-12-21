@@ -198,7 +198,12 @@ function flushLog() {
   return logWriteQueue;
 }
 
-const HEARTBEAT_INTERVAL_MS = 3000;
+const {
+  FALLBACK_HEARTBEAT_MS,
+  REALTIME_IDLE_TIMEOUT_MS,
+  heartbeatDelay,
+  realtimeRetryDelay,
+} = require("./network/realtimeTiming");
 const transientStatuses = new Set([
   408, 425, 429, 500, 502, 503, 504, 522, 524,
 ]);
@@ -301,14 +306,14 @@ async function sendRequest(session, action, extra = {}, options = {}) {
       : action === "screen-share/frame"
         ? 8000
         : 10000;
-  const attempts = [
-    "heartbeat",
-    "screen-share/frame",
-    "disconnect",
-    "suspend",
-  ].includes(action)
-    ? 1
-    : 3;
+  const attempts = Math.min(
+    options.maxAttempts ?? 3,
+    ["heartbeat", "screen-share/frame", "disconnect", "suspend"].includes(
+      action,
+    )
+      ? 1
+      : 3,
+  );
   const signal =
     options.signal ??
     (["work:sync", "work:chunk"].includes(action)
@@ -390,26 +395,126 @@ async function sendRequest(session, action, extra = {}, options = {}) {
   }
 }
 
-// 작업 스냅샷과 별개로 연결 상태와 조교의 요청만 확인한다.
-function scheduleHeartbeat(
-  session,
-  delay = session.reconnecting
-    ? retryDelay(session.heartbeatFailures ?? 0)
-    : HEARTBEAT_INTERVAL_MS + Math.random() * 1000 - 500,
-) {
-  if (activeSession !== session) return;
+// WebSocket은 알림만 전달하며, 업무 데이터는 인증된 HTTP 요청으로 조회한다.
+function stopRealtimeSocket(session) {
+  const socket = session.realtimeSocket;
+  session.realtimeSocket = null;
+  session.adaptiveHeartbeat = false;
+  clearTimeout(session.realtimeIdleTimer);
+  socket?.terminate();
+}
+
+function ensureRealtimeSocket(session) {
+  if (session.realtimeSocket || Date.now() < (session.realtimeRetryAt ?? 0))
+    return;
+  let WebSocket;
+  try {
+    WebSocket = require("ws");
+  } catch {
+    return;
+  }
+  if (typeof WebSocket !== "function") return;
+  const url = new URL("/api/student/socket", session.serverUrl);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(url, {
+    handshakeTimeout: 5000,
+    maxPayload: 1024,
+    followRedirects: false,
+    rejectUnauthorized: true,
+    headers: {
+      Authorization: `Bearer ${session.sessionToken}`,
+      "X-LCT-Seat-Id": session.seatId,
+      "X-LCT-Client-Id": session.clientId,
+      "X-LCT-Run-Id": session.runId,
+      "X-LCT-Host-Id": session.extensionHostId,
+    },
+  });
+  session.realtimeSocket = socket;
+  const isCurrent = () =>
+    activeSession === session && session.realtimeSocket === socket;
+  const resetIdleTimer = () => {
+    if (!isCurrent()) return;
+    clearTimeout(session.realtimeIdleTimer);
+    session.realtimeIdleTimer = setTimeout(() => {
+      if (isCurrent()) socket.terminate();
+    }, REALTIME_IDLE_TIMEOUT_MS);
+  };
+  socket.on("open", resetIdleTimer);
+  socket.on("ping", resetIdleTimer);
+  socket.on("error", () => socket.terminate());
+  socket.on("close", () => {
+    if (!isCurrent()) return;
+    stopRealtimeSocket(session);
+    session.realtimeFailures = (session.realtimeFailures ?? 0) + 1;
+    session.realtimeRetryAt =
+      Date.now() + realtimeRetryDelay(session.realtimeFailures);
+    if (session.ready) requestHeartbeat(session, Math.random() * 1000);
+  });
+  socket.on("message", (bytes) => {
+    if (!isCurrent() || !session.ready) return;
+    let message;
+    try {
+      message = JSON.parse(bytes.toString());
+    } catch {
+      return;
+    }
+    if (message.event !== "wake") return;
+    resetIdleTimer();
+    session.realtimeFailures = 0;
+    // 서버가 조교 요청 알림을 지원한다고 명시한 경우에만 주기를 완화한다.
+    if (message.adaptiveHeartbeat === true) session.adaptiveHeartbeat = true;
+    requestHeartbeat(session, 0);
+  });
+}
+
+// 이미 예약된 요청을 앞당기되 진행 중인 heartbeat와 중복 실행하지 않는다.
+function requestHeartbeat(session, delay) {
+  if (activeSession !== session || !session.ready) return;
+  if (session.heartbeatPromise) {
+    session.heartbeatRequestedDelay = Math.min(
+      session.heartbeatRequestedDelay ?? Infinity,
+      delay,
+    );
+    return;
+  }
+  if (session.heartbeatTimer && session.heartbeatDueAt <= Date.now() + delay)
+    return;
+  scheduleHeartbeat(session, delay);
+}
+
+function scheduleHeartbeat(session, delay) {
+  if (activeSession !== session || session.heartbeatPromise) return;
+  const nextDelay =
+    delay ??
+    (session.reconnecting
+      ? retryDelay(session.heartbeatFailures ?? 0)
+      : heartbeatDelay(
+          session.adaptiveHeartbeat === true && !session.heartbeatFailures,
+        ));
+  clearTimeout(session.heartbeatTimer);
+  session.heartbeatDueAt = Date.now() + nextDelay;
   session.heartbeatTimer = setTimeout(() => {
     session.heartbeatTimer = null;
-    session.heartbeatPromise = heartbeat(session).finally(() => {
-      session.heartbeatPromise = null;
-      if (session.recoveryRejected && activeSession === session)
-        void disconnect().then(() => {
-          if (session.reauthenticationRequired && !deactivating)
-            return connect();
-        });
-      else scheduleHeartbeat(session);
-    });
-  }, delay);
+    // 콜백이 동기적으로 새 요청을 예약하더라도 실행 중인 요청을 인식하도록 한다.
+    session.heartbeatPromise = Promise.resolve()
+      .then(() => heartbeat(session))
+      .finally(() => {
+        session.heartbeatPromise = null;
+        if (session.recoveryRejected && activeSession === session)
+          void disconnect().then(() => {
+            if (session.reauthenticationRequired && !deactivating)
+              return connect();
+          });
+        else {
+          const requestedDelay = session.heartbeatRequestedDelay;
+          session.heartbeatRequestedDelay = undefined;
+          scheduleHeartbeat(
+            session,
+            session.reconnecting ? undefined : requestedDelay,
+          );
+        }
+      });
+  }, nextDelay);
 }
 
 async function heartbeat(session) {
@@ -423,6 +528,7 @@ async function heartbeat(session) {
       log("info", "connection_restored");
       queueFlush(session, true);
     }
+    ensureRealtimeSocket(session);
     const helpRevision = session.helpRevision ?? 0;
     const heartbeatStartedAt = performance.now();
     const collector = session.workSnapshots;
@@ -495,11 +601,14 @@ async function heartbeat(session) {
       );
     }
     session.ready = false;
+    stopRealtimeSocket(session);
     for (const operation of session.agentToolOperations?.values() ?? [])
       operation.controller.abort();
     session.reconnecting = true;
     updateStatus("재연결 대기");
-    void session.screenShare?.close();
+    // 일시적인 제어 채널 장애에서는 영상 연결을 유지한다. 인증 실패나
+    // 세션 만료는 즉시 종료하며, 재등록 시 기존 공유 ID를 다시 검증한다.
+    if (!isTransient(error)) void session.screenShare?.close();
     if (
       error.status === 400 ||
       error.status === 401 ||
@@ -822,6 +931,7 @@ async function attachWorkCollector(session) {
       onPending: () => queueFlush(session, true),
       onSummary: () => {
         if (!session.heartbeatTelemetry) queueFlush(session, true);
+        else requestHeartbeat(session, FALLBACK_HEARTBEAT_MS);
       },
       onQueueError: (error) => {
         log("error", "snapshot_queue_write_failed", error);
@@ -911,6 +1021,15 @@ async function register(session, { resetConsent = false } = {}) {
     previousSeat !== response.seatId ||
     session.lectureId !== nextLectureId;
   const previousCollector = session.workSnapshots;
+  if (scopeChanged) stopRealtimeSocket(session);
+  // 서버가 기존 공유를 확인할 수 없다면 이전 화면을 새 세션으로 이어 붙이지 않는다.
+  if (
+    session.screenShare &&
+    (scopeChanged ||
+      (session.screenShare.shareId &&
+        session.screenShare.shareId !== response.screenShareId))
+  )
+    await session.screenShare.close();
   if (previousCollector && scopeChanged) {
     // 세션 식별자를 변경하기 전에 기존 업로드를 중단한다.
     session.ready = false;
@@ -998,6 +1117,7 @@ function applyStudentState(session, state) {
     session.acknowledgedPing = state.pingId;
 
     if (!session.heartbeatPingAck) queueFlush(session, true);
+    else requestHeartbeat(session, 0);
   } else if (!state.pingId) session.acknowledgedPing = null;
   if (
     state.screenShareInvite &&
@@ -1328,6 +1448,7 @@ async function disconnect({ preserveResume = false } = {}) {
   session.workAbort?.abort();
   clearTimeout(session.timer);
   clearTimeout(session.heartbeatTimer);
+  stopRealtimeSocket(session);
   updateStatus("연결 해제 중");
   helpStatusBar?.hide();
   let releaseConfirmed = !releaseRequested;
@@ -1389,7 +1510,7 @@ async function completeConnection(session) {
   );
   if (activeSession === session && shareChoice === "작업 정보 공유") {
     const aiChoice = await vscode.window.showInformationMessage(
-      "AI 오류 분석 시 오류 이벤트에 저장된 관련 실습 정보와 현재 조회한 코드, 노트북, 오류, 실행 로그 및 환경 정보를 OpenRouter와 모델 제공업체에 전송하며 진단 결과는 서버에 기록됩니다. 민감정보에 유의하세요. 미동의 시에도 작업 정보 공유는 가능합니다.",
+      "AI 기반 오류 원인 분석을 위해 관련 실습 정보를 외부 AI 서비스(OpenRouter 및 모델 제공업체)에 전송하고, 분석 결과를 조교 서버에 저장합니다. 외부 AI 분석에 동의하십니까?",
       { modal: true },
       "외부 AI 분석 동의",
       "로컬 공유만 유지",
@@ -1725,7 +1846,13 @@ async function startScreenShare(invite) {
     return vscode.window.showWarningMessage(
       "온라인 수강생 연결에서만 화면 공유를 사용할 수 있습니다.",
     );
+  if (!session.ready)
+    return vscode.window.showWarningMessage(
+      "서버 재연결 후 화면 공유를 시작하세요.",
+    );
   if (session.screenShare || session.openingShare) return;
+  const originalToken = session.sessionToken;
+  const originalRun = session.runId;
   session.openingShare = true;
   try {
     const share = await require("./screenShare/screenShare").openScreenShare(
@@ -1733,7 +1860,13 @@ async function startScreenShare(invite) {
       sendRequest,
       typeof invite === "string" ? invite : undefined,
     );
-    if (activeSession !== session) await share.close();
+    if (
+      activeSession !== session ||
+      !session.ready ||
+      session.sessionToken !== originalToken ||
+      session.runId !== originalRun
+    )
+      await share.close();
     else session.screenShare = share;
   } catch (error) {
     vscode.window.showErrorMessage(`화면 공유 실패: ${error.message}`);

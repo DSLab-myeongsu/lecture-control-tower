@@ -195,13 +195,13 @@ export default function SeatDetailPanel({
       )}
       {viewingEnabled &&
         seat.id.startsWith("online-") &&
-        connectionStatus === "connected" &&
         studentStatus?.isConnected && (
           <ScreenSharePanel
             key={`${seat.id}:${studentStatus.sessionId}`}
             seatId={seat.id}
             sessionId={studentStatus.sessionId}
             available={studentStatus.screenShareAvailable !== false}
+            controlConnected={connectionStatus === "connected"}
           />
         )}
       {viewingEnabled && (

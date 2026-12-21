@@ -72,6 +72,7 @@ export function createActivityLogStore(
     );
   const historicalCache = new Map();
   let sortedCurrent = null;
+  let filterCache = null;
 
   function flushPending() {
     for (const [id, pending] of pendingWrites) {
@@ -165,6 +166,7 @@ export function createActivityLogStore(
     }
     logs.push(log);
     sortedCurrent = null;
+    filterCache = null;
     recordedIds.add(log.id);
   }
 
@@ -287,9 +289,8 @@ export function createActivityLogStore(
         first.id.localeCompare(second.id),
     );
 
-  function snapshot(selected = run) {
-    if (selected.id === run.id)
-      return (sortedCurrent ??= sortLogs(logs)).slice();
+  function sortedSnapshot(selected = run) {
+    if (selected.id === run.id) return (sortedCurrent ??= sortLogs(logs));
     const directory =
       runRoot && join(runRoot, runStorageKey(selected), selected.id);
     const path = existsSync(join(directory, "activity.jsonl"))
@@ -299,20 +300,23 @@ export function createActivityLogStore(
     const info = statSync(path);
     const version = info.size + ":" + info.mtimeMs;
     const cached = historicalCache.get(path);
-    if (cached?.version === version) return cached.entries.slice();
+    if (cached?.version === version) return cached.entries;
     const entries = sortLogs(readJsonRecords(path));
     // 최근 조회한 실행만 캐싱해 반복적인 정렬 및 디스크 읽기를 줄인다.
     historicalCache.delete(path);
     historicalCache.set(path, { version, entries });
     while (historicalCache.size > 3)
       historicalCache.delete(historicalCache.keys().next().value);
-    return entries.slice();
+    return entries;
+  }
+
+  function snapshot(selected = run) {
+    return sortedSnapshot(selected).slice();
   }
 
   function filter(params, selected = selectedRun(params)) {
     const type = params.get("type") || "all";
     const level = params.get("level") || "all";
-    const search = (params.get("search") || "").trim().toLowerCase();
     const seat = params.get("seat") || "";
     const from = params.get("from");
     const to = params.get("to");
@@ -324,33 +328,27 @@ export function createActivityLogStore(
       (seat && !/^[1-9]\d{0,8}$/.test(seat)) ||
       Number.isNaN(fromTime) ||
       Number.isNaN(toTime) ||
-      fromTime >= toTime ||
-      search.length > 300
+      fromTime >= toTime
     ) {
       throw new RequestBodyError("INVALID_LOG_FILTERS", "Invalid log filters");
     }
-    return snapshot(selected).filter((log) => {
+    // 동일한 조회 조건과 원본 버전이면 페이지 이동 시 필터링을 재사용한다.
+    const source = sortedSnapshot(selected);
+    const key = JSON.stringify([type, level, seat, from, to]);
+    if (filterCache?.source === source && filterCache.key === key)
+      return filterCache.entries;
+    const entries = source.filter((log) => {
       const time = Date.parse(log.occurredAt);
       return (
         (type === "all" || log.type === type) &&
         (level === "all" || log.level === level) &&
         (!seat || Number(seat) === log.seatNumber) &&
         time >= fromTime &&
-        time < toTime &&
-        [
-          String(log.seatNumber),
-          log.seatId,
-          log.detail,
-          EVENT_LABELS[log.type],
-          log.id,
-          log.helpRequestId,
-        ].some((value) =>
-          String(value ?? "")
-            .toLowerCase()
-            .includes(search),
-        )
+        time < toTime
       );
     });
+    filterCache = { source, key, entries };
+    return entries;
   }
 
   function query(params) {
@@ -391,10 +389,16 @@ export function createActivityLogStore(
     };
   }
 
+  function exportJsonlChunks(params) {
+    // 헤더 전송 전에 필터를 검증하고 레코드별로 직렬화한다.
+    const records = filter(params);
+    return (function* () {
+      for (const log of records) yield JSON.stringify(log) + "\n";
+    })();
+  }
+
   function exportJsonl(params) {
-    return filter(params)
-      .map((log) => JSON.stringify(log) + "\n")
-      .join("");
+    return [...exportJsonlChunks(params)].join("");
   }
 
   return {
@@ -413,5 +417,6 @@ export function createActivityLogStore(
     snapshot,
     query,
     exportJsonl,
+    exportJsonlChunks,
   };
 }

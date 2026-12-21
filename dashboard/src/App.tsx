@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import DashboardLayout from "./app/layout/DashboardLayout";
-import type { NavigationId } from "./app/navigation";
+import { isSeminarAdminAvailable, type NavigationId } from "./app/navigation";
 import DashboardPage from "./features/seating/DashboardPage";
 import OnlineQuestionsPage from "./features/onlineQuestions/OnlineQuestionsPage";
 import HelpRequestsPage from "./features/helpRequests/HelpRequestsPage";
@@ -8,6 +8,7 @@ import HelpRequestNotifications from "./features/helpRequests/components/HelpReq
 import { useLiveDashboard } from "./shared/hooks/useLiveDashboard";
 import ActivityLogsPage from "./features/activityLogs/ActivityLogsPage";
 import LectureAnalysisPage from "./features/lectureAnalysis/LectureAnalysisPage";
+import SeminarAdminPage from "./features/seminarAdmin/SeminarAdminPage";
 import type { Seat } from "./shared/types/dashboard";
 import {
   formatDashboardRoute,
@@ -19,7 +20,11 @@ export default function App() {
   const [route, setRoute] = useState(() =>
     readDashboardRoute(window.location.hash),
   );
-  const { menu: activeMenu, historySeat } = route;
+  const { menu, historySeat } = route;
+  const activeMenu =
+    menu === "seminar-admin" && !isSeminarAdminAvailable(window.location.origin)
+      ? "dashboard"
+      : menu;
   const live = useLiveDashboard();
 
   useEffect(() => {
@@ -109,6 +114,7 @@ export default function App() {
         <ActivityLogsPage key={live.serverRun?.id ?? "connecting"} {...live} />
       )}
       {activeMenu === "lecture-analysis" && <LectureAnalysisPage {...live} />}
+      {activeMenu === "seminar-admin" && <SeminarAdminPage />}
     </DashboardLayout>
   );
 }

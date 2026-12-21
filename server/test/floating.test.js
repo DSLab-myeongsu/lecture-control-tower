@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import WebSocket from "ws";
 import { randomUUID } from "node:crypto";
 import { createLectureServer } from "../test-support/studentAuth.js";
 import { makeClient } from "../test-support/httpClient.js";
@@ -226,6 +227,41 @@ async function withEditor(t) {
       send("heartbeat", { workSharingAllowed: share, helpCaptureReady: ready }),
   };
 }
+test(
+  "floating help wakes the paired VS Code socket and detaching closes only the editor",
+  { timeout: 5000 },
+  async (t) => {
+    const { a, base, runId, editor, send, beat, post, state } =
+      await withEditor(t);
+    await beat();
+    const ws = new WebSocket(
+      base.replace("http:", "ws:") + "/api/student/socket",
+      {
+        headers: {
+          Authorization: "Bearer " + editor.sessionToken,
+          "X-LCT-Host-Id": editor.extensionHostId,
+          "X-LCT-Seat-Id": a.seatId,
+          "X-LCT-Client-Id": a.clientId,
+          "X-LCT-Run-Id": runId,
+        },
+      },
+    );
+    t.after(() => ws.terminate());
+    assert.equal(JSON.parse((await once(ws, "message"))[0]).event, "wake");
+    const wake = once(ws, "message");
+    const call = await post("student/help-request", a);
+    assert.equal(JSON.parse((await wake)[0]).event, "wake");
+    assert.ok(call.data.request.captureSnapshotId);
+    assert.equal(
+      (await beat()).helpCaptureId,
+      call.data.request.captureSnapshotId,
+    );
+    const closed = once(ws, "close");
+    await send("suspend", {});
+    await closed;
+    assert.equal((await state()).editorConnected, false);
+  },
+);
 test("paired floating help captures unsaved work once, then pins it to that call and shows receipt", async (t) => {
   const { base, a, beat, editor, send, state, post } = await withEditor(t);
   const {
@@ -237,12 +273,10 @@ test("paired floating help captures unsaved work once, then pins it to that call
   } = require("../../student-extension/src/network/floatingSession.js");
   const env = mockVS();
   const queued = [];
-  const collector = env
-    .load("workSnapshots.js")
-    .createWorkSnapshots({
-      aiAnalysisAllowed: false,
-      deliveryQueue: { enqueue: (s) => queued.push(s), pending: () => queued },
-    });
+  const collector = env.load("workSnapshots.js").createWorkSnapshots({
+    aiAnalysisAllowed: false,
+    deliveryQueue: { enqueue: (s) => queued.push(s), pending: () => queued },
+  });
   t.after(() => collector.dispose());
   await collector.initialize();
   await waitFor(() => collector.pending().length > 0);

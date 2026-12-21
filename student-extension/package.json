@@ -2,7 +2,7 @@
   "name": "lecture-control-student",
   "displayName": "Lecture Control Student",
   "description": "Lecture Control Tower 수강생 연결 및 조교 호출 확장 프로그램",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "publisher": "lecture-control-local",
   "engines": {
     "vscode": "^1.93.0"
@@ -58,9 +58,10 @@
     "onStartupFinished"
   ],
   "scripts": {
-    "test:transport": "node --test test/transport-import.test.cjs test/agentToolRunner.test.cjs test/workDelivery.test.cjs",
-    "test:notebook": "node --test test/notebook-regression.test.cjs",
-    "test": "node --test test/*.cjs",
+    "test:transport": "node --test \"test/transport/**/*.test.cjs\"",
+    "test:notebook": "node --test test/monitoring/notebook-regression.test.cjs",
+    "test": "node --test \"test/**/*.test.cjs\"",
+    "test:coverage": "node --experimental-test-coverage --test \"test/**/*.test.cjs\"",
     "package": "vsce package"
   },
   "devDependencies": {
@@ -75,5 +76,11 @@
     "@vscode/vsce": {
       "minimatch": "11.0.19"
     }
+  },
+  "dependencies": {
+    "ws": "8.23.4"
+  },
+  "allowScripts": {
+    "@vscode/vsce-sign@2.1.1": true
   }
 }

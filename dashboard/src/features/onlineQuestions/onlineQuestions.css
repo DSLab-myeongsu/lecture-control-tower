@@ -104,7 +104,7 @@
   color: white;
   background: var(--color-primary);
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
 }
 .lct-question-empty {
   display: grid;

@@ -5,7 +5,7 @@ import App from "./App";
 import "./shared/styles/global.css";
 import "./shared/styles/components.css";
 import "./app/layout/layout.css";
-import "./features/seating/dashboard.css";
+import "./features/seating/seating.css";
 import "./features/studentWork/studentWork.css";
 import "./features/helpRequests/helpRequests.css";
 import "./features/activityLogs/activityLogs.css";

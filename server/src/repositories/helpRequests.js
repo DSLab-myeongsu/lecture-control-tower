@@ -34,10 +34,17 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       writeJsonRecords(path, readJson(legacyPath(runId)).slice().reverse());
     }
     const latest = new Map();
-    for (const record of readJsonRecords(path)) latest.set(record.id, record);
+    for (const record of readJsonRecords(path)) {
+      // 단일 변경은 기존 형식, 복수 변경은 하나의 저널 레코드로 재생한다.
+      const changedRequests =
+        record.type === "help_request_batch" ? record.requests : [record];
+      for (const changedRequest of changedRequests)
+        latest.set(changedRequest.id, changedRequest);
+    }
     return [...latest.values()].reverse();
   }
   let requests = [];
+  let requestsById = new Map();
   const pendingRuns = new Set();
   const pendingLinkRuns = new Map();
 
@@ -122,19 +129,34 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
 
   function save(updatedRequests, runId = run.id) {
     if (runRoot) {
-      const previous = new Map(
-        (runId === run.id ? requests : readRequests(runId)).map((item) => [
-          item.id,
-          JSON.stringify(item),
-        ]),
-      );
-      // 변경 버전만 추가하여 기존 호출 이력을 보존한다.
+      const previous =
+        runId === run.id
+          ? requestsById
+          : new Map(readRequests(runId).map((item) => [item.id, item]));
+      // 현재 실행의 불변 레코드는 참조 비교로 직렬화를 생략한다.
+      const changedRequests = [];
       for (const item of updatedRequests.slice().reverse()) {
-        if (previous.get(item.id) !== JSON.stringify(item))
-          appendJsonRecord(requestPath(runId), item);
+        const previousItem = previous.get(item.id);
+        if (previousItem === item) continue;
+        if (
+          !previousItem ||
+          JSON.stringify(previousItem) !== JSON.stringify(item)
+        )
+          changedRequests.push(item);
       }
+      if (changedRequests.length)
+        appendJsonRecord(
+          requestPath(runId),
+          changedRequests.length === 1
+            ? changedRequests[0]
+            : { type: "help_request_batch", requests: changedRequests },
+        );
     }
-    if (runId === run.id) requests = updatedRequests;
+    if (runId === run.id) {
+      requests = updatedRequests;
+      // 저장 성공 이후에만 현재 실행의 ID 인덱스를 갱신한다.
+      for (const item of updatedRequests) requestsById.set(item.id, item);
+    }
     if (updatedRequests.some((request) => request.pendingEvents?.length))
       pendingRuns.add(runId);
     else pendingRuns.delete(runId);
@@ -377,13 +399,16 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     expectedRevision,
     canStart = () => true,
   ) {
-    if (action !== "record" && runId !== run.id)
+    if (runId !== run.id)
       return {
         status: 409,
         error: "이전 실행의 호출 상태는 변경할 수 없습니다.",
       };
     const selectedRequests = requestsFor(runId);
-    const request = selectedRequests?.find((item) => item.id === id);
+    const request =
+      runId === run.id
+        ? requestsById.get(id)
+        : selectedRequests?.find((item) => item.id === id);
     if (!request)
       return { status: 404, error: "호출 내역을 찾을 수 없습니다." };
 

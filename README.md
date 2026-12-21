@@ -2,40 +2,17 @@
 
 Windows 플로팅 버전은 [로컬 실행과 VS Code 연결 안내](floating-client/README.md)를 참고하세요.
 
+테스트 PC에서 `start-capture-test.cmd`를 실행하면 [5175번 설문·평가 관리](http://127.0.0.1:5175/#seminar-admin)에서 세 강의의 설문과 평가를 시험할 수 있어요. 테스트 응답은 별도 파일에 저장돼요.
+
 ## 1. 프로젝트 개요
 
 ### 1.1. 개발 배경 및 목적
 
-### 1.2. 주요 기능
-
-### 1.3. 시스템 구성
+### 1.2. 시스템 구성
 
 ## 2. 주요 기능
 
 ### 2.1. 수강생 및 좌석 관리
-
-### 2.1. 수강생 및 좌석 관리
-
-### 2.1. 수강생 및 좌석 관리
-
-- 공통 접속 코드 기반 수강생 접속 및 세션 관리
-- 온·오프라인 수강생 좌석 분리 및 배치 관리
-- 좌석 추가·삭제 및 배치 편집
-- 수강생 접속 및 실습 상태 실시간 시각화
-- 지수 백오프(Exponential Backoff) 및 지터(Jitter) 기반 자동 재접속
-  - 30초 초과 미응답 시 재접속 대기 전환
-  - 5분간 기존 세션 및 좌석 유지
-  - 재접속 성공 시 기존 세션 및 좌석 복구
-
-<p align="left">
-  <img src="docs/images/connection-state.png" alt="수강생 접속 상태 전이" width="30%">
-</p>
-
-#### 좌석 배치도
-
-<p align="left">
-  <img src="docs/images/seat-layout.png" alt="좌석 배치도" width="80%">
-</p>
 
 ### 2.2. 실습 환경 모니터링
 
@@ -62,31 +39,17 @@ Windows 플로팅 버전은 [로컬 실행과 VS Code 연결 안내](floating-cl
 
 ## 3. 시스템 아키텍처
 
-### 3.1. 전체 아키텍처
+### 3.1. 전체 시스템 구조
 
-### 3.2. 서버
+### 3.2. 통신 구조
 
-### 3.3. 조교 대시보드
-
-### 3.4. VS Code 확장 프로그램
-
-### 3.5. Chrome 확장 프로그램
-
-### 3.6. 데이터 통신 구조
-
-### 3.7. 데이터 저장 구조
+<p align="center">
+  <img src="./docs/images/communication-architecture.png"
+       alt="시스템 통신 구조"
+       width="100%">
+</p>
 
 ## 4. 기술 스택
-
-### 4.1. Frontend
-
-### 4.2. Backend
-
-### 4.3. Extension
-
-### 4.4. AI
-
-### 4.5. Infrastructure
 
 ## 5. 프로젝트 구조
 
@@ -94,132 +57,150 @@ Windows 플로팅 버전은 [로컬 실행과 VS Code 연결 안내](floating-cl
 
 ### 6.1. 사전 요구 사항
 
-| 구분        | 요구 사항                                                   |
-| ----------- | ----------------------------------------------------------- |
-| 서버 운영자 | Node.js v24.22.3 이상, npm, cloudflared, OpenRouter API Key |
-| 조교        | 웹 브라우저                                                 |
-| 수강생      | VS Code 1.93.0 이상                                         |
+| 소프트웨어         | 개발 환경 버전 | 설치 안내                                                                                                    |
+| ------------------ | -------------- | ------------------------------------------------------------------------------------------------------------ |
+| Node.js            | v24.19.0       | [공식 다운로드](https://nodejs.org/)                                                                         |
+| Visual Studio Code | v1.151.0       | [공식 다운로드](https://code.visualstudio.com/)                                                              |
+| cloudflared        | v2026.12.2     | [공식 설치 가이드](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) |
+
+Windows 환경에서 `cloudflared` 설치:
+
+```powershell
+winget install --id Cloudflare.cloudflared --source winget
+```
+
+> 명시된 버전은 프로젝트 개발 환경을 기준으로 함.
 
 ### 6.2. 환경 변수 설정
 
-`server/.env.example`을 복사하여 `server/.env` 파일 생성 후 환경 변수 설정
+`server/.env` 파일에서 강의 정보, 접속 인증 및 AI 분석 환경 설정.
 
 ```dotenv
-HOST=127.0.0.1
-PORT=3000
-TUNNEL_PORT=3001
-DASHBOARD_TUNNEL_PORT=3002
-LECTURE_NAME=Lecture Control Tower
-STUDENT_ACCESS_CODE=
-DASHBOARD_ACCESS_CODE=
+LECTURE_NAME=AI Agent
+STUDENT_ACCESS_CODE=2027-student
+DASHBOARD_ACCESS_CODE=2027-ta
 OPENROUTER_API_KEY=
-OPENROUTER_MODEL=
-OPENROUTER_VERIFICATION_MODEL=
-LOG_LEVEL=info
+OPENROUTER_MODEL=openai/gpt-6-luna
+OPENROUTER_VERIFICATION_MODEL=openai/gpt-5.4
 ```
 
 | 환경 변수                       | 설명                    |
 | ------------------------------- | ----------------------- |
 | `LECTURE_NAME`                  | 강의명                  |
-| `STUDENT_ACCESS_CODE`           | 수강생 공통 접속 코드   |
+| `STUDENT_ACCESS_CODE`           | 수강생 접속 코드        |
 | `DASHBOARD_ACCESS_CODE`         | 조교 대시보드 접속 코드 |
-| `OPENROUTER_API_KEY`            | OpenRouter API 인증 키  |
+| `OPENROUTER_API_KEY`            | OpenRouter API 키       |
 | `OPENROUTER_MODEL`              | 오류 원인 분석 모델     |
-| `OPENROUTER_VERIFICATION_MODEL` | 분석 결과 검증 모델     |
+| `OPENROUTER_VERIFICATION_MODEL` | 오류 원인 검증 모델     |
+
+- 수강생과 조교의 접속 코드는 서로 다른 값으로 설정.
+- AI 기반 오류 원인 분석 기능 사용 시 [OpenRouter API 키](https://openrouter.ai/keys) 발급 필요.
+- 기타 환경 변수는 기본값 사용을 권장하며, 세부 설정은 `server/.env.example` 참조.
 
 ### 6.3. 서버 실행
 
-**① 대시보드 빌드**
+**1. 서버 실행**
 
-프로젝트 루트 디렉터리에서 실행
+프로젝트 루트 디렉터리에서 다음 명령어 실행.
 
-```bash
+```powershell
+cd server
+npm ci
+npm start
+```
+
+**2. Cloudflare Tunnel 실행**
+
+수강생 및 외부 조교의 접속을 위해 각각 별도의 터미널에서 실행.
+
+수강생 전용 Tunnel:
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:3001
+```
+
+조교 전용 Tunnel:
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:3002
+```
+
+| 구분        | 기본 포트 | 용도                           |
+| ----------- | --------- | ------------------------------ |
+| 메인 서버   | `3000`    | 서버 API 및 로컬 대시보드 연동 |
+| 수강생 전용 | `3001`    | 수강생 확장 프로그램 연결      |
+| 조교 전용   | `3002`    | 외부 조교 대시보드 접속        |
+
+> Cloudflare Quick Tunnel의 HTTPS 주소는 Tunnel 재실행 시 변경될 수 있음.
+
+### 6.4. 조교 대시보드 접속
+
+**로컬 접속**
+
+서버가 실행 중인 상태에서 프로젝트 루트 디렉터리를 기준으로 다음 명령어 실행.
+
+```powershell
+cd dashboard
+npm ci
+npm run dev
+```
+
+브라우저에서 `http://localhost:5173` 접속.
+
+**외부 접속**
+
+프로젝트 루트 디렉터리를 기준으로 대시보드 빌드.
+
+```powershell
 cd dashboard
 npm ci
 npm run build
 ```
 
-**② 서버 실행**
+1. 조교 전용 Cloudflare Tunnel의 HTTPS 주소 접속.
+2. `DASHBOARD_ACCESS_CODE`에 설정한 접속 코드 입력.
+3. 조교 대시보드 접속.
 
-```bash
-cd ../server
+### 6.5. VS Code 확장 프로그램 설치 및 실행
+
+**1. 서버 주소 설정**
+
+`student-extension/package.json` 파일에서 `lectureControl.serverUrl`의 `default` 값을 수강생 전용 Cloudflare Tunnel의 HTTPS 주소로 변경.
+
+**2. 확장 프로그램 패키징**
+
+프로젝트 루트 디렉터리에서 다음 명령어 실행.
+
+```powershell
+cd student-extension
 npm ci
-npm start
+npm run package
 ```
 
-**③ 외부 접속 환경 구성**
+생성 파일: `lecture-control-tower-0.0.1.vsix`
 
-각각 별도의 터미널에서 Cloudflare Tunnel 실행
+**3. 확장 프로그램 설치**
 
-```bash
-# 수강생용 Tunnel
-cloudflared tunnel --url http://127.0.0.1:3001
+VS Code 명령 팔레트(`Ctrl + Shift + P`)에서
+`Extensions: Install from VSIX...` 실행 후 생성된 VSIX 파일 선택.
+
+또는 다음 명령어를 통해 설치 가능.
+
+```powershell
+code --install-extension lecture-control-student-0.0.1.vsix
 ```
 
-```bash
-# 조교용 Tunnel
-cloudflared tunnel --url http://127.0.0.1:3002
-```
+**4. 수강생 접속**
 
-외부 접속에는 각 Tunnel에서 발급된 HTTPS 주소 사용
+1. VS Code에서 실습 폴더 열기.
+2. 수강 방식 선택.
+3. 좌석 번호 선택.
+4. 수강생 접속 코드 입력.
+5. 작업 정보 공유 및 외부 AI 분석 동의 여부 선택.
 
-### 6.4. 조교 대시보드 실행
+자동 연결 화면이 표시되지 않는 경우 명령 팔레트에서
+`Lecture Control: Connect` 실행.
 
-1. 웹 브라우저에서 조교용 HTTPS 주소 접속
-2. 사용자 이름(`ta`) 및 `DASHBOARD_ACCESS_CODE` 입력
-3. 좌석 배치 설정 및 강의 운영 시작
+### 6.6. Chrome 확장 프로그램 설치 및 실행
 
-**현재 테스트용 대시보드**
-
-https://composer-ban-huge-silk.trycloudflare.com
-
-### 6.5. VS Code 확장 프로그램 실행
-
-1. VS Code Marketplace에서 `Lecture Control Student` 검색 및 설치
-2. VS Code에서 실습 폴더 열기
-3. 수강 방식, 좌석 번호 및 수강생 공통 접속 코드 입력
-4. 데이터 공유 동의 및 서버 연결
-
-자동 연결 화면이 표시되지 않는 경우 명령 팔레트(`Ctrl+Shift+P`)에서 `Lecture Control: Connect` 실행
-
-**현재 테스트용 수강생 서버**
-
-https://freebsd-anonymous-smallest-defines.trycloudflare.com
-
-> 현재 테스트 환경은 Cloudflare Quick Tunnel 기반으로 운영되며, Tunnel 재실행 시 접속 주소가 변경될 수 있음.
-
-### 6.6. Chrome 확장 프로그램 실행
-
-## 7. 배포
-
-### 7.1. 서버 및 대시보드 배포
-
-### 7.2. 외부 네트워크 연결
-
-### 7.3. VS Code 확장 프로그램 배포
-
-### 7.4. Chrome 확장 프로그램 배포
-
-## 8. 사용 방법
-
-### 8.1. 조교
-
-### 8.2. 오프라인 수강생
-
-### 8.3. 온라인 수강생
-
-## 9. 보안 및 개인정보 보호
-
-### 9.1. 인증 및 접근 제어
-
-### 9.2. 데이터 수집 및 동의
-
-### 9.3. 데이터 전송 및 저장
-
-### 9.4. AI 분석 데이터 보호
-
-## 10. 테스트
-
-## 11. 개발 로드맵
-
-## 12. 라이선스
+추후 작성 예정.

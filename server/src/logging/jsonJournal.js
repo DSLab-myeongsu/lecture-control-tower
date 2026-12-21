@@ -164,6 +164,71 @@ export function appendLargeJsonRecord(filePath, entry) {
 
 // 대용량 저널 처리는 파일별 순서를 유지한 채 이벤트 루프 밖에서 수행한다.
 const pendingWrites = new Map();
+const idleWorkers = [];
+const waitingJobs = [];
+const maxWorkers = 2;
+let workerCount = 0;
+
+// 파일별 순서와 전체 Worker 동시 실행 상한을 함께 유지한다.
+function dispatchJobs() {
+  while (
+    waitingJobs.length &&
+    (idleWorkers.length || workerCount < maxWorkers)
+  ) {
+    const job = waitingJobs.shift();
+    let worker = idleWorkers.pop();
+    if (!worker) {
+      try {
+        worker = new Worker(new URL("./journalWorker.js", import.meta.url));
+        workerCount++;
+      } catch (error) {
+        job.reject(error);
+        continue;
+      }
+    }
+    worker.ref();
+    const cleanup = () => {
+      worker.off("message", onMessage);
+      worker.off("error", onError);
+      worker.off("exit", onExit);
+    };
+    const onMessage = (result) => {
+      cleanup();
+      idleWorkers.push(worker);
+      worker.unref();
+      if (result.ok) job.resolve();
+      else
+        job.reject(
+          Object.assign(new Error(result.message), {
+            code: result.code ?? "JOURNAL_WRITE_FAILED",
+          }),
+        );
+      dispatchJobs();
+    };
+    const onError = (error) => {
+      cleanup();
+      workerCount--;
+      worker.terminate().catch(() => {});
+      job.reject(error);
+      dispatchJobs();
+    };
+    const onExit = () =>
+      onError(
+        Object.assign(new Error("Journal worker exited"), {
+          code: "JOURNAL_WRITE_FAILED",
+        }),
+      );
+    worker.once("message", onMessage);
+    worker.once("error", onError);
+    worker.once("exit", onExit);
+    try {
+      worker.postMessage(job.data);
+    } catch (error) {
+      onError(error);
+    }
+  }
+}
+
 export function appendJsonRecordAsync(filePath, entry, snapshotOptions = null) {
   const previous = pendingWrites.get(filePath) ?? Promise.resolve();
   const operation = previous
@@ -171,30 +236,12 @@ export function appendJsonRecordAsync(filePath, entry, snapshotOptions = null) {
     .then(
       () =>
         new Promise((resolve, reject) => {
-          const worker = new Worker(
-            new URL("./journalWorker.js", import.meta.url),
-            { workerData: { filePath, entry, snapshotOptions } },
-          );
-          let answered = false;
-          worker.once("message", (result) => {
-            answered = true;
-            if (result.ok) resolve();
-            else
-              reject(
-                Object.assign(new Error(result.message), {
-                  code: result.code ?? "JOURNAL_WRITE_FAILED",
-                }),
-              );
+          waitingJobs.push({
+            data: { filePath, entry, snapshotOptions },
+            resolve,
+            reject,
           });
-          worker.once("error", reject);
-          worker.once("exit", (code) => {
-            if (code !== 0 || !answered)
-              reject(
-                Object.assign(new Error("Journal worker exited"), {
-                  code: "JOURNAL_WRITE_FAILED",
-                }),
-              );
-          });
+          dispatchJobs();
         }),
     );
   pendingWrites.set(filePath, operation);

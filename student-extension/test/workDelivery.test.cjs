@@ -53,6 +53,10 @@ function harness(responses, options = {}) {
             };
           },
         };
+      if (name === "./network/realtimeTiming")
+        return require("../src/network/realtimeTiming");
+      if (name === "./network/floatingSession")
+        return { findFloating: async () => null };
       return require(name);
     },
   };

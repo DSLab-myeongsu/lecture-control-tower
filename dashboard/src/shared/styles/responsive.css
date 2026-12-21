@@ -468,3 +468,29 @@
     width: 15px;
   }
 }
+/* 좁은 화면에서도 상태 표시와 설정 버튼의 접근성을 유지한다. */
+@media (max-width: 480px) {
+  .header-brand {
+    flex: 1 1 0;
+  }
+  .header-connection,
+  .lct-analysis-settings-button {
+    flex-shrink: 0;
+  }
+  .lct-question-card {
+    padding: 12px;
+  }
+  .lct-question-actions > button {
+    min-height: 40px;
+  }
+  .lct-question-status {
+    margin-left: 0;
+  }
+}
+@media (max-width: 320px) {
+  .lct-summary.lct-live-summary,
+  .lct-summary:not(.lct-help-summary),
+  .lct-summary.lct-help-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

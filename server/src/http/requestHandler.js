@@ -1,7 +1,13 @@
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { findAnalysisEvent } from "../repositories/studentTelemetry.js";
 import { validTokenLimit } from "../repositories/analysisSettings.js";
 import { createHash } from "node:crypto";
 import { readJson, sendJson, RequestBodyError } from "./json.js";
+import {
+  createAnalysisJobs,
+  validAnalysisJobId,
+} from "../services/analysisJobs.js";
 
 function hasSnapshotConsent(student, snapshotId) {
   return (
@@ -71,7 +77,8 @@ export function createRequestHandler({
 }) {
   let activeAnalyses = 0;
   let activeDetailReads = 0;
-  return async (request, response) => {
+  const analysisJobs = createAnalysisJobs();
+  const handler = async (request, response) => {
     try {
       const url = new URL(request.url, "http://localhost");
       const path = url.pathname;
@@ -234,7 +241,8 @@ export function createRequestHandler({
         }
       }
       if (request.method === "GET" && path === "/api/health") {
-        response.setHeader("X-LCT-Transport", "fetch-sse");
+        response.setHeader("X-LCT-Transport", "http");
+        response.setHeader("X-LCT-Realtime", "websocket");
         return sendJson(response, 200, {
           ok: true,
           service: "lecture-control-tower",
@@ -244,8 +252,28 @@ export function createRequestHandler({
       if (request.method === "GET" && path === "/api/dashboard/logs/runs") {
         return sendJson(response, 200, {
           currentRun: activityLogs.run,
-          runs: activityLogs.listRuns(),
+          runs: [activityLogs.run],
         });
+      }
+      // 대시보드 조회 및 내보내기는 현재 실행으로 제한한다.
+      if (
+        request.method === "GET" &&
+        [
+          "/api/dashboard/logs",
+          "/api/dashboard/logs/export",
+          "/api/dashboard/help-requests",
+        ].includes(path)
+      ) {
+        const requestedRunId = url.searchParams.get("runId");
+        if (requestedRunId && requestedRunId !== activityLogs.run.id)
+          return sendJson(response, 404, {
+            error: "현재 서버 실행만 조회할 수 있습니다.",
+          });
+        if (path !== "/api/dashboard/help-requests") {
+          url.searchParams.delete("lectureName");
+          url.searchParams.delete("lectureId");
+          url.searchParams.delete("search");
+        }
       }
       if (request.method === "GET" && path === "/api/dashboard/logs") {
         return sendJson(
@@ -257,13 +285,15 @@ export function createRequestHandler({
         );
       }
       if (request.method === "GET" && path === "/api/dashboard/logs/export") {
-        const jsonl = activityLogs.exportJsonl(url.searchParams);
+        const chunks = activityLogs.exportJsonlChunks(url.searchParams);
         response.writeHead(200, {
           "Content-Type": "application/x-ndjson; charset=utf-8",
           "Content-Disposition": `attachment; filename=lecture-activity-logs-${activityLogs.selectedRun(url.searchParams).id}.jsonl`,
           "Cache-Control": "no-store",
         });
-        return response.end(jsonl);
+        // 느린 클라이언트의 역압과 연결 종료를 스트림에 위임한다.
+        await pipeline(Readable.from(chunks), response);
+        return;
       }
       if (
         request.method === "GET" &&
@@ -271,7 +301,7 @@ export function createRequestHandler({
       ) {
         return sendJson(response, 200, {
           currentRun: activityLogs.run,
-          runs: helpRequests.listRuns(),
+          runs: [activityLogs.run],
         });
       }
       if (request.method === "GET" && path === "/api/dashboard/help-requests") {
@@ -333,6 +363,32 @@ export function createRequestHandler({
           );
         }
       }
+      if (path === "/api/dashboard/error-analysis/job") {
+        if (request.method === "GET") {
+          const job = analysisJobs.get(url.searchParams.get("jobId"));
+          if (!job)
+            return sendJson(response, 404, {
+              error: "분석 작업을 찾을 수 없습니다.",
+            });
+          if (!job.hasConsent()) {
+            analysisJobs.cancel(url.searchParams.get("jobId"));
+            return sendJson(response, 403, {
+              error: "수강생의 외부 AI 분석 공유 동의가 필요합니다.",
+            });
+          }
+          if (!job.result) return sendJson(response, 202, { state: "running" });
+          response.setHeader("X-LCT-Analysis-State", "completed");
+          return sendJson(response, job.result.status, job.result.body);
+        }
+        if (request.method === "POST") {
+          const { jobId } = await readJson(request, 4096);
+          if (!validAnalysisJobId(jobId))
+            return sendJson(response, 400, { error: "Invalid job ID" });
+          analysisJobs.cancel(jobId);
+          return sendJson(response, 200, { cancelled: true });
+        }
+        return sendJson(response, 405, { error: "Method not allowed" });
+      }
       if (request.method !== "POST")
         return sendJson(response, 404, { error: "Not found" });
       if (path === "/api/dashboard/error-analysis/cancel") {
@@ -351,8 +407,24 @@ export function createRequestHandler({
         return sendJson(response, 200, { cancelled: true });
       }
       if (path === "/api/dashboard/error-analysis") {
-        const { seatId, snapshotId, confirmationToken, refresh } =
+        const { seatId, snapshotId, confirmationToken, refresh, jobId } =
           await readJson(request, 16384);
+        if (jobId !== undefined && !validAnalysisJobId(jobId))
+          return sendJson(response, 400, { error: "Invalid job ID" });
+        if (jobId !== undefined) {
+          const existing = analysisJobs.get(jobId);
+          if (existing) {
+            if (
+              existing.seatId !== seatId ||
+              existing.snapshotId !== snapshotId ||
+              !existing.hasConsent()
+            )
+              return sendJson(response, 409, {
+                error: "분석 작업 정보가 변경되었습니다.",
+              });
+            return sendJson(response, 202, { jobId });
+          }
+        }
         const student = students.get(seatId);
         const snapshotMetadata = student?.workSnapshots?.find(
           (item) => item.id === snapshotId,
@@ -387,11 +459,6 @@ export function createRequestHandler({
           return sendJson(response, 429, {
             error: "AI 분석이 진행 중입니다. 잠시 후 다시 시도하세요.",
           });
-        student.aiInFlight.add(snapshotId);
-        activeAnalyses++;
-        log("info", "ai_analysis_preflight", { seatId, snapshotId });
-        const analysisController = new AbortController();
-        const cancelAnalysis = () => analysisController.abort();
         const sessionId = student.telemetrySessionId;
         // 같은 오류가 미해결이면 이후 저장본 대신 해당 오류 이벤트의 근거를 사용한다.
 
@@ -419,135 +486,170 @@ export function createRequestHandler({
           diagnosableSnapshotId(student) === snapshotId &&
           student.telemetry?.errorEvidenceAt === errorEvidenceAt &&
           student.telemetry?.analysisTargetId === analysisTargetId;
-        // 본문 수신 완료와 연결 종료를 구분하기 위해 응답 수명만 감시한다.
-        response.once("close", cancelAnalysis);
-        if (response.destroyed) cancelAnalysis();
+        const job =
+          jobId === undefined
+            ? null
+            : analysisJobs.start(jobId, {
+                seatId,
+                snapshotId,
+                hasConsent,
+                cancelApproval: (token) =>
+                  errorAnalyzer.cancelApproval?.(token, {
+                    seatId,
+                    snapshotId,
+                    runId: activityLogs.run.id,
+                    sessionId,
+                  }),
+              });
+        if (jobId !== undefined && !job)
+          return sendJson(response, 429, {
+            error: "분석 작업이 많습니다. 잠시 후 다시 시도하세요.",
+          });
+        student.aiInFlight.add(snapshotId);
+        activeAnalyses++;
+        log("info", "ai_analysis_preflight", { seatId, snapshotId });
+        const analysisController = job?.controller ?? new AbortController();
+        const cancelAnalysis = () => analysisController.abort();
+        const reply = (status, body) =>
+          job ? job.finish(status, body) : sendJson(response, status, body);
+        const disconnected = () => !job && response.destroyed;
+        // 동기 구버전만 HTTP 연결 종료에 묶고, 새 작업은 조회 lease로 관리한다.
+        if (!job) {
+          response.once("close", cancelAnalysis);
+          if (response.destroyed) cancelAnalysis();
+        }
         const scopeMonitor = setInterval(() => {
+          analysisJobs.prune();
           if (!isScopeValid()) cancelAnalysis();
         }, 250);
         scopeMonitor.unref();
-        try {
-          const canSend = () =>
-            !analysisController.signal.aborted && isScopeValid();
-          const scopeChanged = () =>
-            sendJson(
-              response,
-              409,
-              hasConsent()
-                ? {
-                    code: "ANALYSIS_SCOPE_CHANGED",
-                    error: "오류 상태가 변경되어 진단을 종료했습니다.",
-                  }
-                : { error: "수강생 연결 또는 공유 상태가 변경되었습니다." },
-            );
-          // 전체 작업 이력 대신 오류 이벤트의 불변 스냅샷만 읽는다.
-
-          let eventSnapshot;
-          if (confirmationToken == null) {
-            const bytes = await telemetryStore.loadDashboardWork(
-              student,
-              eventMetadata.id,
-            );
-            if (!canSend()) return scopeChanged();
-            eventSnapshot = JSON.parse(bytes.toString("utf8"));
-          }
-          const result = await errorAnalyzer.analyze(snapshotMetadata, {
-            seatId,
-            runId: activityLogs.run.id,
-            sessionId,
-            eventSnapshot,
-            expectedEventAt: errorEvidenceAt,
-            getMaxInputTokens: () => analysisSettings.get().maxInputTokens,
-            getMaxTotalInputTokens: () =>
-              analysisSettings.get().maxTotalInputTokens,
-            confirmationToken,
-            canSend,
-            isScopeValid,
-            signal: analysisController.signal,
-            invokeTool: async (name, args, options) => {
-              if (!canSend() || options.signal?.aborted)
-                throw Error("Analysis cancelled");
-              return agentTools.invoke(student, name, args, canSend, options);
-            },
-          });
-          if (response.destroyed || !canSend()) {
-            if (result.budgetWarning)
-              errorAnalyzer.cancelApproval?.(
-                result.budgetWarning.confirmationToken,
-                {
-                  seatId,
-                  snapshotId,
-                  runId: activityLogs.run.id,
-                  sessionId,
-                },
+        const runAnalysis = async () => {
+          try {
+            const canSend = () =>
+              !analysisController.signal.aborted && isScopeValid();
+            const scopeChanged = () =>
+              reply(
+                409,
+                hasConsent()
+                  ? {
+                      code: "ANALYSIS_SCOPE_CHANGED",
+                      error: "오류 상태가 변경되어 진단을 종료했습니다.",
+                    }
+                  : { error: "수강생 연결 또는 공유 상태가 변경되었습니다." },
               );
-            if (response.destroyed) return;
-            return scopeChanged();
-          }
-          if (result.budgetWarning) {
-            const { inputTokens, maxInputTokens } = result.budgetWarning;
-            log("info", "ai_analysis_confirmation_required", {
+            // 전체 작업 이력 대신 오류 이벤트의 불변 스냅샷만 읽는다.
+
+            let eventSnapshot;
+            if (confirmationToken == null) {
+              const bytes = await telemetryStore.loadDashboardWork(
+                student,
+                eventMetadata.id,
+              );
+              if (!canSend()) return scopeChanged();
+              eventSnapshot = JSON.parse(bytes.toString("utf8"));
+            }
+            const result = await errorAnalyzer.analyze(snapshotMetadata, {
+              seatId,
+              runId: activityLogs.run.id,
+              sessionId,
+              eventSnapshot,
+              expectedEventAt: errorEvidenceAt,
+              getMaxInputTokens: () => analysisSettings.get().maxInputTokens,
+              getMaxTotalInputTokens: () =>
+                analysisSettings.get().maxTotalInputTokens,
+              confirmationToken,
+              canSend,
+              isScopeValid,
+              signal: analysisController.signal,
+              invokeTool: async (name, args, options) => {
+                if (!canSend() || options.signal?.aborted)
+                  throw Error("Analysis cancelled");
+                return agentTools.invoke(student, name, args, canSend, options);
+              },
+            });
+            if (disconnected() || !canSend()) {
+              if (result.budgetWarning)
+                errorAnalyzer.cancelApproval?.(
+                  result.budgetWarning.confirmationToken,
+                  {
+                    seatId,
+                    snapshotId,
+                    runId: activityLogs.run.id,
+                    sessionId,
+                  },
+                );
+              if (disconnected()) return;
+              return scopeChanged();
+            }
+            if (result.budgetWarning) {
+              const { inputTokens, maxInputTokens } = result.budgetWarning;
+              log("info", "ai_analysis_confirmation_required", {
+                seatId,
+                snapshotId,
+                inputTokens,
+                maxInputTokens,
+              });
+              return reply(409, result.budgetWarning);
+            }
+            if (result.verificationFailureReason === "model_preflight_failed")
+              return reply(503, {
+                error:
+                  "분석 또는 검증 모델의 사용 가능 여부와 ZDR 경로를 확인할 수 없습니다.",
+                code: "MODEL_PREFLIGHT_FAILED",
+              });
+            const analysis = {
+              ...result,
+              snapshotId,
+              capturedAt: snapshotMetadata.capturedAt,
+              analyzedAt: new Date().toISOString(),
+            };
+            activityLogs.recordAnalysis(student, analysis);
+            notify("activity-logs-changed", {});
+            student.aiResults.set(snapshotId, analysis);
+            notify("work:changed", { seatId });
+            log("info", "ai_analysis_completed", {
               seatId,
               snapshotId,
-              inputTokens,
-              maxInputTokens,
+              analysisId: result.analysisId,
             });
-            return sendJson(response, 409, result.budgetWarning);
-          }
-          if (result.verificationFailureReason === "model_preflight_failed")
-            return sendJson(response, 503, {
-              error:
-                "분석 또는 검증 모델의 사용 가능 여부와 ZDR 경로를 확인할 수 없습니다.",
-              code: "MODEL_PREFLIGHT_FAILED",
+            return reply(200, analysis);
+          } catch (error) {
+            if (disconnected()) return;
+            if (!hasConsent())
+              return reply(409, {
+                error: "수강생 연결 또는 공유 상태가 변경되었습니다.",
+              });
+            if (!isScopeValid())
+              return reply(409, {
+                code: "ANALYSIS_SCOPE_CHANGED",
+                error: "오류 상태가 변경되어 진단을 종료했습니다.",
+              });
+            log("warn", "ai_analysis_failed", {
+              seatId,
+              snapshotId,
+              code: error.code ?? "unknown",
             });
-          const analysis = {
-            ...result,
-            snapshotId,
-            capturedAt: snapshotMetadata.capturedAt,
-            analyzedAt: new Date().toISOString(),
-          };
-          activityLogs.recordAnalysis(student, analysis);
-          notify("activity-logs-changed", {});
-          student.aiResults.set(snapshotId, analysis);
-          notify("work:changed", { seatId });
-          log("info", "ai_analysis_completed", {
-            seatId,
-            snapshotId,
-            analysisId: result.analysisId,
-          });
-          return sendJson(response, 200, analysis);
-        } catch (error) {
-          if (response.destroyed) return;
-          if (!hasConsent())
-            return sendJson(response, 409, {
-              error: "수강생 연결 또는 공유 상태가 변경되었습니다.",
-            });
-          if (!isScopeValid())
-            return sendJson(response, 409, {
-              code: "ANALYSIS_SCOPE_CHANGED",
-              error: "오류 상태가 변경되어 진단을 종료했습니다.",
-            });
-          log("warn", "ai_analysis_failed", {
-            seatId,
-            snapshotId,
-            code: error.code ?? "unknown",
-          });
-          return sendJson(
-            response,
-            error.code === "approval_expired" ? 409 : 502,
-            {
+            return reply(error.code === "approval_expired" ? 409 : 502, {
               error:
                 error.publicMessage ??
                 "AI 분석에 실패했습니다. 서버 설정을 확인하고 다시 시도하세요.",
-            },
+            });
+          } finally {
+            clearInterval(scopeMonitor);
+            if (!job) response.removeListener("close", cancelAnalysis);
+            cancelAnalysis();
+            student.aiInFlight.delete(snapshotId);
+            activeAnalyses--;
+          }
+        };
+        if (job) {
+          void runAnalysis().catch(() =>
+            job.finish(500, { error: "AI 분석 실패" }),
           );
-        } finally {
-          clearInterval(scopeMonitor);
-          response.removeListener("close", cancelAnalysis);
-          cancelAnalysis();
-          student.aiInFlight.delete(snapshotId);
-          activeAnalyses--;
+          sendJson(response, 202, { jobId });
+          return;
         }
+        return await runAnalysis();
       }
       return sendJson(response, 404, { error: "Not found" });
     } catch (error) {
@@ -570,4 +672,7 @@ export function createRequestHandler({
       } else response.end();
     }
   };
+  handler.prune = () => analysisJobs.prune();
+  handler.close = () => analysisJobs.close();
+  return handler;
 }

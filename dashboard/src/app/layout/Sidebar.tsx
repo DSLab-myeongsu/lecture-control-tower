@@ -1,6 +1,10 @@
 import { Fragment } from "react";
 import illustration from "./helper.svg";
-import { NAVIGATION_ITEMS, type NavigationId } from "../navigation";
+import {
+  isSeminarAdminAvailable,
+  NAVIGATION_ITEMS,
+  type NavigationId,
+} from "../navigation";
 
 interface SidebarProps {
   activeMenu: NavigationId;
@@ -23,6 +27,12 @@ export default function Sidebar({
 
       <nav className="sidebar-navigation" aria-label="주 메뉴">
         {NAVIGATION_ITEMS.map((menuItem) => {
+          if (
+            menuItem.id === "seminar-admin" &&
+            !isSeminarAdminAvailable(window.location.origin)
+          )
+            return null;
+
           const MenuIcon = menuItem.icon;
           const isActive = activeMenu === menuItem.id;
           const isHelpMenu = menuItem.id === "help-requests";
