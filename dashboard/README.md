@@ -6,6 +6,18 @@ React + TypeScript + Vite 기반 조교 대시보드입니다. 루트 README의 
 
 일반 조회 및 변경 요청은 내장 Fetch를 사용한다. `/api/dashboard/socket`으로 WebSocket 상태·알림을 수신하며, 실패 시 `/api/dashboard/poll`을 사용한다. 초기 상태를 모두 수신한 뒤 WebSocket으로 복귀하며, 연결 장애 시 지수 백오프와 지터를 적용한다. 전체 초기 상태 이후 변경·삭제된 수강생 상태만 수신한다. 화면 공유는 HTTP 시그널링과 공용 STUN 기반 WebRTC P2P를 사용하며, 연결별 ID 및 양측 지원 시 Trickle ICE를 적용한다. 직접 연결이 제한된 네트워크에서는 화면 공유가 실패할 수 있다.
 
+## 설문·평가 관리
+
+같은 PC에서 세미나 관리자 서버를 실행하고 [로컬 대시보드](http://localhost:5173/#seminar-admin)의 왼쪽 메뉴에서 **설문·평가 관리**를 엽니다. 응답 조회, CSV 다운로드 및 보고서 화면은 `ai_seminar/data/responses.sqlite3`를 사용합니다.
+
+저장소 루트에서 다음 명령으로 관리자 서버만 실행합니다.
+
+```powershell
+python .\ai_seminar\app.py --admin-only
+```
+
+대시보드용 관리자 화면은 로컬 포트 `8004`에서 실행되며 기존 세미나 서버와 함께 실행할 수 있습니다. 보고서를 인쇄하려면 **관리자 사이트 새 탭에서 열기**를 사용합니다.
+
 ## 외부 조교 접속
 
 서버 PC에서 `npm ci` 및 `npm run build`로 `dist/` 생성. 서버의 조교 전용 포트(기본 예시 3002)가 빌드 결과와 조교 API를 같은 Origin에서 제공한다. 조교별 PC에 개발 서버를 띄우지 않고 동일 HTTPS Tunnel 주소로 접속한다. 로컬·외부 주소 모두 WebSocket 우선 및 HTTP Polling 대체 방식으로 동작한다.
