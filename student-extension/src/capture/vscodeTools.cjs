@@ -153,4 +153,27 @@ function validateCall(name, args) {
     })
   );
 }
-module.exports = { tools, validateCall };
+// 전체 파일 조회는 대시보드 전용이며 Agent Tool 스키마에는 노출하지 않는다.
+function validateDashboardSourceCall(name, args) {
+  if (name !== "read_source_file" || !args || typeof args !== "object")
+    return false;
+  const {
+    dashboardOffset,
+    dashboardVersion,
+    dashboardWorkspaceRoot,
+    ...sourceArgs
+  } = args;
+  return (
+    validateCall(name, sourceArgs) &&
+    Number.isSafeInteger(dashboardOffset) &&
+    dashboardOffset >= 0 &&
+    (dashboardWorkspaceRoot === undefined ||
+      (typeof dashboardWorkspaceRoot === "string" &&
+        /^[a-f0-9]{64}$/.test(dashboardWorkspaceRoot))) &&
+    (dashboardOffset === 0
+      ? dashboardVersion === undefined
+      : typeof dashboardVersion === "string" &&
+        /^[a-f0-9]{64}$/.test(dashboardVersion))
+  );
+}
+module.exports = { tools, validateCall, validateDashboardSourceCall };

@@ -1,3 +1,7 @@
+const {
+  actions: realtimeActions,
+  requestRealtime,
+} = require("./network/realtimeRpc");
 const vscode = require("vscode");
 const { randomUUID } = require("node:crypto");
 const { performance } = require("node:perf_hooks");
@@ -331,20 +335,30 @@ async function sendRequest(session, action, extra = {}, options = {}) {
         throw Object.assign(Error("Request deadline expired"), {
           code: "ETIMEDOUT",
         });
-      const response = await requestJson(
-        `${session.serverUrl}/api/student/${action}`,
-        {
-          method: "POST",
-          headers,
-          body: payload,
-          timeoutMs: Math.min(
-            timeoutMs,
-            options.timeoutMs ?? Infinity,
-            remainingMs,
-          ),
-          signal,
-        },
-      );
+      const socket = session.realtimeSocket;
+      const response =
+        socket?.readyState === 1 &&
+        session.realtimeRpc &&
+        realtimeActions.has(action) &&
+        Buffer.byteLength(payload) <= 2 * 1024 * 1024
+          ? await requestRealtime(
+              socket,
+              action,
+              payload,
+              Math.min(timeoutMs, options.timeoutMs ?? Infinity, remainingMs),
+              signal,
+            )
+          : await requestJson(`${session.serverUrl}/api/student/${action}`, {
+              method: "POST",
+              headers,
+              body: payload,
+              timeoutMs: Math.min(
+                timeoutMs,
+                options.timeoutMs ?? Infinity,
+                remainingMs,
+              ),
+              signal,
+            });
       let data;
       try {
         data = await response.json();
@@ -395,11 +409,12 @@ async function sendRequest(session, action, extra = {}, options = {}) {
   }
 }
 
-// WebSocket은 알림만 전달하며, 업무 데이터는 인증된 HTTP 요청으로 조회한다.
+// 실시간 업무는 WebSocket을 우선하고 연결 장애 시 HTTP를 사용한다.
 function stopRealtimeSocket(session) {
   const socket = session.realtimeSocket;
   session.realtimeSocket = null;
   session.adaptiveHeartbeat = false;
+  session.realtimeRpc = false;
   clearTimeout(session.realtimeIdleTimer);
   socket?.terminate();
 }
@@ -418,7 +433,7 @@ function ensureRealtimeSocket(session) {
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(url, {
     handshakeTimeout: 5000,
-    maxPayload: 1024,
+    maxPayload: 4 * 1024 * 1024,
     followRedirects: false,
     rejectUnauthorized: true,
     headers: {
@@ -459,6 +474,7 @@ function ensureRealtimeSocket(session) {
       return;
     }
     if (message.event !== "wake") return;
+    if (message.rpc === true) session.realtimeRpc = true;
     resetIdleTimer();
     session.realtimeFailures = 0;
     // 서버가 조교 요청 알림을 지원한다고 명시한 경우에만 주기를 완화한다.

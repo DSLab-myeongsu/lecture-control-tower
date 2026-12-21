@@ -7,15 +7,20 @@ const {
   notebookLocationsForWorkspace,
   activeUri,
 } = require("./evidence");
-const { validateCall } = require("./vscodeTools.cjs");
+const { savedNotebookPreview } = require("./savedNotebookPreview");
+const {
+  validateCall,
+  validateDashboardSourceCall,
+} = require("./vscodeTools.cjs");
 const {
   createTerminalOutputCapture,
   compactTerminalOutput,
 } = require("./terminalEvidence.cjs");
 const excluded =
-  /(?:^|\/)(?:node_modules|\.venv|venv|\.git|\.ssh|\.aws|\.vscode|\.idea|dist|build|__pycache__|\.env(?:\.[^/]*)?|[^/]*(?:credential|secret|token|password|private[_-]?key)[^/]*)(?:\/|$)|\.(?:pem|key|pfx|p12|lock)$/i;
+  /(?:^|\/)(?:node_modules|\.venv|venv|\.git|\.ssh|\.aws|\.vscode|\.idea|dist|build|__pycache__|\.ipynb_checkpoints|\.env(?:\.[^/]*)?|[^/]*(?:credential|secret|token|password|private[_-]?key)[^/]*)(?:\/|$)|\.(?:pem|key|pfx|p12|lock)$/i;
 const source =
   /\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|java|c|cpp|h|hpp|cs|go|rs|rb|php|swift|kt|scala|r|sql|html|css|vue|svelte|sh|ps1|json|toml|yaml|yml|xml|md|txt|cfg|ipynb)$/i;
+const MAX_PROJECT_FILE_PATHS = 2001;
 const excludeGlob =
   "**/{node_modules,.venv,venv,.git,.ssh,.aws,.vscode,.idea,dist,build,__pycache__,.ipynb_checkpoints}/**";
 const clean = (value) => redactContent(value).slice(0, 24000);
@@ -179,11 +184,15 @@ async function listFiles(signal) {
     const uris = await vscode.workspace.findFiles(
       "**/*",
       excludeGlob,
-      2001,
+      MAX_PROJECT_FILE_PATHS,
       cancellation?.token,
     );
     signal?.throwIfAborted();
-    return uris.filter((uri) => relativeFile(uri));
+    // 제외 경로를 제거하기 전에 검색 한도 도달 여부를 보존한다.
+    return {
+      files: uris.filter((uri) => relativeFile(uri)),
+      searchLimited: uris.length >= MAX_PROJECT_FILE_PATHS,
+    };
   } finally {
     signal?.removeEventListener("abort", cancel);
     cancellation?.dispose();
@@ -210,6 +219,8 @@ function createOfficialEvidence({
   onDebugError = () => {},
   onTaskError = () => {},
   onRuntimeStatusChange = () => {},
+  onWorkspaceFileChanged = () => {},
+  onWorkspaceStructureChanged = () => {},
 } = {}) {
   const subscriptions = [],
     terminals = new Map(),
@@ -622,13 +633,60 @@ function createOfficialEvidence({
     terminalOutputCache = new WeakMap();
 
   const closedSourceCache = new Map();
+  const notebookIdentities = new WeakMap();
+  const fullReads = new Map();
+
+  function notebookVersion(notebook) {
+    if (!notebookIdentities.has(notebook))
+      notebookIdentities.set(notebook, randomUUID());
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          notebookIdentities.get(notebook),
+          notebook.version,
+          ...notebook
+            .getCells()
+            .map((cell) => cell.document.version ?? cell.document.getText()),
+        ]),
+      )
+      .digest("hex");
+  }
+
+  function fullChunk(args, content, format, uri, contentVersion, knownVersion) {
+    const version =
+      knownVersion ?? createHash("sha256").update(content).digest("hex");
+    const result = dashboardSourceChunk(
+      args,
+      content,
+      format,
+      version,
+      contentVersion ?? version,
+    );
+    if (result.nextOffset !== null) {
+      // 전송 중 동일 버전의 본문을 재사용하고 마지막 조각 또는 만료 시 해제한다.
+      const key = JSON.stringify([args.file, version]);
+      if (!fullReads.has(key) && fullReads.size >= 4) {
+        const oldest = fullReads.keys().next().value;
+        clearTimeout(fullReads.get(oldest).timer);
+        fullReads.delete(oldest);
+      }
+      clearTimeout(fullReads.get(key)?.timer);
+      const timer = setTimeout(() => fullReads.delete(key), 120000);
+      timer.unref?.();
+      fullReads.set(key, { content, format, uri, contentVersion, timer });
+    } else {
+      const key = JSON.stringify([args.file, version]);
+      clearTimeout(fullReads.get(key)?.timer);
+      fullReads.delete(key);
+    }
+    return result;
+  }
   let closedSourceBytes = 0;
   function clearClosedSources() {
     closedSourceCache.clear();
     closedSourceBytes = 0;
   }
-  let dashboardDiagnostics = null,
-    projectPage = null,
+  let projectPage = null,
     projectGeneration = 0;
   let fileChangeGeneration = 0;
   const getProjectGeneration = () => projectGeneration;
@@ -647,11 +705,19 @@ function createOfficialEvidence({
   if (watcher) {
     subscriptions.push(watcher);
     listen(watcher.onDidCreate, (uri) => {
-      if (relativeFile(uri)) invalidateProject();
+      if (!relativeFile(uri)) return;
+      invalidateProject();
+      onWorkspaceStructureChanged(uri, false);
     });
-    listen(watcher.onDidDelete, () => invalidateProject());
+    listen(watcher.onDidDelete, (uri) => {
+      if (!relativeFile(uri)) return;
+      invalidateProject();
+      onWorkspaceStructureChanged(uri, true);
+    });
 
     listen(watcher.onDidChange, (uri) => {
+      const file = relativeFile(uri);
+      if (file) onWorkspaceFileChanged(file);
       fileChangeGeneration++;
       for (const [key, entry] of closedSourceCache) {
         if (JSON.parse(key)[0] !== uri.toString()) continue;
@@ -660,10 +726,55 @@ function createOfficialEvidence({
       }
     });
   }
+  // VS Code 파일 작업은 파일 시스템 감시 이벤트보다 먼저 도착할 수 있다.
+  for (const event of [
+    vscode.workspace.onDidCreateFiles,
+    vscode.workspace.onDidDeleteFiles,
+    vscode.workspace.onDidRenameFiles,
+  ])
+    listen(event, invalidateProject);
   listen(vscode.workspace.onDidChangeWorkspaceFolders, () => {
     invalidateProject();
-    dashboardDiagnostics = null;
   });
+  async function dashboardProjectFolders(signal, onProgress = () => {}) {
+    const folders = [];
+    let limited = false;
+    if (!vscode.workspace.fs.readDirectory) return { folders, limited };
+    const pending = [...(vscode.workspace.workspaceFolders ?? [])].map(
+      (folder) => folder.uri,
+    );
+    // 빈 폴더도 표시하되 심볼릭 링크 및 제외 경로는 탐색하지 않는다.
+    while (pending.length) {
+      signal?.throwIfAborted();
+      const directory = pending.pop();
+      try {
+        if (
+          (await vscode.workspace.fs.stat(directory)).type !==
+          vscode.FileType.Directory
+        )
+          continue;
+        const entries = await vscode.workspace.fs.readDirectory(directory);
+        signal?.throwIfAborted();
+        for (const [name, type] of entries) {
+          if (
+            type !== vscode.FileType.Directory ||
+            name === ".ipynb_checkpoints"
+          )
+            continue;
+          const uri = vscode.Uri.joinPath(directory, name);
+          const file = relativeFile(uri);
+          if (!file) continue;
+          if (folders.length >= 2000) return { folders, limited: true };
+          folders.push(file);
+          onProgress([file]);
+          pending.push(uri);
+        }
+      } catch {
+        limited = true;
+      }
+    }
+    return { folders, limited };
+  }
   function versionedResult(cache, document, key, build) {
     if (!Number.isInteger(document?.version)) return build();
     let entry = cache.get(document);
@@ -677,35 +788,15 @@ function createOfficialEvidence({
     }
     return entry.values.get(key);
   }
-  function dashboardDiagnosticItems(changedUris) {
+  function dashboardDiagnosticItems() {
     const notebookLocations = notebookLocationsForWorkspace();
-    if (!dashboardDiagnostics || !Array.isArray(changedUris)) {
-      dashboardDiagnostics = new Map(
-        vscode.languages
-          .getDiagnostics()
-          .map(([uri, entries]) => [
-            uri.toString(),
-            diagnosticsForWorkspace(
-              fileName,
-              [[uri, entries]],
-              true,
-              notebookLocations,
-            ),
-          ]),
-      );
-    } else {
-      for (const uri of changedUris) {
-        const items = diagnosticsForWorkspace(
-          fileName,
-          [[uri, vscode.languages.getDiagnostics(uri)]],
-          true,
-          notebookLocations,
-        );
-        if (items.length) dashboardDiagnostics.set(uri.toString(), items);
-        else dashboardDiagnostics.delete(uri.toString());
-      }
-    }
-    return [...dashboardDiagnostics.values()].flat();
+    // Notebook 셀 매핑 변경과 전체 진단 목록을 함께 반영한다.
+    return diagnosticsForWorkspace(
+      fileName,
+      vscode.languages.getDiagnostics(),
+      true,
+      notebookLocations,
+    );
   }
   function dashboardTerminalOutput(record) {
     const cached = terminalOutputCache.get(record);
@@ -820,9 +911,9 @@ function createOfficialEvidence({
       initial,
       initialErrorExecution: renderErrorExecution(),
       coverage,
-      async complete() {
+      async complete(signal) {
         if (pending.size) {
-          let timeout;
+          let timeout, onAbort;
           try {
             await Promise.race([
               Promise.all(
@@ -830,10 +921,14 @@ function createOfficialEvidence({
               ),
               new Promise((resolve) => {
                 timeout = setTimeout(resolve, 3000);
+                onAbort = resolve;
+                if (signal?.aborted) resolve();
+                else signal?.addEventListener("abort", onAbort, { once: true });
               }),
             ]);
           } finally {
             clearTimeout(timeout);
+            if (onAbort) signal?.removeEventListener("abort", onAbort);
           }
           for (const [frozen, { record }] of pending)
             frozen.output = record.output;
@@ -910,7 +1005,7 @@ function createOfficialEvidence({
   function currentEditor(dashboard) {
     const editor = vscode.window.activeTextEditor;
     return {
-      file: fileName(activeUri()),
+      file: dashboard ? relativeFile(activeUri()) : fileName(activeUri()),
       ...(dashboard ? {} : { language: editor?.document.languageId ?? null }),
       line:
         editor?.selection?.active?.line != null
@@ -928,13 +1023,13 @@ function createOfficialEvidence({
   }
   function diagnosticResult(
     args = {},
-    { dashboard = false, detectErrors = false, changedUris } = {},
+    { dashboard = false, detectErrors = false } = {},
   ) {
     if (disposed || !vscode.workspace.isTrusted)
       throw Error("Workspace unavailable");
     const items = (
       dashboard && detectErrors
-        ? dashboardDiagnosticItems(changedUris)
+        ? dashboardDiagnosticItems()
         : diagnostics(dashboard)
     )
       .filter((item) => !args.file || item.file === args.file)
@@ -986,6 +1081,10 @@ function createOfficialEvidence({
       changedUris,
       detectErrors = false,
       capturedBefore,
+      fullSource = false,
+      notebookErrorCells = [],
+      skipProjectFolders = false,
+      onProjectProgress = () => {},
     } = {},
   ) {
     signal?.throwIfAborted();
@@ -997,7 +1096,11 @@ function createOfficialEvidence({
       Number.isSafeInteger(args?.offset) &&
       args.offset > 2000 &&
       validateCall(name, { ...args, offset: 0 });
-    if (!validateCall(name, args) && !extendedNotebookPage)
+    if (
+      !validateCall(name, args) &&
+      !extendedNotebookPage &&
+      !(dashboard && fullSource && validateDashboardSourceCall(name, args))
+    )
       throw Error("Invalid tool or arguments");
     switch (name) {
       case "get_workspace_info":
@@ -1036,20 +1139,27 @@ function createOfficialEvidence({
         const useCache = dashboard && watcher;
         const generation = projectGeneration;
 
-        let files =
+        let listing =
           useCache && projectPage && Date.now() - projectPage.at < 30000
-            ? projectPage.files
+            ? projectPage
             : null;
-        if (!files) {
-          files = (await listFiles(signal)).sort((a, b) =>
-            relativeFile(a).localeCompare(relativeFile(b)),
-          );
+        if (!listing) {
+          const result = await listFiles(signal);
+          listing = {
+            at: Date.now(),
+            files: result.files.sort((a, b) =>
+              relativeFile(a).localeCompare(relativeFile(b)),
+            ),
+            searchLimited: result.searchLimited,
+          };
           if (useCache && generation === projectGeneration)
-            projectPage = { at: Date.now(), files };
+            projectPage = listing;
         }
+        const { files, searchLimited } = listing;
         const offset = args.offset ?? 0,
           pageSize = dashboard ? 400 : 200;
         const page = [];
+        let verificationIncomplete = false;
 
         const candidates = files.slice(offset, offset + pageSize);
         for (let index = 0; index < candidates.length; index += 8) {
@@ -1059,17 +1169,40 @@ function createOfficialEvidence({
               try {
                 return (await verifiedFile(uri)) ? relativeFile(uri) : null;
               } catch {
+                verificationIncomplete = true;
                 return null;
               }
             }),
           );
-          page.push(...verified.filter(Boolean));
+          const verifiedPaths = verified.filter(Boolean);
+          page.push(...verifiedPaths);
+          if (dashboard) onProjectProgress(verifiedPaths);
+        }
+        let directoryListing = null;
+        if (dashboard && offset === 0 && !skipProjectFolders) {
+          directoryListing =
+            useCache && projectPage?.files === files
+              ? projectPage.directoryListing
+              : null;
+          if (!directoryListing) {
+            directoryListing = await dashboardProjectFolders(signal);
+            if (
+              useCache &&
+              projectPage?.files === files &&
+              !directoryListing.limited
+            )
+              projectPage.directoryListing = directoryListing;
+          }
         }
         return {
           files: page,
+          ...(directoryListing ? { folders: directoryListing.folders } : {}),
           nextOffset:
             offset + pageSize < files.length ? offset + pageSize : null,
-          searchLimited: files.length >= 2000,
+          searchLimited:
+            searchLimited ||
+            verificationIncomplete ||
+            directoryListing?.limited === true,
         };
       }
       case "read_source_file": {
@@ -1087,9 +1220,89 @@ function createOfficialEvidence({
           throw Error(
             "Unsupported file; use get_notebook_cells for open notebooks",
           );
+        if (fullSource && args.dashboardOffset > 0) {
+          const cached = fullReads.get(
+            JSON.stringify([args.file, args.dashboardVersion]),
+          );
+          if (cached && (await verifiedFile(cached.uri))) {
+            signal?.throwIfAborted();
+            return fullChunk(
+              args,
+              cached.content,
+              cached.format,
+              cached.uri,
+              cached.contentVersion,
+              args.dashboardVersion,
+            );
+          }
+        }
         const observedFileGeneration = fileChangeGeneration;
+        const liveNotebook =
+          fullSource &&
+          (vscode.workspace.notebookDocuments ?? []).find(
+            (notebook) => fileName(notebook.uri) === args.file,
+          );
+        if (liveNotebook) {
+          // 열린 노트북은 저장 파일이 아니라 현재 셀과 실행 결과를 조회한다.
+          const contentVersion = notebookVersion(liveNotebook);
+          const cells = liveNotebook.getCells().map((cell) => ({
+            index: cell.index,
+            kind: cell.kind,
+            document: {
+              languageId: cell.document.languageId,
+              source: redactContent(cell.document.getText()),
+            },
+            executionSummary: cell.executionSummary ?? null,
+            outputs: (cell.outputs ?? [])
+              .map((output) => ({
+                items: output.items.flatMap((item) => {
+                  if (/^image\/(png|jpeg|gif|webp)$/.test(item.mime))
+                    return [
+                      {
+                        mime: item.mime,
+                        encoding: "base64",
+                        data: Buffer.from(item.data).toString("base64"),
+                      },
+                    ];
+                  if (
+                    /^(text\/|application\/(json|x\.notebook\.stream\.(stdout|stderr)|vnd\.code\.notebook\.(stdout|stderr|error)))/.test(
+                      item.mime,
+                    )
+                  )
+                    return [
+                      {
+                        mime: item.mime,
+                        encoding: "utf8",
+                        data: redactContent(
+                          Buffer.from(item.data).toString("utf8"),
+                        ),
+                      },
+                    ];
+                  return [];
+                }),
+              }))
+              .filter((output) => output.items.length),
+          }));
+          const content = JSON.stringify({
+            file: args.file,
+            totalCells: liveNotebook.cellCount,
+            cells,
+          });
+          if (!(await verifiedFile(liveNotebook.uri)))
+            throw Error("Notebook unavailable");
+          signal?.throwIfAborted();
+          return fullChunk(
+            args,
+            content,
+            "notebook",
+            liveNotebook.uri,
+            contentVersion,
+          );
+        }
         const doc = vscode.workspace.textDocuments.find(
-          (doc) => fileName(doc.uri) === args.file,
+          (doc) =>
+            (dashboard ? relativeFile(doc.uri) : fileName(doc.uri)) ===
+            args.file,
         );
         const buildSource = (text) => {
           signal?.throwIfAborted();
@@ -1097,7 +1310,41 @@ function createOfficialEvidence({
           const lines = text.split(/\r?\n/);
 
           if (dashboard) {
-            const content = redactContent(text).replace(/\r\n/g, "\n");
+            let content = redactContent(text).replace(/\r\n/g, "\n");
+            if (/\.ipynb$/i.test(args.file)) {
+              // JSON 구조를 보존하면서 Notebook 문자열 및 민감 필드를 마스킹한다.
+              let notebook;
+              try {
+                notebook = JSON.parse(text);
+              } catch {
+                throw Error("Invalid saved notebook");
+              }
+              if (!Array.isArray(notebook?.cells))
+                throw Error("Invalid saved notebook");
+              content = JSON.stringify(notebook, (key, value) =>
+                /^(?:api[_ -]?key|password|passwd|secret|token|authorization|client[_-]?secret|access[_-]?key)$/i.test(
+                  key,
+                )
+                  ? "[REDACTED]"
+                  : typeof value === "string"
+                    ? redactContent(value)
+                    : value,
+              );
+            }
+            if (fullSource) return fullChunk(args, content, "text", uri);
+            const contentVersion = createHash("sha256")
+              .update(content)
+              .digest("hex");
+            if (/\.ipynb$/i.test(args.file)) {
+              const notebook = savedNotebookPreview(
+                args.file,
+                content,
+                contentVersion,
+                notebookErrorCells,
+              );
+              if (!notebook) throw Error("Notebook preview unavailable");
+              return { file: args.file, notebook };
+            }
             const maxSourceLength = 1024 * 1024;
 
             const startLine =
@@ -1117,6 +1364,7 @@ function createOfficialEvidence({
               totalLines: lines.length,
               content: selected.slice(0, maxSourceLength),
               truncated: startLine > 1 || selected.length > maxSourceLength,
+              contentVersion,
             };
           }
           const start = args.startLine ?? 1,
@@ -1138,7 +1386,7 @@ function createOfficialEvidence({
         // 경로 검증 전에 해당 버전의 마스킹된 편집기 내용을 고정한다.
 
         const capturedSource =
-          dashboard && doc
+          dashboard && doc && !fullSource
             ? versionedResult(
                 sourceCache,
                 doc,
@@ -1184,7 +1432,10 @@ function createOfficialEvidence({
             !Number.isFinite(beforeRead.ctime))
         )
           throw Error("File timestamps unavailable at snapshot trigger");
-        if (beforeRead?.size > 1024 * 1024)
+        if (
+          !fullSource &&
+          beforeRead?.size > (dashboard ? 16 : 1) * 1024 * 1024
+        )
           throw Error("File exceeds read limit");
         if (
           dashboard &&
@@ -1195,10 +1446,14 @@ function createOfficialEvidence({
         )
           throw Error("File changed after snapshot trigger");
         signal?.throwIfAborted();
-        if (doc) return dashboard ? capturedSource : buildSource(doc.getText());
+        if (doc)
+          return dashboard && !fullSource
+            ? capturedSource
+            : buildSource(doc.getText());
         const cacheKey = JSON.stringify([uri.toString(), args.startLine ?? 1]);
         const cacheable =
           dashboard &&
+          !fullSource &&
           watcher &&
           Number.isFinite(beforeRead.mtime) &&
           Number.isFinite(beforeRead.ctime);
@@ -1490,6 +1745,7 @@ function createOfficialEvidence({
           return {
             file: args.file,
             cellCount: notebook.cellCount,
+            ...(dashboard ? { contentVersion: notebookVersion(notebook) } : {}),
             cells,
             nextOffset:
               offset + pageSize < notebook.cellCount ? offset + pageSize : null,
@@ -1501,7 +1757,7 @@ function createOfficialEvidence({
             ? versionedResult(
                 notebookCache,
                 notebook,
-                `${name}:${offset}`,
+                `${name}:${offset}:${notebookVersion(notebook)}`,
                 buildPage,
               )
             : buildPage()
@@ -1592,6 +1848,23 @@ function createOfficialEvidence({
   return {
     invoke,
     getProjectGeneration,
+    async captureDashboardFolders(signal, onProgress) {
+      const generation = projectGeneration;
+      const cached = projectPage?.directoryListing;
+      if (watcher && cached && Date.now() - projectPage.at < 30000) {
+        onProgress?.(cached.folders);
+        return cached;
+      }
+      const result = await dashboardProjectFolders(signal, onProgress);
+      if (
+        watcher &&
+        projectPage &&
+        generation === projectGeneration &&
+        !result.limited
+      )
+        projectPage.directoryListing = result;
+      return result;
+    },
     dashboardOpenDocuments: () => ({
       tabs: [
         ...new Set([fileName(activeUri()), ...openFiles()].filter(Boolean)),
@@ -1608,6 +1881,8 @@ function createOfficialEvidence({
     terminalCoverage,
     dispose() {
       disposed = true;
+      for (const entry of fullReads.values()) clearTimeout(entry.timer);
+      fullReads.clear();
       for (const subscription of subscriptions) subscription.dispose();
       terminals.clear();
       terminalHistory.clear();
@@ -1621,4 +1896,29 @@ function createOfficialEvidence({
     },
   };
 }
-module.exports = { createOfficialEvidence, fileName };
+// 전송 단위만 제한하고 파일 전체 크기는 제한하지 않는다. 모든 조각은 동일 버전이어야 한다.
+function dashboardSourceChunk(args, content, format, version, contentVersion) {
+  const offset = args.dashboardOffset;
+  if (
+    offset > content.length ||
+    (offset > 0 && args.dashboardVersion !== version)
+  )
+    throw Error("File changed during full read");
+  let end = Math.min(content.length, offset + 64000);
+  let result;
+  do {
+    result = {
+      file: args.file,
+      format,
+      version,
+      contentVersion,
+      offset,
+      content: content.slice(offset, end),
+      nextOffset: end < content.length ? end : null,
+    };
+    if (Buffer.byteLength(JSON.stringify(result)) <= 85000) return result;
+    end = offset + Math.floor((end - offset) / 2);
+  } while (end > offset);
+  throw Error("Unable to encode file chunk");
+}
+module.exports = { createOfficialEvidence, fileName, relativeFile };

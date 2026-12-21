@@ -453,9 +453,14 @@ test("stalled completed execution is bounded and marked partial rather than borr
   };
   state.events.start({ terminal, execution });
   await waitFor(() => release);
+  const startedAt = Date.now();
   state.events.end({ terminal, execution, exitCode: 1 });
-  await waitFor(() => collector.pending().length, 4500);
+  await waitFor(() => collector.pending().length, 2800);
   const snapshot = collector.pending()[0];
+  assert.ok(
+    Date.now() - startedAt < 2800,
+    "urgent core collection must not wait 3 seconds for terminal output",
+  );
   assert.equal(snapshot.collectionStatus, "partial");
   assert.match(snapshot.terminalExecutions[0].output, /partial traceback/);
   release();
@@ -581,11 +586,23 @@ test("source file limit reports partial evidence", async () => {
       })),
     },
   ];
+  state.setDiagnostics(
+    state.vscode.workspace.textDocuments.map((document) => [
+      document.uri,
+      [
+        {
+          severity: 0,
+          message: "existing error",
+          range: { start: { line: 0, character: 0 } },
+        },
+      ],
+    ]),
+  );
   const collector = state.load("workSnapshots.js").createWorkSnapshots();
   await collector.initialize();
   await waitFor(() => collector.pending().length);
   assert.equal(collector.pending()[0].collectionStatus, "partial");
-  assert.ok(collector.pending()[0].sources.length <= 8);
+  assert.equal(collector.pending()[0].sources.length, 8);
   await collector.dispose();
 });
 
@@ -887,4 +904,412 @@ test("recovering the most recent diagnostic switches analysis to the still unres
   } finally {
     await collector.dispose();
   }
+});
+
+test("file and folder structure events automatically collect without a save", async () => {
+  const state = setup();
+  const listeners = {};
+  for (const name of [
+    "onDidCreateFiles",
+    "onDidDeleteFiles",
+    "onDidRenameFiles",
+  ]) {
+    state.vscode.workspace[name] = (callback) => {
+      (listeners[name] ??= []).push(callback);
+      return { dispose() {} };
+    };
+  }
+  const emit = (name, files) => {
+    for (const callback of listeners[name]) callback({ files });
+  };
+  let paths = [state.doc.uri];
+  let directories = [];
+  state.vscode.workspace.findFiles = async () => paths;
+  state.vscode.workspace.fs.readDirectory = async (uri) =>
+    uri.path === "/lab" ? directories.map((name) => [name, 2]) : [];
+  const originalStat = state.vscode.workspace.fs.stat;
+  state.vscode.workspace.fs.stat = async (uri) =>
+    directories.includes(uri.path.split("/").at(-1))
+      ? { type: 2, size: 0, mtime: 0, ctime: 0 }
+      : originalStat(uri);
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  const next = async () => {
+    await waitFor(() => collector.pending().length);
+    const snapshot = collector.pending()[0];
+    await collector.acknowledge([snapshot.id]);
+    return snapshot;
+  };
+  try {
+    await collector.initialize();
+    await next();
+    const added = state.uri("/lab/new.py");
+    const emptyFolder = state.uri("/lab/empty");
+    paths = [state.doc.uri, added];
+    directories = ["empty"];
+    emit("onDidCreateFiles", [added, emptyFolder]);
+    const created = await next();
+    assert.equal(created.trigger, "file_structure_changed");
+    assert.equal(created.hasError, false);
+    assert.ok(created.projectFiles.includes("new.py"));
+    assert.ok(created.projectFolders.includes("empty"));
+    const renamed = state.uri("/lab/renamed.py");
+    const renamedFolder = state.uri("/lab/renamed-folder");
+    paths = [state.doc.uri, renamed];
+    directories = ["renamed-folder"];
+    emit("onDidRenameFiles", [
+      { oldUri: added, newUri: renamed },
+      { oldUri: emptyFolder, newUri: renamedFolder },
+    ]);
+    const changed = await next();
+    assert.equal(changed.trigger, "file_structure_changed");
+    assert.ok(changed.removedPaths.includes("new.py"));
+    assert.ok(changed.projectFiles.includes("renamed.py"));
+    assert.ok(!changed.projectFiles.includes("new.py"));
+    assert.ok(changed.removedPaths.includes("empty"));
+    assert.ok(changed.projectFolders.includes("renamed-folder"));
+    assert.ok(!changed.projectFolders.includes("empty"));
+    paths = [state.doc.uri];
+    directories = [];
+    emit("onDidDeleteFiles", [renamed, renamedFolder]);
+    const deleted = await next();
+    assert.ok(deleted.removedPaths.includes("renamed.py"));
+    assert.ok(deleted.removedPaths.includes("renamed-folder"));
+    assert.equal(deleted.projectFolders.length, 0);
+    assert.ok(!deleted.projectFiles.includes("renamed.py"));
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("filesystem watcher detects external structural changes and ignores excluded paths", async () => {
+  const state = setup();
+  let onCreate;
+  state.vscode.workspace.createFileSystemWatcher = (pattern) => ({
+    onDidCreate(callback) {
+      if (pattern === "**/*") onCreate = callback;
+      return { dispose() {} };
+    },
+    onDidDelete() {
+      return { dispose() {} };
+    },
+    onDidChange() {
+      return { dispose() {} };
+    },
+    dispose() {},
+  });
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  try {
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    await collector.acknowledge([collector.pending()[0].id]);
+    onCreate(state.uri("/lab/node_modules/ignored.js"));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(collector.pending().length, 0);
+    const added = state.uri("/lab/outside-editor.py");
+    state.vscode.workspace.findFiles = async () => [state.doc.uri, added];
+    onCreate(added);
+    await waitFor(() => collector.pending().length);
+    const snapshot = collector.pending()[0];
+    assert.equal(snapshot.trigger, "file_structure_changed");
+    assert.ok(snapshot.projectFiles.includes("outside-editor.py"));
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("resolving a nonselected terminal error captures the remaining errors", async () => {
+  const state = setup();
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  const cwd = state.vscode.workspace.workspaceFolders[0].uri;
+  const terminal = { name: "PowerShell", shellIntegration: { cwd } };
+  state.vscode.window.terminals = [terminal];
+  async function execute(command, exitCode) {
+    const execution = {
+      cwd,
+      commandLine: { value: command },
+      async *read() {
+        yield "output";
+      },
+    };
+    state.events.start({ terminal, execution });
+    state.events.end({ terminal, execution, exitCode });
+  }
+  async function next() {
+    await waitFor(() => collector.pending().length);
+    const snapshot = collector.pending()[0];
+    await collector.acknowledge([snapshot.id]);
+    return snapshot;
+  }
+  try {
+    await collector.initialize();
+    await next();
+    await execute("python first.py", 1);
+    assert.equal((await next()).trigger, "terminal_error");
+    await execute("python second.py", 1);
+    assert.equal((await next()).trigger, "terminal_error");
+    await execute("python first.py", 0);
+    const recovered = await next();
+    assert.equal(recovered.trigger, "error_resolved");
+    assert.equal(recovered.hasError, true);
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("project timeout retains verified files and folders collected before a stalled directory read", async () => {
+  const state = setup();
+  const ordinaryStat = state.vscode.workspace.fs.stat;
+  state.vscode.workspace.fs.stat = async (uri) =>
+    uri.path === "/lab/slow"
+      ? { type: 2, mtime: 0, ctime: 0, size: 0 }
+      : ordinaryStat(uri);
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  try {
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    await collector.acknowledge([collector.pending()[0].id]);
+    state.vscode.workspace.fs.readDirectory = async (uri) =>
+      uri.path === "/lab" ? [["slow", 2]] : new Promise(() => {});
+    collector.captureHelpRequest();
+    await waitFor(() => collector.pending().length, 3000);
+    const snapshot = collector.pending()[0];
+    assert.equal(snapshot.trigger, "help_requested");
+    assert.equal(snapshot.projectTruncated, true);
+    assert.ok(snapshot.projectFiles.includes("main.py"));
+    assert.ok(snapshot.projectFolders.includes("slow"));
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("workspace roots carry opaque identity and publish an empty scope when the last folder is removed", async () => {
+  const state = setup();
+  const listeners = [];
+  state.vscode.workspace.onDidChangeWorkspaceFolders = (callback) => {
+    listeners.push(callback);
+    return { dispose() {} };
+  };
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  try {
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    const initial = collector.pending()[0];
+    assert.match(initial.workspaceRoots[0].id, /^[a-f0-9]{64}$/);
+    assert.equal(initial.workspaceRoots[0].prefix, "");
+    assert.ok(!JSON.stringify(initial.workspaceRoots).includes("/lab"));
+    await collector.acknowledge([initial.id]);
+    state.vscode.workspace.workspaceFolders = [];
+    state.vscode.workspace.getWorkspaceFolder = () => undefined;
+    state.vscode.workspace.findFiles = async () => [];
+    for (const callback of listeners) callback({ added: [], removed: [] });
+    await waitFor(() => collector.pending().length);
+    const changed = collector.pending()[0];
+    assert.equal(changed.workspaceRoots.length, 0);
+    assert.equal(changed.projectFiles.length, 0);
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("unacknowledged removal notices survive later snapshots with the original deletion time", async () => {
+  const state = setup();
+  const listeners = [];
+  state.vscode.workspace.onDidDeleteFiles = (callback) => {
+    listeners.push(callback);
+    return { dispose() {} };
+  };
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  try {
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    await collector.acknowledge([collector.pending()[0].id]);
+    for (const callback of listeners)
+      callback({ files: [state.uri("/lab/old.py")] });
+    await waitFor(() => collector.pending().length);
+    const removal = collector.pending()[0];
+    assert.equal(removal.pathRemovals[0].path, "old.py");
+    collector.captureHelpRequest();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await collector.reject([removal.id]);
+    await waitFor(() => collector.pending().length);
+    const repeated = collector.pending()[0];
+    assert.equal(
+      repeated.pathRemovals[0].removedAt,
+      removal.pathRemovals[0].removedAt,
+    );
+    await collector.acknowledge([repeated.id]);
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("diagnostic recovery includes inactive resolved files with or without remaining errors", async () => {
+  const state = setup();
+  const recoveredUri = state.uri("/lab/recovered.py");
+  let recoveredText = "print(missing)";
+  const recoveredDoc = {
+    uri: recoveredUri,
+    languageId: "python",
+    version: 1,
+    getText: () => recoveredText,
+  };
+  state.vscode.workspace.textDocuments.push(recoveredDoc);
+  state.vscode.workspace.findFiles = async () => [state.doc.uri, recoveredUri];
+  const diagnostic = (message) => ({
+    severity: 0,
+    message,
+    range: { start: { line: 0, character: 0 } },
+  });
+  const otherError = diagnostic("remaining error");
+  const resolvedError = diagnostic("resolved error");
+  state.setDiagnostics([
+    [state.doc.uri, [otherError]],
+    [recoveredUri, [resolvedError]],
+  ]);
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  async function next() {
+    await waitFor(() => collector.pending().length);
+    const snapshot = collector.pending()[0];
+    await collector.acknowledge([snapshot.id]);
+    return snapshot;
+  }
+  try {
+    await collector.initialize();
+    await next();
+
+    recoveredText = "print(1)";
+    recoveredDoc.version++;
+    state.setDiagnostics([[state.doc.uri, [otherError]]]);
+    state.events.diagnostics();
+    const partialRecovery = await next();
+    assert.equal(partialRecovery.trigger, "error_resolved");
+    assert.equal(partialRecovery.hasError, true);
+    assert.equal(
+      partialRecovery.sources.find(({ file }) => file === "recovered.py")
+        ?.content,
+      "print(1)",
+    );
+    assert.ok(
+      partialRecovery.changedFiles.some(({ file }) => file === "recovered.py"),
+    );
+
+    state.setDiagnostics([[recoveredUri, [resolvedError]]]);
+    state.events.diagnostics();
+    const simultaneousChange = await next();
+    assert.equal(simultaneousChange.trigger, "diagnostic_error");
+    assert.ok(
+      simultaneousChange.changedFiles.some(({ file }) => file === "main.py"),
+    );
+
+    recoveredText = "print(2)";
+    recoveredDoc.version++;
+    state.setDiagnostics([]);
+    state.events.diagnostics();
+    const fullRecovery = await next();
+    assert.equal(fullRecovery.trigger, "error_resolved");
+    assert.equal(fullRecovery.hasError, false);
+    assert.equal(
+      fullRecovery.sources.find(({ file }) => file === "recovered.py")?.content,
+      "print(2)",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(collector.pending().length, 0);
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("inactive notebook recovery retains the recovered cell beyond the preview limit", async () => {
+  const state = setup();
+  const notebookUri = state.uri("/lab/recovered.ipynb");
+  const cells = Array.from({ length: 80 }, (_, index) => ({
+    index,
+    kind: 2,
+    document: {
+      uri: state.uri(`/lab/cell-${index}.py`),
+      languageId: "python",
+      getText: () => `print(${index})`,
+    },
+    outputs: [],
+    executionSummary: index === 79 ? { success: false } : null,
+  }));
+  const notebook = {
+    uri: notebookUri,
+    version: 1,
+    cellCount: cells.length,
+    getCells: () => cells,
+  };
+  state.vscode.workspace.notebookDocuments = [notebook];
+  state.vscode.workspace.findFiles = async () => [state.doc.uri, notebookUri];
+  state.setDiagnostics([
+    [
+      state.doc.uri,
+      [
+        {
+          severity: 0,
+          message: "remaining error",
+          range: { start: { line: 0, character: 0 } },
+        },
+      ],
+    ],
+  ]);
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  try {
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    await collector.acknowledge([collector.pending()[0].id]);
+
+    const cell = cells[79];
+    cell.executionSummary = { success: true };
+    notebook.version++;
+    state.events.notebookChange({
+      notebook,
+      cellChanges: [{ cell, executionSummary: cell.executionSummary }],
+    });
+    await waitFor(() => collector.pending().length);
+    const snapshot = collector.pending()[0];
+    assert.equal(snapshot.trigger, "error_resolved");
+    assert.equal(snapshot.triggerFile, "recovered.ipynb");
+    assert.equal(snapshot.hasError, true);
+    const preview = snapshot.notebooks.find(
+      ({ file }) => file === "recovered.ipynb",
+    );
+    assert.ok(preview.cells.length <= 64);
+    assert.equal(
+      preview.cells.find(({ index }) => index === 79)?.executionSummary.success,
+      true,
+    );
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("Python and notebook cell diagnostics are collected together", () => {
+  const state = setup();
+  const notebookUri = state.uri("/lab/test.ipynb");
+  const cellUri = {
+    ...notebookUri,
+    scheme: "vscode-notebook-cell",
+    toString: () => "vscode-notebook-cell:/lab/test.ipynb#cell1",
+  };
+  state.vscode.workspace.notebookDocuments = [
+    { uri: notebookUri, getCells: () => [{ document: { uri: cellUri } }] },
+  ];
+  const diagnostic = {
+    severity: 0,
+    message: "error",
+    range: { start: { line: 0, character: 0 } },
+  };
+  state.setDiagnostics([
+    [state.doc.uri, [diagnostic]],
+    [cellUri, [diagnostic]],
+  ]);
+  const rows = state
+    .load("evidence.js")
+    .diagnosticsForWorkspace((uri) =>
+      uri.scheme === "file" ? state.vscode.workspace.asRelativePath(uri) : null,
+    );
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].file, "test.ipynb");
+  assert.equal(rows[1].cellIndex, 0);
 });
