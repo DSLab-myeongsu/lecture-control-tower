@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import contract from "./vscodeTools.cjs";
-const { validateCall } = contract;
+const { validateCall, validateDashboardSourceCall } = contract;
 
 // 수강생별 최대 4개 조회와 재전송 확인용 응답 ID를 관리한다.
 export function createAgentToolBroker({
@@ -43,7 +43,10 @@ export function createAgentToolBroker({
       if (
         signal?.aborted ||
         !canSend() ||
-        !validateCall(name, args) ||
+        !(
+          validateCall(name, args) ||
+          (purpose === "dashboard" && validateDashboardSourceCall(name, args))
+        ) ||
         current(student).length >= 4 ||
         remainingMs <= 0
       )

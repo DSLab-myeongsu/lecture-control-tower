@@ -25,3 +25,50 @@ test("local dashboard permits same origin but rejects unrelated local and forwar
     false,
   );
 });
+
+test("local dashboard rejects an external socket even with a local Host, and permits IPv6 loopback", () => {
+  for (const remoteAddress of [
+    "192.0.2.10",
+    "::ffff:192.0.2.10",
+    "2001:db8::1",
+  ]) {
+    assert.equal(
+      isLocalDashboardRequest({
+        socket: { remoteAddress },
+        headers: { host: "localhost:5173" },
+      }),
+      false,
+    );
+  }
+  for (const remoteAddress of ["::1", "::ffff:127.0.0.1"]) {
+    assert.equal(
+      isLocalDashboardRequest({
+        socket: { remoteAddress },
+        headers: { host: "[::1]:5173", origin: "http://[::1]:5173" },
+      }),
+      true,
+    );
+  }
+});
+
+test("local dashboard rejects every supported forwarding header and cross-site navigation", () => {
+  const headers = { host: "localhost:5173", origin: "http://localhost:5173" };
+  for (const [name, value] of Object.entries({
+    forwarded: "for=192.0.2.10",
+    "x-forwarded-for": "192.0.2.10",
+    "x-forwarded-proto": "https",
+    "x-forwarded-host": "remote.example",
+    "cf-connecting-ip": "192.0.2.10",
+    "cf-ray": "test",
+    "sec-fetch-site": "cross-site",
+  })) {
+    assert.equal(
+      isLocalDashboardRequest({
+        socket: { remoteAddress: "127.0.0.1" },
+        headers: { ...headers, [name]: value },
+      }),
+      false,
+      name,
+    );
+  }
+});

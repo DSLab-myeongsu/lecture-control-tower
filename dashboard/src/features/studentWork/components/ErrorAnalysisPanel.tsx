@@ -495,11 +495,12 @@ export default function ErrorAnalysisPanel({
                 </dl>
               </div>
             )}
-            <p className="lct-ai-disclosure">
-              {hasExistingResult
-                ? "기존 결과 조회에는 추가 API 비용이 발생하지 않으며, 다시 분석하면 새 API 비용이 발생할 수 있습니다."
-                : "오류 이벤트의 관련 수집 정보와 진단 요청 이후 Agent가 선택한 Tool 조회 결과를 마스킹하여 OpenRouter로 전송합니다. 여러 API 호출 및 재시도 비용이 발생할 수 있습니다."}
-            </p>
+            {hasExistingResult && (
+              <p className="lct-ai-disclosure">
+                기존 결과 조회에는 추가 API 비용이 발생하지 않으며, 다시
+                분석하면 새 API 비용이 발생할 수 있습니다.
+              </p>
+            )}
           </>
         )}
       </div>

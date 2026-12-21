@@ -1,10 +1,27 @@
 import { dashboardEvents } from "../../../shared/dashboardEvents";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  CSSProperties,
+  PointerEvent,
+  Dispatch,
+  SetStateAction,
+} from "react";
 import {
-  dashboardReadSignal,
-  LIVE_SOURCE_TIMEOUT_MS,
-} from "../../../shared/dashboardReadTimeout";
-import { useEffect, useRef, useState } from "react";
-import type { CSSProperties, PointerEvent } from "react";
+  mergeWorkFiles,
+  isRemovedPath,
+  requestWorkFile,
+  completeWorkFile,
+} from "../utils/workFileCache";
+import type { WorkFileCache } from "../utils/workFileCache";
+import { shareUnchanged } from "../utils/stableData";
+import { mergeProjectSnapshot } from "../utils/projectSnapshot";
+import {
+  nextFileRefresh,
+  nextFileRefreshFailure,
+  nextFileRefreshTime,
+} from "../utils/fileRefreshRetry";
+import type { FileRefreshFailures } from "../utils/fileRefreshRetry";
+import { fetchFullSource } from "../utils/fullSource";
 import {
   Monitor,
   FileCode,
@@ -17,6 +34,10 @@ import {
   BookOpen,
   Play,
   Circle,
+  X,
+  FileText,
+  FileJson,
+  Image,
 } from "lucide-react";
 import { parseSavedNotebook } from "../utils/savedNotebook";
 import MarkdownContent from "./MarkdownContent";
@@ -32,10 +53,13 @@ import {
 } from "../utils/terminalOutput";
 
 import {
+  buildFileTree,
   getExpandedFolderPaths,
   getExplorerRevealFiles,
   getRelativeFilePath,
 } from "../utils/projectPaths";
+
+import type { FileTreeNode } from "../utils/projectPaths";
 
 interface WorkPanelProps {
   seatId: string;
@@ -49,7 +73,9 @@ interface WorkPanelProps {
 const triggerLabels = {
   connected: "최초 연결",
   notebook_opened: "노트북 열기",
-  live_update:"실시간 변경", file_saved: "파일 저장",
+  live_update: "실시간 변경",
+  file_saved: "파일 저장",
+  file_structure_changed: "파일 구조 변경",
   help_requested: "조교 호출",
   error_resolved: "오류 해결",
   diagnostic_error: "진단 오류",
@@ -58,44 +84,6 @@ const triggerLabels = {
   debug_error: "디버그 예외",
   notebook_error: "노트북 실행 오류",
 };
-
-interface FileTreeNode {
-  name: string;
-  path: string;
-  children: FileTreeNode[];
-  isFolder: boolean;
-}
-
-function buildFileTree(files: string[]): FileTreeNode[] {
-  const roots: FileTreeNode[] = [];
-  for (const file of files) {
-    let children = roots;
-    let path = "";
-    const segments = file.split("/");
-    segments.forEach((name, index) => {
-      path = path ? `${path}/${name}` : name;
-      const isFolder = index < segments.length - 1;
-      let node = children.find(
-        (item) => item.name === name && item.isFolder === isFolder,
-      );
-      if (!node) {
-        node = { name, path, children: [], isFolder };
-        children.push(node);
-      }
-      children = node.children;
-    });
-  }
-  const sort = (nodes: FileTreeNode[]) => {
-    nodes.sort(
-      (first, second) =>
-        Number(second.isFolder) - Number(first.isFolder) ||
-        first.name.localeCompare(second.name),
-    );
-    nodes.forEach((node) => sort(node.children));
-  };
-  sort(roots);
-  return roots;
-}
 
 interface FileTreeProps {
   nodes: FileTreeNode[];
@@ -115,9 +103,9 @@ function FileTreeFolder({
 }: Omit<FileTreeProps, "nodes"> & { node: FileTreeNode }) {
   const folderRef = useRef<HTMLDetailsElement>(null);
   const shouldReveal = expandedPaths.has(node.path);
-  // 새 스냅샷 또는 파일 선택 시 필요한 폴더만 열고, 이전에 열린 불필요한 폴더는 닫는다.
+  // 이벤트 갱신 시 기존 탐색기 확장 상태를 유지한다.
   useEffect(() => {
-    if (folderRef.current) folderRef.current.open = shouldReveal;
+    if (folderRef.current && shouldReveal) folderRef.current.open = true;
   }, [shouldReveal, revealKey]);
   return (
     <details ref={folderRef}>
@@ -136,6 +124,21 @@ function FileTreeFolder({
       </div>
     </details>
   );
+}
+
+function WorkFileIcon({ file }: { file: string }) {
+  const extension = file.split(".").pop()?.toLowerCase();
+  const Icon =
+    extension === "ipynb"
+      ? BookOpen
+      : extension === "json"
+        ? FileJson
+        : ["png", "jpg", "jpeg", "svg", "gif"].includes(extension ?? "")
+          ? Image
+          : ["md", "txt", "csv"].includes(extension ?? "")
+            ? FileText
+            : FileCode;
+  return <Icon size={15} aria-hidden="true" />;
 }
 
 function FileTree({
@@ -170,7 +173,7 @@ function FileTree({
             key={node.path}
             onClick={() => onSelect(node.path)}
           >
-            <FileCode size={15} />
+            <WorkFileIcon file={node.path} />
             <span>{node.name}</span>
             {errorFiles.has(node.path) && (
               <AlertCircle size={14} className="lct-work-error" />
@@ -192,12 +195,16 @@ interface FileSelection {
 function ProjectPanel({
   snapshot,
   liveScope,
+  fileCache,
+  setFileCache,
   selection,
   explorerWidth,
   onExplorerWidthChange,
 }: {
   snapshot: WorkSnapshot;
   liveScope?: { seatId: string; sessionId: string };
+  fileCache?: WorkFileCache;
+  setFileCache?: Dispatch<SetStateAction<WorkFileCache>>;
   selection: FileSelection | null;
   explorerWidth: number;
   onExplorerWidthChange: (width: number) => void;
@@ -206,7 +213,8 @@ function ProjectPanel({
   const dragOffset = useRef(0);
   const [resizing, setResizing] = useState(false);
 
-  const clampWidth = (width: number) => Math.max(20, Math.min(65, width));
+  const clampWidth = (width: number) =>
+    width < 7 ? 0 : Math.max(7, Math.min(85, width));
   function resizeExplorer(event: PointerEvent<HTMLDivElement>) {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
     const bounds = bodyRef.current?.getBoundingClientRect();
@@ -232,6 +240,7 @@ function ProjectPanel({
   const files = [
     ...new Set([
       ...(snapshot.projectFiles ?? []),
+      ...Object.keys(fileCache ?? {}),
       ...(snapshot.openEditorFiles ?? []),
       ...[snapshot.activeFile, snapshot.triggerFile].filter(
         (file): file is string => Boolean(file),
@@ -240,97 +249,206 @@ function ProjectPanel({
       ...snapshot.sources.map((source) => source.file),
       ...snapshot.diagnostics.map((item) => item.file),
     ]),
-  ];
+  ].filter(
+    (file) =>
+      !isRemovedPath(file, snapshot.removedPaths) ||
+      snapshot.projectFiles?.includes(file) ||
+      Boolean(fileCache && Object.hasOwn(fileCache, file)),
+  );
+  const treeNodes = buildFileTree(files, snapshot.projectFolders);
   const revealFiles = getExplorerRevealFiles(snapshot, selectedFile);
-  const currentFile = revealFiles.find((file) => files.includes(file));
+  const [openFiles, setOpenFiles] = useState<string[]>(() => {
+    const initialFile = revealFiles.find((file) => files.includes(file));
+    return initialFile ? [initialFile] : [];
+  });
+  const [closedAll, setClosedAll] = useState(false);
+  const scrollPositions = useRef(
+    new Map<string, { top: number; left: number }>(),
+  );
+  const currentFile =
+    closedAll && !diagnosticSelected
+      ? undefined
+      : selectedFile && files.includes(selectedFile)
+        ? selectedFile
+        : (openFiles.find((file) => files.includes(file)) ??
+          revealFiles.find((file) => files.includes(file)));
+  useEffect(() => {
+    if (!currentFile || openFiles.includes(currentFile)) return;
+    const frame = requestAnimationFrame(() =>
+      setOpenFiles((previous) =>
+        previous.includes(currentFile) ? previous : [...previous, currentFile],
+      ),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [currentFile, openFiles]);
+  const visibleTabs = [
+    ...new Set([...openFiles, ...(currentFile ? [currentFile] : [])]),
+  ].filter((file) => files.includes(file));
+  // 파일별 스크롤 위치를 유지하고 진단 위치 이동은 별도로 처리한다.
+  useEffect(() => {
+    if (!currentFile || !codeRef.current) return;
+    const position = scrollPositions.current.get(currentFile);
+    codeRef.current.scrollTop = position?.top ?? 0;
+    codeRef.current.scrollLeft = position?.left ?? 0;
+  }, [currentFile]);
   const errorFiles = new Set(
     snapshot.diagnostics
       .filter((item) => item.severity === "errors")
       .map((item) => item.file),
   );
-  const expandedPaths = getExpandedFolderPaths(revealFiles);
-  const revealKey = JSON.stringify([
-    snapshot.id,
+  // 자동 수집 이벤트가 조교의 폴더 열기/닫기 상태를 변경하지 않도록 한다.
+  const [initialRevealFiles] = useState(() => revealFiles);
+  const expandedPaths = getExpandedFolderPaths([
+    ...initialRevealFiles,
     selectedFile,
-    selection?.revision,
-    [...expandedPaths].sort(),
   ]);
+  const revealKey = JSON.stringify([selectedFile, selection?.revision]);
   const displayFile = currentFile
     ? getRelativeFilePath(currentFile, snapshot.projectRootNames)
     : "소스 코드";
-  const capturedSource = snapshot.sources.find(
-    (item) => item.file === currentFile,
+  const entry =
+    currentFile && fileCache && Object.hasOwn(fileCache, currentFile)
+      ? fileCache[currentFile]
+      : undefined;
+  const source =
+    entry?.source ??
+    (!entry
+      ? snapshot.sources.find((item) => item.file === currentFile)
+      : undefined);
+  const notebook = useMemo(
+    () =>
+      entry?.notebook ??
+      (!entry
+        ? snapshot.notebooks?.find((item) => item.file === currentFile)
+        : undefined) ??
+      (source && !source.truncated
+        ? parseSavedNotebook(source.file, source.content, entry?.full)
+        : undefined),
+    [entry, snapshot.notebooks, currentFile, source],
   );
-  const [livePage, setLivePage] = useState<{ file: string; startLine: number }>(
-    { file: "", startLine: 1 },
+  const currentDiagnostics = useMemo(
+    () => snapshot.diagnostics.filter((item) => item.file === currentFile),
+    [snapshot.diagnostics, currentFile],
   );
-  const [liveResult, setLiveResult] = useState<{
-    key: string;
-    source?: WorkSnapshot["sources"][number];
-    error?: string;
-  } | null>(null);
-  const liveStart = livePage.file === currentFile ? livePage.startLine : 1;
-  const liveKey = JSON.stringify([
-    liveScope?.seatId,
-    liveScope?.sessionId,
-    snapshot.id,
-    currentFile,
-    liveStart,
-  ]);
-  const canReadLive = Boolean(
-    liveScope &&
-    currentFile &&
-    !capturedSource &&
-    !snapshot.notebooks?.some((item) => item.file === currentFile) &&
-    snapshot.projectFiles?.includes(currentFile),
+  const [failedRequests, setFailedRequests] = useState<FileRefreshFailures>({});
+  const [retryClock, setRetryClock] = useState(() => Date.now());
+  const retryTime = nextFileRefreshTime(
+    fileCache ?? {},
+    failedRequests,
+    retryClock,
   );
+  useEffect(() => {
+    if (!Number.isFinite(retryTime)) return;
+    const timer = setTimeout(
+      () => setRetryClock(Date.now()),
+      Math.max(0, retryTime - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [retryTime, retryClock]);
+  const pendingRequest = nextFileRefresh(
+    fileCache ?? {},
+    failedRequests,
+    retryClock,
+  );
+  const pendingFile = pendingRequest?.file;
+  const pendingSnapshotId = pendingRequest?.snapshotId;
+  const pendingPreviewVersion = pendingRequest?.previewVersion;
   const liveSeatId = liveScope?.seatId;
   const liveSessionId = liveScope?.sessionId;
   useEffect(() => {
-    if (!canReadLive || !currentFile || !liveSeatId || !liveSessionId) return;
+    if (!pendingRequest || !liveSeatId || !liveSessionId || !setFileCache)
+      return;
     const controller = new AbortController();
-    const query = new URLSearchParams({
-      seatId: liveSeatId,
-      sessionId: liveSessionId,
-      snapshotId: snapshot.id,
-      file: currentFile,
-      startLine: String(liveStart),
-    });
-    void fetch(`/api/dashboard/live-source?${query}`, {
-      cache: "no-store",
-      signal: dashboardReadSignal(controller.signal, LIVE_SOURCE_TIMEOUT_MS),
-    })
-      .then(async (response) => {
-        if (!response.ok) throw Error("파일을 조회할 수 없습니다.");
-        const source = await response.json();
-        if (!controller.signal.aborted && source.file === currentFile)
-          setLiveResult({ key: liveKey, source });
+    void fetchFullSource(
+      { seatId: liveSeatId, sessionId: liveSessionId },
+      pendingRequest,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setFileCache((previous) =>
+            completeWorkFile(previous, pendingRequest, result),
+          );
+          setFailedRequests((previous) => {
+            const next = { ...previous };
+            delete next[pendingRequest.file];
+            return next;
+          });
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted)
-          setLiveResult({ key: liveKey, error: "파일을 조회할 수 없습니다." });
+          setFailedRequests((previous) => ({
+            ...previous,
+            [pendingRequest.file]: nextFileRefreshFailure(
+              previous[pendingRequest.file],
+              pendingRequest.snapshotId,
+              Date.now(),
+            ),
+          }));
       });
     return () => controller.abort();
+    // 변경 없는 이벤트는 진행 중인 동일 버전의 파일 전송을 취소하지 않는다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    canReadLive,
-    currentFile,
+    pendingFile,
+    pendingSnapshotId,
+    pendingPreviewVersion,
     liveSeatId,
     liveSessionId,
-    snapshot.id,
-    liveStart,
-    liveKey,
+    setFileCache,
   ]);
-  const liveSource =
-    canReadLive && liveResult?.key === liveKey ? liveResult.source : undefined;
-  const source = capturedSource ?? liveSource;
-  const liveNextLine =
-    liveStart +
-    Math.min(100, Math.max(1, liveSource?.content.split("\n").length ?? 1));
-  const notebook =
-    snapshot.notebooks?.find((item) => item.file === currentFile) ??
-    (source && !source.truncated
-      ? parseSavedNotebook(source.file, source.content)
-      : undefined);
+
+  function requestFile(file: string) {
+    if (!liveScope || !setFileCache) return;
+    setFailedRequests((previous) => {
+      const next = { ...previous };
+      delete next[file];
+      return next;
+    });
+    setFileCache((previous) => requestWorkFile(previous, file, snapshot));
+  }
+
+  function selectFile(file: string) {
+    setClosedAll(false);
+    setOpenFiles((previous) => [
+      ...new Set([...previous, ...(currentFile ? [currentFile] : []), file]),
+    ]);
+    setManualSelection({ file, revision: selection?.revision ?? 0 });
+    requestFile(file);
+  }
+  function closeFile(file: string) {
+    const remaining = visibleTabs.filter((tab) => tab !== file);
+    setOpenFiles(remaining);
+    if (file === currentFile) {
+      setClosedAll(!remaining.length);
+      setManualSelection({
+        file: remaining[remaining.length - 1] ?? "",
+        revision: selection?.revision ?? 0,
+      });
+    }
+  }
+  // Problems에서 선택한 파일도 프로젝트 파일 클릭과 동일한 전체 조회를 지원한다.
+  useEffect(() => {
+    if (!diagnosticSelected || !selection) return;
+    const frame = requestAnimationFrame(() => {
+      setClosedAll(false);
+      setOpenFiles((previous) => [...new Set([...previous, selection.file])]);
+      if (liveSeatId && liveSessionId && setFileCache)
+        setFileCache((previous) =>
+          requestWorkFile(previous, selection.file, snapshot),
+        );
+    });
+    return () => cancelAnimationFrame(frame);
+    // 이벤트로 snapshot이 바뀌더라도 동일 선택을 반복 요청하지 않는다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    selection?.revision,
+    diagnosticSelected,
+    liveSeatId,
+    liveSessionId,
+    setFileCache,
+  ]);
   const errorLines = new Set(
     snapshot.diagnostics
       .filter((item) => item.file === currentFile && item.severity === "errors")
@@ -356,6 +474,7 @@ function ProjectPanel({
     selection?.cellIndex,
     diagnosticSelected,
     currentFile,
+    // 동일 파일의 데이터 갱신은 사용자의 스크롤을 강제로 이동하지 않는다.
   ]);
   return (
     <section className="lct-work-card">
@@ -363,7 +482,6 @@ function ProjectPanel({
         <h4>
           <Folder size={17} /> 프로젝트 구조
         </h4>
-        <span>{files.length}개 파일</span>
       </div>
       <div
         ref={bodyRef}
@@ -372,12 +490,13 @@ function ProjectPanel({
       >
         <nav
           className="lct-work-explorer"
+          hidden={explorerWidth === 0}
           tabIndex={0}
           aria-label="프로젝트 구조"
         >
-          {files.length ? (
+          {treeNodes.length ? (
             <FileTree
-              nodes={buildFileTree(files)}
+              nodes={treeNodes}
               currentFile={currentFile}
               errorFiles={errorFiles}
               expandedPaths={expandedPaths}
@@ -385,12 +504,13 @@ function ProjectPanel({
               availableFiles={
                 new Set([
                   ...snapshot.sources.map((item) => item.file),
+                  ...Object.values(fileCache ?? {})
+                    .filter((item) => item.source || item.notebook)
+                    .map((item) => item.file),
                   ...(snapshot.notebooks ?? []).map((item) => item.file),
                 ])
               }
-              onSelect={(file) =>
-                setManualSelection({ file, revision: selection?.revision ?? 0 })
-              }
+              onSelect={selectFile}
             />
           ) : (
             <p className="lct-work-empty">수집된 파일 없음</p>
@@ -404,8 +524,8 @@ function ProjectPanel({
           role="separator"
           aria-label="프로젝트 구조 너비 조절"
           aria-orientation="vertical"
-          aria-valuemin={20}
-          aria-valuemax={65}
+          aria-valuemin={0}
+          aria-valuemax={85}
           aria-valuenow={Math.round(explorerWidth)}
           tabIndex={0}
           onPointerDown={(event) => {
@@ -429,11 +549,13 @@ function ProjectPanel({
               event.key === "ArrowLeft"
                 ? explorerWidth - 2
                 : event.key === "ArrowRight"
-                  ? explorerWidth + 2
+                  ? explorerWidth === 0
+                    ? 10
+                    : explorerWidth + 2
                   : event.key === "Home"
-                    ? 20
+                    ? 0
                     : event.key === "End"
-                      ? 65
+                      ? 85
                       : null;
             if (nextWidth !== null) {
               event.preventDefault();
@@ -442,53 +564,60 @@ function ProjectPanel({
           }}
         />
         <div className="lct-work-editor">
-          <div className="lct-work-file-heading">
-            {notebook ? <BookOpen size={16} /> : <FileCode size={16} />}
-            <span title={displayFile}>
-              {displayFile}
-              {liveSource ? " · 현재 파일" : ""}
-            </span>
-            {liveSource && currentFile && (
-              <div className="lct-actions">
+          <div className="lct-editor-tabs" role="group" aria-label="열린 파일">
+            {visibleTabs.map((file) => (
+              <div
+                className="lct-editor-tab"
+                key={file}
+                data-active={file === currentFile}
+              >
                 <button
                   type="button"
-                  disabled={liveStart <= 1}
-                  onClick={() =>
-                    setLivePage({
-                      file: currentFile,
-                      startLine: Math.max(1, liveStart - 100),
-                    })
-                  }
+                  aria-pressed={file === currentFile}
+                  title={file}
+                  onClick={() => selectFile(file)}
                 >
-                  이전
+                  <WorkFileIcon file={file} />
+                  {file.split("/").pop()}
                 </button>
                 <button
                   type="button"
-                  disabled={liveNextLine > (liveSource.totalLines ?? 0)}
-                  onClick={() =>
-                    setLivePage({
-                      file: currentFile,
-                      startLine: liveNextLine,
-                    })
-                  }
+                  aria-label={`${file} 탭 닫기`}
+                  onClick={() => closeFile(file)}
                 >
-                  다음
+                  <X size={14} />
                 </button>
               </div>
+            ))}
+          </div>
+          <div className="lct-work-file-heading">
+            {notebook ? <BookOpen size={16} /> : <FileCode size={16} />}
+            <span title={displayFile}>{displayFile}</span>
+            {entry?.stale && !entry.refresh && <span>자동 수집 갱신 대기</span>}
+            {entry?.refresh && (
+              <span>
+                {failedRequests[entry.file]?.snapshotId === entry.snapshotId
+                  ? "파일 조회 실패"
+                  : "파일 조회 중"}
+              </span>
             )}
           </div>
           <div
             className={`lct-work-code${notebook ? " lct-work-code-notebook" : ""}`}
             ref={codeRef}
-            key={currentFile}
+            onScroll={(event) => {
+              if (currentFile)
+                scrollPositions.current.set(currentFile, {
+                  top: event.currentTarget.scrollTop,
+                  left: event.currentTarget.scrollLeft,
+                });
+            }}
             tabIndex={0}
             aria-label="소스 코드"
           >
             {notebook ? (
               <NotebookView
-                diagnostics={snapshot.diagnostics.filter(
-                  (item) => item.file === currentFile,
-                )}
+                diagnostics={currentDiagnostics}
                 notebook={notebook}
                 selectedCellIndex={
                   diagnosticSelected ? selection.cellIndex : null
@@ -504,7 +633,7 @@ function ProjectPanel({
                   <div
                     key={lineNumber}
                     data-line={lineNumber}
-                    className={`lct-work-line${!liveSource && errorLines.has(lineNumber) ? " has-error" : ""}${!liveSource && selectedLine === lineNumber ? " focused" : ""}`}
+                    className={`lct-work-line${errorLines.has(lineNumber) ? " has-error" : ""}${selectedLine === lineNumber ? " focused" : ""}`}
                   >
                     <span>{lineNumber}</span>
                     <code>
@@ -518,9 +647,9 @@ function ProjectPanel({
               })
             ) : (
               <p className="lct-work-empty">
-                {canReadLive
-                  ? liveResult?.key === liveKey
-                    ? liveResult.error
+                {entry?.refresh
+                  ? failedRequests[entry.file]?.snapshotId === entry.snapshotId
+                    ? "파일을 조회할 수 없습니다."
                     : "파일 조회 중"
                   : currentFile
                     ? "수집 대상이 아니거나 조회할 수 없는 파일"
@@ -567,7 +696,7 @@ function NotebookOutput({ item }: { item: NotebookOutputItem }) {
   );
 }
 // Python의 기본 토큰만 강조하며, 원본 소스는 React 텍스트로 안전하게 표시한다.
-function NotebookCodeLine({
+const NotebookCodeLine = memo(function NotebookCodeLine({
   line,
   language,
 }: {
@@ -598,9 +727,9 @@ function NotebookCodeLine({
       {!line && " "}
     </>
   );
-}
+});
 
-function NotebookView({
+const NotebookView = memo(function NotebookView({
   notebook,
   selectedCellIndex,
   selectedLine,
@@ -727,9 +856,17 @@ function NotebookView({
       </div>
     </div>
   );
+});
+
+function ProblemGroup({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.open = true;
+  }, []);
+  return <details ref={ref}>{children}</details>;
 }
 
-function ProblemsPanel({
+const ProblemsPanel = memo(function ProblemsPanel({
   diagnostics,
   projectRootNames,
   onSelect,
@@ -764,10 +901,10 @@ function ProblemsPanel({
       >
         {diagnostics.length ? (
           [...new Set(diagnostics.map((item) => item.file))].map((file) => (
-            <details key={file} open>
+            <ProblemGroup key={file}>
               <summary className="lct-vscode-problem-file">
                 <ChevronDown size={14} />
-                <FileCode size={15} />
+                <WorkFileIcon file={file} />
                 {getRelativeFilePath(file, projectRootNames)}{" "}
                 <span>
                   {diagnostics.filter((item) => item.file === file).length}
@@ -778,7 +915,10 @@ function ProblemsPanel({
                 .map((item, index) => (
                   <div
                     className="lct-work-problem-row"
-                    key={`${item.file}:${item.line}:${index}`}
+                    key={
+                      item.diagnosticId ??
+                      `${item.file}:${item.cellIndex}:${item.line}:${item.column}:${index}`
+                    }
                     role="button"
                     tabIndex={0}
                     onClick={(event) => {
@@ -818,7 +958,7 @@ function ProblemsPanel({
                     </div>
                   </div>
                 ))}
-            </details>
+            </ProblemGroup>
           ))
         ) : (
           <p className="lct-work-empty">
@@ -828,10 +968,16 @@ function ProblemsPanel({
       </div>
     </section>
   );
-}
+});
 
-function TerminalPanel({ snapshot }: { snapshot: WorkSnapshot }) {
-  const executions = (snapshot.terminalExecutions ?? [])
+const TerminalPanel = memo(function TerminalPanel({
+  records,
+  initialSelection,
+}: {
+  records: WorkSnapshot["terminalExecutions"];
+  initialSelection: string;
+}) {
+  const executions = (records ?? [])
     .map((record) => ({
       ...record,
       ...(record.transcript
@@ -839,11 +985,7 @@ function TerminalPanel({ snapshot }: { snapshot: WorkSnapshot }) {
         : formatTerminalExecution(record)),
     }))
     .sort((first, second) => Date.parse(first.at) - Date.parse(second.at));
-  const [selectedTerminal, setSelectedTerminal] = useState(
-    snapshot.trigger === "terminal_error"
-      ? (snapshot.terminalExecutions?.[0]?.executionId ?? "")
-      : "",
-  );
+  const [selectedTerminal, setSelectedTerminal] = useState(initialSelection);
   const visibleExecutions = executions.some((record) => record.transcript)
     ? [
         executions.find((record) => record.executionId === selectedTerminal) ??
@@ -892,7 +1034,7 @@ function TerminalPanel({ snapshot }: { snapshot: WorkSnapshot }) {
       </div>
     </section>
   );
-}
+});
 
 export default function StudentWorkPanel({
   seatId,
@@ -923,6 +1065,16 @@ export default function StudentWorkPanel({
   function setSelectedId(id: string) {
     setSelection({ call: selectedCall, id });
   }
+  const [liveDetail, setLiveDetail] = useState<{
+    seatId: string;
+    sessionId: string;
+    snapshot: WorkSnapshot;
+  } | null>(null);
+  const [fileCache, setFileCache] = useState<WorkFileCache>({});
+  // 조회 화면이 유지되는 동안 일시적인 통신 중단으로 누적 파일을 잃지 않는다.
+  const observedSession = useRef<string | null>(null);
+  const observedSyncCursor = useRef<number | null>(null);
+
   const [aiAccess, setAiAccess] = useState({
     configured: false,
     allowed: false,
@@ -979,6 +1131,10 @@ export default function StudentWorkPanel({
           hasSnapshots = false;
           setSessionId(null);
           setDetail(null);
+          setLiveDetail(null);
+          setFileCache({});
+          observedSyncCursor.current = null;
+          observedSession.current = null;
           setItems([]);
           setStatus("서버 PC의 로컬 대시보드에서만 열람할 수 있습니다.");
           return;
@@ -988,6 +1144,7 @@ export default function StudentWorkPanel({
         const data: {
           items: Pick<WorkSnapshot, "id" | "capturedAt" | "trigger">[];
           sessionId: string | null;
+          syncCursor: number;
           aiConfigured?: boolean;
           aiAllowed?: boolean;
           errorEvidencePending?: boolean;
@@ -999,17 +1156,112 @@ export default function StudentWorkPanel({
         snapshotEtag = response.headers.get("ETag");
         failures = 0;
         hasSnapshots = data.items.length > 0;
+        if (observedSession.current !== data.sessionId) {
+          observedSession.current = data.sessionId;
+          observedSyncCursor.current = null;
+          setLiveDetail(null);
+          setFileCache({});
+        }
         setSessionId(data.sessionId);
+        if (!data.items.length) {
+          setLiveDetail(null);
+          setFileCache({});
+          observedSyncCursor.current = null;
+        }
 
-        setItems(data.items);
-        setAiAccess({
-          configured: data.aiConfigured === true,
-          allowed: data.aiAllowed === true,
-          errorEvidencePending: data.errorEvidencePending === true,
-          diagnosableSnapshotId: data.aiDiagnosableSnapshotId ?? null,
-          resultSnapshotIds: data.aiResultSnapshotIds ?? [],
-          resultVersions: data.aiResultVersions ?? {},
-        });
+        // 최초 조회 이후의 수신 순번을 사용하여 최근 이력 20건을 넘어선 이벤트도 누락 없이 병합한다.
+        async function mergeDetail(item: Pick<WorkSnapshot, "id">) {
+          const detailQuery = new URLSearchParams({
+            seatId,
+            view: "sync-detail",
+            sessionId: data.sessionId!,
+            snapshotId: item.id,
+          });
+          const detailResponse = await fetch(
+            `/api/dashboard/work-snapshots?${detailQuery}`,
+            {
+              cache: "no-store",
+              signal: AbortSignal.any([
+                controller.signal,
+                AbortSignal.timeout(90000),
+              ]),
+            },
+          );
+          if (!detailResponse.ok)
+            throw Error(`작업 상세 조회 실패 (HTTP ${detailResponse.status})`);
+          const snapshot: WorkSnapshot = await detailResponse.json();
+          if (disposed) return;
+          setFileCache((previous) => mergeWorkFiles(previous, snapshot));
+          setLiveDetail((previous) => ({
+            seatId,
+            sessionId: data.sessionId!,
+            snapshot: mergeProjectSnapshot(
+              previous?.sessionId === data.sessionId
+                ? previous.snapshot
+                : undefined,
+              snapshot,
+            ),
+          }));
+        }
+        if (data.sessionId && data.items.length) {
+          if (observedSyncCursor.current === null) {
+            await mergeDetail(data.items[0]);
+            if (disposed) return;
+            observedSyncCursor.current = data.syncCursor;
+          } else {
+            while (observedSyncCursor.current < data.syncCursor) {
+              const after: number = observedSyncCursor.current;
+              const syncQuery = new URLSearchParams({
+                seatId,
+                sessionId: data.sessionId,
+                view: "sync",
+                after: String(after),
+              });
+              const syncResponse = await fetch(
+                `/api/dashboard/work-snapshots?${syncQuery}`,
+                {
+                  cache: "no-store",
+                  signal: AbortSignal.any([
+                    controller.signal,
+                    AbortSignal.timeout(90000),
+                  ]),
+                },
+              );
+              if (!syncResponse.ok)
+                throw Error(
+                  `작업 변경 이력 조회 실패 (HTTP ${syncResponse.status})`,
+                );
+              const page: {
+                items: Pick<WorkSnapshot, "id">[];
+                nextCursor: number;
+              } = await syncResponse.json();
+              if (disposed) return;
+              if (
+                !page.items.length ||
+                page.nextCursor !== after + page.items.length
+              )
+                throw Error("작업 변경 이력 순번 불일치");
+              for (const item of page.items) {
+                await mergeDetail(item);
+                if (disposed) return;
+                observedSyncCursor.current =
+                  (observedSyncCursor.current ?? after) + 1;
+              }
+            }
+          }
+        }
+
+        setItems((previous) => shareUnchanged(previous, data.items));
+        setAiAccess((previous) =>
+          shareUnchanged(previous, {
+            configured: data.aiConfigured === true,
+            allowed: data.aiAllowed === true,
+            errorEvidencePending: data.errorEvidencePending === true,
+            diagnosableSnapshotId: data.aiDiagnosableSnapshotId ?? null,
+            resultSnapshotIds: data.aiResultSnapshotIds ?? [],
+            resultVersions: data.aiResultVersions ?? {},
+          }),
+        );
         setStatus(
           hasSnapshots
             ? ""
@@ -1053,9 +1305,10 @@ export default function StudentWorkPanel({
     dashboardEvents.on("work:changed", onChanged);
     dashboardEvents.on("connect", onConnect);
     void refresh();
-    // 누락된 SSE 알림은 ETag를 이용한 정기 조회로 보완한다.
+    // WebSocket 장애 시에만 ETag 정기 조회를 사용한다.
     const refreshInterval = setInterval(() => {
-      if (!refreshing && !retryTimer) void refresh();
+      if (!dashboardEvents.socketConnected && !refreshing && !retryTimer)
+        void refresh();
     }, 10000);
     return () => {
       disposed = true;
@@ -1070,9 +1323,11 @@ export default function StudentWorkPanel({
   const activeSnapshotId = (
     items.find((item) => item.id === selectedId) ?? items[0]
   )?.id;
-  // 선택 변경 시 이전 상세 정보 요청을 취소한다.
+  const historicalSnapshotId =
+    activeSnapshotId !== items[0]?.id ? activeSnapshotId : undefined;
+  // 과거 스냅샷은 실시간 파일 캐시와 분리한다.
   useEffect(() => {
-    if (!connected || !sessionId || !activeSnapshotId) return;
+    if (!connected || !sessionId || !historicalSnapshotId) return;
     const controller = new AbortController();
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
@@ -1084,7 +1339,7 @@ export default function StudentWorkPanel({
           seatId,
           view: "detail",
           sessionId: sessionId!,
-          snapshotId: activeSnapshotId!,
+          snapshotId: historicalSnapshotId!,
         });
         const response = await fetch(`/api/dashboard/work-snapshots?${query}`, {
           cache: "no-store",
@@ -1121,14 +1376,19 @@ export default function StudentWorkPanel({
       controller.abort();
       clearTimeout(retryTimer);
     };
-  }, [seatId, connected, sessionId, activeSnapshotId]);
-  const snapshot =
+  }, [seatId, connected, sessionId, historicalSnapshotId]);
+  const latestSnapshot =
+    liveDetail?.seatId === seatId && liveDetail.sessionId === sessionId
+      ? liveDetail.snapshot
+      : undefined;
+  const historicalSnapshot =
     detail &&
     detail.seatId === seatId &&
     detail.sessionId === sessionId &&
-    detail.snapshot.id === activeSnapshotId
+    detail.snapshot.id === historicalSnapshotId
       ? detail.snapshot
       : undefined;
+  const snapshot = historicalSnapshotId ? historicalSnapshot : latestSnapshot;
   return (
     <section className="lct-work-panel">
       <div className="lct-section-heading">
@@ -1175,13 +1435,48 @@ export default function StudentWorkPanel({
               ))}
             </select>
           </div>
+          {!snapshot && (
+            <div className="lct-work-placeholder">
+              {detailStatus || (!items.length && status.startsWith("VS Code") && awaitingEditor
+                ? "VS Code 미연결 · 플로팅에서 실습 공유를 선택한 뒤 VS Code를 열어 주세요."
+                : !items.length && status.startsWith("VS Code") && awaitingWork
+                  ? "VS Code 연결됨 · 신뢰한 실습 폴더를 열면 자료가 자동으로 표시돼요."
+                  : status)}
+            </div>
+          )}
+          {latestSnapshot && sessionId && (
+            <div hidden={Boolean(historicalSnapshotId)}>
+              {awaitingWork && (
+                <p className="lct-work-note">
+                  이전에 받은 자료예요. 새 자료는 신뢰한 실습 폴더를 열면 표시돼요.
+                </p>
+              )}
+              <SnapshotView
+                key={`live-workbench:${seatId}:${sessionId}`}
+                snapshot={latestSnapshot}
+                liveScope={awaitingWork ? undefined : { seatId, sessionId }}
+                fileCache={fileCache}
+                setFileCache={setFileCache}
+                explorerWidth={explorerWidth}
+                onExplorerWidthChange={setExplorerWidth}
+              />
+            </div>
+          )}
+          {historicalSnapshotId && historicalSnapshot && (
+            <SnapshotView
+              key={`historical-workbench:${seatId}:${sessionId}:${historicalSnapshot.id}`}
+              snapshot={historicalSnapshot}
+              explorerWidth={explorerWidth}
+              onExplorerWidthChange={setExplorerWidth}
+            />
+          )}
           {aiAccess.errorEvidencePending && (
             <p className="lct-work-note">
               신규 오류의 작업 정보 수신 대기 중 · 기존 스냅샷은 이전
               상태입니다.
             </p>
           )}
-          {/* 고정된 분석 영역에서 선택된 스냅샷의 패널만 교체한다. */}
+          {/* 분석 결과의 높이 변화가 실습 화면을 밀어내지 않도록 하단에 배치한다. */}
           <div
             className="lct-ai-analysis-slot"
             translate="no"
@@ -1214,35 +1509,7 @@ export default function StudentWorkPanel({
               />
             )}
           </div>
-          {!snapshot ? (
-            <div className="lct-work-placeholder">
-              {detailStatus || (!items.length && status.startsWith("VS Code") && awaitingEditor
-                ? "VS Code 미연결 · 플로팅에서 실습 공유를 선택한 뒤 VS Code를 열어 주세요."
-                : !items.length && status.startsWith("VS Code") && awaitingWork
-                  ? "VS Code 연결됨 · 신뢰한 실습 폴더를 열면 자료가 자동으로 표시돼요."
-                  : status)}
-            </div>
-          ) : (
-            <>
-              {awaitingWork && (
-                <p className="lct-work-note">
-                  이전에 받은 자료예요. 새 자료는 신뢰한 실습 폴더를 열면 표시돼요.
-                </p>
-              )}
-              {status && <p className="lct-work-note">{status}</p>}
-              <SnapshotView
-                key={`workbench:${seatId}:${sessionId}:${snapshot.id}`}
-                snapshot={snapshot}
-                liveScope={
-                  !awaitingWork && sessionId && items[0]?.id === snapshot.id
-                    ? { seatId, sessionId }
-                    : undefined
-                }
-                explorerWidth={explorerWidth}
-                onExplorerWidthChange={setExplorerWidth}
-              />
-            </>
-          )}
+          {status && snapshot && <p className="lct-work-note">{status}</p>}
         </>
       )}
     </section>
@@ -1252,20 +1519,66 @@ export default function StudentWorkPanel({
 function SnapshotView({
   snapshot,
   liveScope,
+  fileCache,
+  setFileCache,
   explorerWidth,
   onExplorerWidthChange,
 }: {
   snapshot: WorkSnapshot;
   liveScope?: { seatId: string; sessionId: string };
+  fileCache?: WorkFileCache;
+  setFileCache?: Dispatch<SetStateAction<WorkFileCache>>;
   explorerWidth: number;
   onExplorerWidthChange: (width: number) => void;
 }) {
   const [fileSelection, setFileSelection] = useState<FileSelection | null>(
     null,
   );
+  const selectDiagnostic = useCallback(
+    (file: string, line: number, cellIndex?: number | null) => {
+      setFileSelection((previous) => ({
+        file,
+        line,
+        cellIndex,
+        revision: (previous?.revision ?? 0) + 1,
+      }));
+    },
+    [],
+  );
+  const [initialTerminalSelection] = useState(() =>
+    snapshot.trigger === "terminal_error"
+      ? (snapshot.terminalExecutions?.[0]?.executionId ?? "")
+      : "",
+  );
   const [panel, setPanel] = useState<"problems" | "terminal">("problems");
+  const [panelHeight, setPanelHeight] = useState(220);
+  const resizeStart = useRef({ y: 0, height: 0 });
+  const [panelResizing, setPanelResizing] = useState(false);
+  function resizePanel(height: number) {
+    const maximumHeight = Math.min(
+      700,
+      Math.max(520, Math.min(window.innerHeight * 0.75, 1000)) - 180,
+    );
+    setPanelHeight(Math.max(0, Math.min(maximumHeight, height)));
+  }
+  function finishResize(height: number) {
+    const nextHeight = height < 48 ? 0 : height;
+    resizePanel(nextHeight);
+  }
+  function selectPanel(nextPanel: "problems" | "terminal") {
+    setPanel(nextPanel);
+    // 탭 전환은 공통 패널 높이를 유지하고, 활성 탭 재클릭은 기존처럼 접는다.
+    if (panel === nextPanel) resizePanel(0);
+  }
   return (
-    <div className="lct-workbench">
+    <div
+      className={`lct-workbench${panelResizing ? " is-panel-resizing" : ""}`}
+      style={
+        {
+          "--lct-diagnostics-height": `${panelHeight}px`,
+        } as CSSProperties
+      }
+    >
       <div className="lct-work-title">
         <span>수집 당시 작업 상태 · {triggerLabels[snapshot.trigger]}</span>
         {snapshot.environment && <span>VS Code {snapshot.environment.version} · {snapshot.environment.interpreter}</span>}
@@ -1274,43 +1587,112 @@ function SnapshotView({
       <ProjectPanel
         snapshot={snapshot}
         liveScope={liveScope}
+        fileCache={fileCache}
+        setFileCache={setFileCache}
         selection={fileSelection}
         explorerWidth={explorerWidth}
         onExplorerWidthChange={onExplorerWidthChange}
       />
-      <div className="lct-work-diagnostics">
-        <div className="lct-vscode-tabs" role="group" aria-label="하단 패널">
-          <button
-            type="button"
-            aria-pressed={panel === "problems"}
-            onClick={() => setPanel("problems")}
-          >
-            Problems <span>{snapshot.diagnostics.length}</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={panel === "terminal"}
-            onClick={() => setPanel("terminal")}
-          >
-            Terminal
-          </button>
-        </div>
-        {panel === "problems" ? (
-          <ProblemsPanel
-            diagnostics={snapshot.diagnostics}
-            projectRootNames={snapshot.projectRootNames}
-            onSelect={(file, line, cellIndex) =>
-              setFileSelection((previous) => ({
-                file,
-                line,
-                cellIndex,
-                revision: (previous?.revision ?? 0) + 1,
-              }))
+      <div
+        className="lct-work-diagnostics"
+        style={
+          {
+            "--lct-diagnostics-height": `${panelHeight}px`,
+          } as CSSProperties
+        }
+      >
+        {/* 접힌 상태에서도 하단 드래그 핸들을 유지한다. */}
+        <div
+          className="lct-work-horizontal-splitter"
+          role="separator"
+          aria-label="하단 패널 높이 조절"
+          aria-orientation="horizontal"
+          aria-valuemin={0}
+          aria-valuemax={700}
+          aria-valuenow={panelHeight}
+          tabIndex={0}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            resizeStart.current = {
+              y: event.clientY,
+              height: panelHeight,
+            };
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setPanelResizing(true);
+          }}
+          onPointerUp={(event) => {
+            const height =
+              resizeStart.current.height +
+              resizeStart.current.y -
+              event.clientY;
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            finishResize(height);
+            if (event.currentTarget.hasPointerCapture(event.pointerId))
+              event.currentTarget.releasePointerCapture(event.pointerId);
+          }}
+          onLostPointerCapture={() => setPanelResizing(false)}
+          onPointerCancel={() => {
+            resizePanel(resizeStart.current.height);
+            setPanelResizing(false);
+          }}
+          onPointerMove={(event) => {
+            if (event.currentTarget.hasPointerCapture(event.pointerId))
+              resizePanel(
+                resizeStart.current.height +
+                  resizeStart.current.y -
+                  event.clientY,
+              );
+          }}
+          onKeyDown={(event) => {
+            if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+              event.preventDefault();
+              finishResize(
+                event.key === "Home"
+                  ? 0
+                  : event.key === "End"
+                    ? 700
+                    : panelHeight +
+                      (event.key === "ArrowUp"
+                        ? panelHeight === 0
+                          ? 48
+                          : 20
+                        : -20),
+              );
             }
-          />
-        ) : (
-          <TerminalPanel snapshot={snapshot} />
-        )}
+          }}
+        />
+        <div className="lct-work-panel-content" hidden={panelHeight === 0}>
+          <div className="lct-vscode-tabs" role="group" aria-label="하단 패널">
+            <button
+              type="button"
+              aria-pressed={panel === "problems"}
+              onClick={() => selectPanel("problems")}
+            >
+              Problems <span>{snapshot.diagnostics.length}</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={panel === "terminal"}
+              onClick={() => selectPanel("terminal")}
+            >
+              Terminal
+            </button>
+          </div>
+          <div hidden={panel !== "problems"}>
+            <ProblemsPanel
+              diagnostics={snapshot.diagnostics}
+              projectRootNames={snapshot.projectRootNames}
+              onSelect={selectDiagnostic}
+            />
+          </div>
+          <div hidden={panel !== "terminal"}>
+            <TerminalPanel
+              records={snapshot.terminalExecutions}
+              initialSelection={initialTerminalSelection}
+            />
+          </div>
+        </div>
       </div>
     </div>
   );

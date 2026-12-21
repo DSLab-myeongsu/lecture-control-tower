@@ -3,10 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { createTlsFixture } from "../../test-support/tlsFixture.js";
 import { request as httpsRequest } from "node:https";
 import { createLectureServer } from "../../test-support/studentAuth.js";
 import { loadConfig } from "../../src/config.js";
@@ -31,30 +28,7 @@ test(
         else process.env[key] = value;
       }
     });
-    const directory = mkdtempSync(join(tmpdir(), "lct-tls-"));
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
-    const keyFile = join(directory, "key.pem");
-    const certFile = join(directory, "cert.pem");
-    const generated = spawnSync("openssl", [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=IP:127.0.0.1",
-      "-keyout",
-      keyFile,
-      "-out",
-      certFile,
-    ]);
-    if (generated.error?.code === "ENOENT")
-      return t.skip("OpenSSL is not installed");
-    assert.equal(generated.status, 0, generated.stderr?.toString());
+    const { keyFile, certFile, cert } = createTlsFixture(t);
     const { tlsOptions } = loadConfig({
       STUDENT_ACCESS_CODE: "test",
       TLS_CERT_FILE: certFile,
@@ -74,7 +48,7 @@ test(
     });
     const localUrl = `http://127.0.0.1:${server.address().port}`;
     const tlsUrl = `https://127.0.0.1:${server.studentTlsServer.address().port}`;
-    const ca = readFileSync(certFile);
+    const ca = cert;
     // 검증을 끄지 않고 임시 인증서를 신뢰하는 HTTPS 클라이언트로 실제 전송을 검증한다.
     function studentRequest(path, body) {
       return new Promise((resolve, reject) => {

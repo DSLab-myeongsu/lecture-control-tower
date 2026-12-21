@@ -80,8 +80,12 @@ async function ensureSeminar() {
       : process.platform === "win32"
         ? "python"
         : "python3");
-  const child = spawn(python, ["-X", "utf8", "app.py", "--capture-test"], {
-    cwd: new URL("./ai_seminar/", import.meta.url),
+  const legacyDatabase = new URL("./ai_seminar/data/capture-test.sqlite3", import.meta.url);
+  const surveyArgs = ["-X", "utf8", "app.py", "--capture-test"];
+  if (existsSync(legacyDatabase))
+    surveyArgs.push("--db", fileURLToPath(legacyDatabase));
+  const child = spawn(python, surveyArgs, {
+    cwd: new URL("./lecture-survey/", import.meta.url),
     stdio: "inherit",
     windowsHide: true,
   });

@@ -63,3 +63,46 @@ export function getExplorerRevealFiles(
     ),
   ];
 }
+
+// 파일이 없는 디렉터리도 독립적인 탐색기 노드로 구성한다.
+export interface FileTreeNode {
+  name: string;
+  path: string;
+  children: FileTreeNode[];
+  isFolder: boolean;
+}
+
+export function buildFileTree(
+  files: string[],
+  folders: string[] = [],
+): FileTreeNode[] {
+  const roots: FileTreeNode[] = [];
+  for (const file of [...folders.map((folder) => folder + "/"), ...files]) {
+    let children = roots;
+    let path = "";
+    const folderPath = file.endsWith("/");
+    const segments = file.split("/").filter(Boolean);
+    segments.forEach((name, index) => {
+      path = path ? `${path}/${name}` : name;
+      const isFolder = folderPath || index < segments.length - 1;
+      let node = children.find(
+        (item) => item.name === name && item.isFolder === isFolder,
+      );
+      if (!node) {
+        node = { name, path, children: [], isFolder };
+        children.push(node);
+      }
+      children = node.children;
+    });
+  }
+  const sort = (nodes: FileTreeNode[]) => {
+    nodes.sort(
+      (first, second) =>
+        Number(second.isFolder) - Number(first.isFolder) ||
+        first.name.localeCompare(second.name),
+    );
+    nodes.forEach((node) => sort(node.children));
+  };
+  sort(roots);
+  return roots;
+}

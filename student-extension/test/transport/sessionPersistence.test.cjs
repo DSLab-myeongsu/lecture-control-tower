@@ -111,6 +111,10 @@ test("a new extension host restores the saved token and requests renewed consent
     store,
     require(name) {
       if (name === "vscode") return vscode;
+      if (name === "./network/realtimeRpc")
+        return require("../../src/network/realtimeRpc");
+      if (name === "./network/floatingSession")
+        return { findFloating: async () => null };
       if (name === "./network/realtimeTiming")
         return require("../../src/network/realtimeTiming");
       if (name === "./network/agentToolRunner")
@@ -235,6 +239,10 @@ test("a second VS Code window leaves the active host's saved connection untouche
       clearTimeout() {},
       require(name) {
         if (name === "vscode") return vscode;
+        if (name === "./network/realtimeRpc")
+          return require("../../src/network/realtimeRpc");
+        if (name === "./network/floatingSession")
+          return { findFloating: async () => null };
         if (name === "./network/realtimeTiming")
           return require("../../src/network/realtimeTiming");
         if (name === "./network/agentToolRunner")
@@ -314,6 +322,10 @@ function extensionRecoveryHarness(
     },
     require(name) {
       if (name === "vscode") return vscode;
+      if (name === "./network/realtimeRpc")
+        return require("../../src/network/realtimeRpc");
+      if (name === "./network/floatingSession")
+        return { findFloating: async () => null };
       if (name === "./network/realtimeTiming")
         return require("../../src/network/realtimeTiming");
       if (name === "./network/agentToolRunner")

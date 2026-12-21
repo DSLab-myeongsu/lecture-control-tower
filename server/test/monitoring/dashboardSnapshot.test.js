@@ -253,3 +253,142 @@ test("help request snapshots are accepted and only marked as errors when evidenc
     true,
   );
 });
+
+test("file structure snapshots are normal events and preserve only safe structural paths", async () => {
+  const { normalizeWorkSnapshot } =
+    await import("../../src/repositories/studentTelemetry.js");
+  const { randomUUID } = await import("node:crypto");
+  const snapshot = normalizeWorkSnapshot({
+    dashboardVersion: 1,
+    id: randomUUID(),
+    capturedAt: new Date().toISOString(),
+    trigger: "file_structure_changed",
+    projectFiles: ["new/a.py"],
+    projectFolders: ["new", "empty", ".git"],
+    removedPaths: ["old", "../outside", ".env"],
+  });
+  assert.equal(snapshot.hasError, false);
+  assert.equal(snapshot.trigger, "file_structure_changed");
+  assert.deepEqual(snapshot.projectFolders, ["new", "empty"]);
+  assert.deepEqual(snapshot.removedPaths, ["old"]);
+});
+
+test("automatic Notebook normalization applies text and image budgets across a cell", async () => {
+  const { normalizeWorkSnapshot } =
+    await import("../../src/repositories/studentTelemetry.js");
+  const { randomUUID } = await import("node:crypto");
+  const image = Buffer.alloc(65536).toString("base64");
+  const oversized = Buffer.alloc(65537).toString("base64");
+  const snapshot = normalizeWorkSnapshot({
+    dashboardVersion: 1,
+    id: randomUUID(),
+    capturedAt: new Date().toISOString(),
+    trigger: "connected",
+    sources: Array.from({ length: 8 }, (_, index) => ({
+      file: `src${index}.py`,
+      content: "print(1)",
+    })),
+    notebooks: [
+      {
+        file: "lab.ipynb",
+        totalCells: 1,
+        cells: [
+          {
+            index: 0,
+            document: { source: "print(1)", languageId: "python" },
+            outputs: [
+              {
+                items: [
+                  {
+                    mime: "text/plain",
+                    encoding: "utf8",
+                    data: "a".repeat(6000),
+                  },
+                ],
+              },
+              {
+                items: [
+                  {
+                    mime: "text/plain",
+                    encoding: "utf8",
+                    data: "b".repeat(6000),
+                  },
+                ],
+              },
+              {
+                items: [
+                  { mime: "image/png", encoding: "base64", data: oversized },
+                ],
+              },
+              {
+                items: [
+                  { mime: "image/png", encoding: "base64", data: image },
+                  { mime: "image/jpeg", encoding: "base64", data: image },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(snapshot.sources.length + snapshot.notebooks.length, 8);
+  const cell = snapshot.notebooks[0].cells[0];
+  const items = cell.outputs.flatMap(({ items }) => items);
+  assert.equal(
+    items
+      .filter(({ encoding }) => encoding === "utf8")
+      .reduce((total, { data }) => total + data.length, 0),
+    8000,
+  );
+  assert.equal(items.filter(({ encoding }) => encoding === "base64").length, 1);
+  assert.equal(cell.outputsLimited, true);
+});
+
+test("incomplete notebook collection metadata survives dashboard normalization", async () => {
+  const { normalizeWorkSnapshot } =
+    await import("../../src/repositories/studentTelemetry.js");
+  const { randomUUID } = await import("node:crypto");
+  const snapshot = normalizeWorkSnapshot({
+    dashboardVersion: 1,
+    id: randomUUID(),
+    capturedAt: new Date().toISOString(),
+    trigger: "file_saved",
+    notebooks: [
+      {
+        file: "lab.ipynb",
+        totalCells: 4,
+        cells: [],
+        collectionIncomplete: true,
+      },
+    ],
+  });
+  assert.equal(snapshot.notebooks[0].collectionIncomplete, true);
+  assert.deepEqual(snapshot.notebooks[0].cells, []);
+});
+
+test("snapshot normalization preserves a valid collector generation and remains backward compatible", async () => {
+  const { normalizeWorkSnapshot } =
+    await import("../../src/repositories/studentTelemetry.js");
+  const { randomUUID } = await import("node:crypto");
+  const generationId = randomUUID();
+  const base = {
+    dashboardVersion: 1,
+    id: randomUUID(),
+    capturedAt: new Date().toISOString(),
+    trigger: "file_saved",
+    changedFiles: [{ file: "main.py", revision: 1 }],
+  };
+  const normalized = normalizeWorkSnapshot({
+    ...base,
+    collectorGenerationId: generationId,
+  });
+  assert.equal(normalized.collectorGenerationId, generationId);
+  assert.deepEqual(normalized.changedFiles, base.changedFiles);
+  assert.equal(normalizeWorkSnapshot(base).collectorGenerationId, undefined);
+  assert.equal(
+    normalizeWorkSnapshot({ ...base, collectorGenerationId: "invalid" })
+      .collectorGenerationId,
+    undefined,
+  );
+});

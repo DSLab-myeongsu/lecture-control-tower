@@ -1,7 +1,5 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
-const { join } = require("node:path");
 const { setup } = require("../../test-support/vscodeHarness.cjs");
 test("tool reads live unsaved source, rejects symlinks and sensitive/unknown paths", async () => {
   const state = setup(),
@@ -919,12 +917,38 @@ test("long split terminal streams retain failure context for AI without changing
   evidence.dispose();
 });
 
-test("server and extension terminal evidence rules are identical", () => {
-  const server = readFileSync(
-    join(__dirname, "../../../server/src/services/terminalEvidence.cjs"),
+test("server and extension terminal evidence agree on error locations and bounded output", () => {
+  const server = require("../../../server/src/services/terminalEvidence.cjs");
+  const extension = require("../../src/capture/terminalEvidence.cjs");
+  const transcript = [
+    "starting",
+    "Error [ERR_MODULE_NOT_FOUND]: missing",
+    ...Array.from({ length: 150 }, (_, index) => `normal output ${index}`),
+    "Traceback (most recent call last):",
+    "ValueError",
+    "2 errors found",
+  ].join("\n");
+  const expectedErrors = [
+    "Error [ERR_MODULE_NOT_FOUND]: missing",
+    "ValueError",
+  ];
+  for (const implementation of [server, extension]) {
+    assert.deepEqual(
+      implementation.terminalErrorLines(transcript).map(({ text }) => text),
+      expectedErrors,
+    );
+    const bounded = implementation.compactTerminalOutput(transcript, 750);
+    assert.equal(bounded.truncated, true);
+    assert.ok(bounded.output.length <= 750);
+    assert.ok(bounded.output.includes(expectedErrors[0]));
+    assert.ok(bounded.output.includes(implementation.OMITTED_OUTPUT));
+  }
+  assert.deepEqual(
+    server.terminalErrorLines(transcript),
+    extension.terminalErrorLines(transcript),
   );
-  const extension = readFileSync(
-    join(__dirname, "../../src/capture/terminalEvidence.cjs"),
+  assert.deepEqual(
+    server.compactTerminalOutput(transcript, 750),
+    extension.compactTerminalOutput(transcript, 750),
   );
-  assert.deepEqual(server, extension);
 });

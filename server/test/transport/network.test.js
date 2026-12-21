@@ -7,18 +7,46 @@ import { randomUUID } from "node:crypto";
 import { loadConfig } from "../../src/config.js";
 import { createLectureServer, fetch } from "../../test-support/studentAuth.js";
 
-function externalIPv4(t) {
+function externalIPv4() {
   try {
     return Object.values(networkInterfaces())
       .flat()
       .find((address) => address.family === "IPv4" && !address.internal);
   } catch (error) {
     if (error.code !== "ERR_SYSTEM_ERROR") throw error;
-    t.diagnostic(
-      "Network interface enumeration is unavailable in this environment",
-    );
     return undefined;
   }
+}
+
+// 실제 외부 IPv4가 없는 환경에서도 운영 서버의 HTTP 접근 정책을 검증한다.
+// 테스트 전용 표시로 소켓의 원격 주소만 대체하며 실제 요청 처리기는 그대로 사용한다.
+function networkEndpoint(t, server, externalAddress) {
+  const localUrl = `http://127.0.0.1:${server.address().port}`;
+  if (externalAddress) {
+    return {
+      localUrl,
+      networkUrl: `http://${externalAddress.address}:${server.address().port}`,
+      externalHeaders: {},
+    };
+  }
+  t.diagnostic(
+    "No external IPv4 available; using simulated remote socket address",
+  );
+  const originalAddresses = new WeakMap();
+  const header = "x-lct-test-external-peer";
+  server.prependListener("request", (request) => {
+    const socket = request.socket;
+    if (!originalAddresses.has(socket))
+      originalAddresses.set(socket, socket.remoteAddress);
+    Object.defineProperty(socket, "remoteAddress", {
+      configurable: true,
+      value: request.headers[header]
+        ? "192.0.2.10"
+        : originalAddresses.get(socket),
+    });
+    delete request.headers[header];
+  });
+  return { localUrl, networkUrl: localUrl, externalHeaders: { [header]: "1" } };
 }
 
 test(
@@ -34,8 +62,7 @@ test(
       loadConfig({ STUDENT_ACCESS_CODE: "test", HOST: "127.0.0.1" }).host,
       "127.0.0.1",
     );
-    const externalAddress = externalIPv4(t);
-    if (!externalAddress) return t.skip("No non-loopback IPv4 interface");
+    const externalAddress = externalIPv4();
 
     const server = createLectureServer({ allowExternalHttp: true });
     server.listen(port, host);
@@ -45,11 +72,20 @@ test(
       server.closeAllConnections();
       server.close();
     });
-    const localUrl = `http://127.0.0.1:${server.address().port}`;
-    const networkUrl = `http://${externalAddress.address}:${server.address().port}`;
+    const { localUrl, networkUrl, externalHeaders } = networkEndpoint(
+      t,
+      server,
+      externalAddress,
+    );
 
-    assert.equal((await fetch(`${networkUrl}/api/health`)).status, 200);
-    const network = makeClient(t, networkUrl);
+    assert.equal(
+      (await fetch(`${networkUrl}/api/health`, { headers: externalHeaders }))
+        .status,
+      200,
+    );
+    const network = makeClient(t, networkUrl, {
+      extraHeaders: externalHeaders,
+    });
     const local = makeClient(t, localUrl);
     const connection = await network.post("student/connect", {
       seatNumber: 1,
@@ -57,11 +93,12 @@ test(
     });
     assert.equal(connection.status, 200);
     assert.equal(connection.data.seatId, "seat-1");
-    await assert.rejects(network.dashboard());
+    await assert.rejects(network.dashboard(), /SSE 403/);
     assert.equal(
       (
         await fetch(
           `${networkUrl}/api/dashboard/work-snapshots?seatId=seat-1&view=list`,
+          { headers: externalHeaders },
         )
       ).status,
       403,
@@ -104,8 +141,7 @@ test(
 );
 
 test("external plain HTTP is rejected by default", async (t) => {
-  const externalAddress = externalIPv4(t);
-  if (!externalAddress) return t.skip("No non-loopback IPv4 interface");
+  const externalAddress = externalIPv4();
   const server = createLectureServer();
   server.listen(0, "0.0.0.0");
   await once(server, "listening");
@@ -113,17 +149,15 @@ test("external plain HTTP is rejected by default", async (t) => {
     server.closeAllConnections();
     server.close();
   });
-  assert.equal(
-    (
-      await fetch(
-        `http://${externalAddress.address}:${server.address().port}/api/health`,
-      )
-    ).status,
-    403,
+  const { localUrl, networkUrl, externalHeaders } = networkEndpoint(
+    t,
+    server,
+    externalAddress,
   );
-  assert.equal(
-    (await fetch(`http://127.0.0.1:${server.address().port}/api/health`))
-      .status,
-    200,
-  );
+  const denied = await fetch(`${networkUrl}/api/health`, {
+    headers: externalHeaders,
+  });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).error, "External HTTPS required");
+  assert.equal((await fetch(`${localUrl}/api/health`)).status, 200);
 });

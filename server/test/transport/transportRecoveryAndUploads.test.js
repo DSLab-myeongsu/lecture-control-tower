@@ -157,28 +157,53 @@ test(
 
 test(
   "expired recovery and explicit offline disconnect cannot restore old session",
-  { timeout: 10000 },
+  { timeout: 20000 },
   async (t) => {
+    // 실제 요청과 주기적 세션 정리 로직은 유지하고, 만료 판정 시각만 제어한다.
+    // 병렬 실행 중 CPU 지연으로 복구 가능 구간이 지나가는 경쟁 조건을 방지한다.
+    let currentTime = Date.now();
+    t.mock.method(Date, "now", () => currentTime);
+    const sessionTimeoutMs = 100;
+    const sessionRecoveryMs = 400;
     const { base, post } = await setup(t, {
-      sessionTimeoutMs: 100,
-      sessionRecoveryMs: 400,
+      sessionTimeoutMs,
+      sessionRecoveryMs,
     });
     const student = studentAt();
-    const { data: registration } = await post("student", "connect", student);
-    const runId = registration.runId;
+    const registration = await post("student", "connect", student);
+    assert.equal(registration.status, 200);
+    const runId = registration.data.runId;
     const original = (await workList(base, student)).sessionId;
+    assert.ok(original);
+    currentTime += sessionTimeoutMs + 1;
     await waitForOfflineList(base, student);
-    await sleep(450);
-    await post("student", "connect", { ...student, runId }, runId);
+    currentTime += sessionRecoveryMs + 1;
+    const reconnected = await post(
+      "student",
+      "connect",
+      { ...student, runId },
+      runId,
+    );
+    assert.equal(reconnected.status, 200);
     const second = (await workList(base, student)).sessionId;
+    assert.ok(second);
     assert.notEqual(second, original);
+    currentTime += sessionTimeoutMs + 1;
     await waitForOfflineList(base, student);
     assert.equal(
       (await post("student", "disconnect", student, runId)).status,
       200,
     );
-    await post("student", "connect", { ...student, runId }, runId);
-    assert.notEqual((await workList(base, student)).sessionId, second);
+    const fresh = await post(
+      "student",
+      "connect",
+      { ...student, runId },
+      runId,
+    );
+    assert.equal(fresh.status, 200);
+    const finalSession = (await workList(base, student)).sessionId;
+    assert.ok(finalSession);
+    assert.notEqual(finalSession, second);
   },
 );
 
@@ -267,14 +292,13 @@ test(
       });
       return { status: response.status, data: await response.json() };
     }
-    assert.equal(
-      (
-        await chunk(0, payload.subarray(0, CHUNK_BYTES), {
-          "X-LCT-Run-Id": "old-run",
-        })
-      ).status,
-      409,
-    );
+    // 서버 실행 ID는 본문 수신 전에 검증하므로 최소 크기의 요청을 사용한다.
+    const staleRunResponse = await chunk(0, payload.subarray(0, 1), {
+      "X-LCT-Run-Id": "old-run",
+    });
+
+    assert.equal(staleRunResponse.status, 409);
+    assert.equal(staleRunResponse.data.code, "SERVER_RUN_CHANGED");
     assert.equal((await chunk(CHUNK_BYTES)).status, 410);
     assert.equal((await chunk(0)).data.receivedBytes, CHUNK_BYTES);
     assert.equal((await chunk(0)).data.receivedBytes, CHUNK_BYTES);

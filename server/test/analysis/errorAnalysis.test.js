@@ -1,39 +1,12 @@
-import { makeClient } from "../../test-support/httpClient.js";
+import { startLectureHttpTest } from "../../test-support/lectureHttp.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { createLectureServer, fetch } from "../../test-support/studentAuth.js";
 import { MAX_OUTPUT_TOKENS } from "../../src/services/analysisBudget.js";
 import {
   createErrorAnalyzer,
   parseAnalysisResponse,
 } from "../../src/services/errorAnalysis.js";
-
-async function setup(t, errorAnalyzer) {
-  const server = createLectureServer({ errorAnalyzer });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => {
-    server.closeEventStreams();
-    server.closeAllConnections();
-    server.close();
-  });
-  const base = `http://127.0.0.1:${server.address().port}/api`;
-  const client = makeClient(t, base.replace(/\/api$/, ""));
-  return {
-    post: client.post,
-    dashboard: client.dashboard,
-    async get(path) {
-      return (await fetch(`${base}/${path}`)).json();
-    },
-    async read(path, headers = {}) {
-      const response = await fetch(`${base}/${path}`, { headers });
-      const data = await response.json();
-      return { status: response.status, data, body: data };
-    },
-  };
-}
 
 const makeStudent = (seatId) => ({ seatId, clientId: randomUUID() });
 const makeSnapshot = () => ({
@@ -64,79 +37,6 @@ const makeSnapshot = () => ({
   execution: { exitCode: 1 },
 });
 
-test("student can cancel own pending or accepted call, cannot cancel stale or foreign calls, and can request again", async (t) => {
-  const { post, get } = await setup(t);
-  const student = makeStudent("seat-1");
-  const other = makeStudent("seat-2");
-  await post("student/connect", student);
-  await post("student/connect", other);
-  const first = (await post("student/help-request", student)).body.request;
-  assert.equal(
-    (await post("student/help-cancel", { ...other, id: first.id })).status,
-    409,
-  );
-  assert.equal(
-    (
-      await post("student/help-cancel", {
-        ...student,
-        clientId: other.clientId,
-        id: first.id,
-      })
-    ).status,
-    403,
-  );
-  const cancelled = await post("student/help-cancel", {
-    ...student,
-    id: first.id,
-  });
-  assert.equal(cancelled.body.request.status, "cancelled");
-  assert.ok(cancelled.body.request.cancelledAt);
-  assert.equal(
-    (await post("student/work:sync", student)).body.activeHelpRequestId,
-    null,
-  );
-  assert.equal(
-    (
-      await post("dashboard/help-requests/start", {
-        id: first.id,
-        expectedRevision: first.revision,
-      })
-    ).status,
-    409,
-  );
-  const second = (await post("student/help-request", student)).body.request;
-  assert.notEqual(first.id, second.id);
-  assert.equal(
-    (await post("student/help-cancel", { ...student, id: first.id })).status,
-    409,
-  );
-  await post("dashboard/help-requests/start", {
-    id: second.id,
-    expectedRevision: second.revision,
-  });
-  assert.equal(
-    (await post("student/help-cancel", { ...student, id: second.id })).status,
-    200,
-  );
-  assert.equal(
-    (await post("dashboard/help-requests/complete", { id: second.id })).status,
-    409,
-  );
-  assert.equal(
-    (await get("dashboard/help-requests")).items.filter(
-      (item) => item.status === "cancelled",
-    ).length,
-    2,
-  );
-
-  assert.equal(
-    (await get("dashboard/logs")).filter(
-      (item) => item.type === "help_cancelled",
-    ).length,
-    0,
-  );
-});
-
 test("analysis is local, explicitly consented, session-scoped, cached, and redacted", async (t) => {
   const calls = [];
   const summary = {
@@ -165,7 +65,9 @@ test("analysis is local, explicitly consented, session-scoped, cached, and redac
       );
     },
   });
-  const { post, get, read } = await setup(t, analyzer);
+  const { post, get, read } = await startLectureHttpTest(t, {
+    errorAnalyzer: analyzer,
+  });
   const student = makeStudent("seat-1");
   const old = makeSnapshot();
   const snapshot = makeSnapshot();
@@ -374,68 +276,6 @@ test("truncated JSON after successful tool evidence is explicitly marked insuffi
   assert.match(result.reasoning, /출력 토큰 제한/);
 });
 
-test("online screen share is session scoped, local-view only, and stops without retaining a frame", async (t) => {
-  const { post, dashboard, read } = await setup(t);
-  const student = { seatId: "online-2", clientId: randomUUID() };
-  await post("student/connect", student);
-  const viewer = await dashboard();
-  assert.equal(
-    (await post("dashboard/screen-share/request", { seatId: student.seatId }))
-      .status,
-    200,
-  );
-  assert.ok((await post("student/work:sync", student)).body.screenShareInvite);
-  assert.equal(
-    (
-      await post("student/screen-share/start", {
-        ...student,
-        clientId: randomUUID(),
-      })
-    ).status,
-    403,
-  );
-  const { shareId } = (await post("student/screen-share/start", student)).body;
-  assert.ok(shareId);
-  viewer.emit("screen:subscribe", student.seatId);
-  await post("dashboard/ping", { seatId: student.seatId });
-  const frame = Buffer.from([255, 216, 255, 217]);
-  const displayed = once(viewer, "screen:frame");
-  assert.equal(
-    (await post("student/screen-share/frame", { ...student, shareId, frame }))
-      .status,
-    200,
-  );
-  assert.deepEqual((await displayed)[0].frame, frame);
-  assert.equal(
-    (
-      await read("dashboard/screen-share?seatId=online-2", {
-        Origin: "https://other.example",
-      })
-    ).status,
-    403,
-  );
-  assert.equal(
-    (
-      await post("student/screen-share/frame", {
-        ...student,
-        shareId: "wrong",
-        frame,
-      })
-    ).status,
-    409,
-  );
-  const ended = once(viewer, "screen:ended");
-  assert.equal(
-    (await post("student/screen-share/stop", { ...student, shareId })).status,
-    200,
-  );
-  assert.equal((await ended)[0].seatId, student.seatId);
-  assert.equal(
-    (await read("dashboard/screen-share?seatId=online-2")).status,
-    404,
-  );
-});
-
 test("only the latest currently erroneous state permits new diagnosis; recovery blocks direct POST", async (t) => {
   let externalCalls = 0;
   const analyzer = createErrorAnalyzer({
@@ -464,7 +304,9 @@ test("only the latest currently erroneous state permits new diagnosis; recovery 
       });
     },
   });
-  const { post, get, read } = await setup(t, analyzer);
+  const { post, get, read } = await startLectureHttpTest(t, {
+    errorAnalyzer: analyzer,
+  });
   const student = makeStudent("seat-1");
   await post("student/connect", student);
   const baseTime = Date.now();

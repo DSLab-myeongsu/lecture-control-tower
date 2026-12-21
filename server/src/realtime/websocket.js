@@ -1,3 +1,4 @@
+import { dispatchRealtimeAction } from "./actionRpc.js";
 import { STATUS_CODES } from "node:http";
 import { bearerToken, validSession } from "../services/studentAuth.js";
 import { editorExpired, editorMatches } from "../services/floating.js";
@@ -15,6 +16,7 @@ export function createRealtimeSockets({
   runId,
   dashboardAccessCode,
   transport,
+  routeAction,
   adaptiveHeartbeat = true,
   log = () => {},
 }) {
@@ -22,7 +24,7 @@ export function createRealtimeSockets({
     WebSocketServer &&
     new WebSocketServer({
       noServer: true,
-      maxPayload: 1024,
+      maxPayload: 2 * 1024 * 1024 + 4096,
       perMessageDeflate: false,
     });
   if (!hub)
@@ -144,7 +146,54 @@ export function createRealtimeSockets({
           connection.alive = true;
         });
         connection.on("error", () => connection.terminate());
-        connection.on("message", () => connection.close(1008));
+        let inFlight = 0;
+        connection.on("message", async (bytes, binary) => {
+          if (binary || inFlight >= 8) return connection.close(1008);
+          let message;
+          try {
+            message = JSON.parse(bytes.toString());
+          } catch {
+            return connection.close(1008);
+          }
+          if (
+            message?.event !== "rpc" ||
+            typeof message.requestId !== "string" ||
+            message.requestId.length > 80
+          )
+            return connection.close(1008);
+          if (
+            student &&
+            !validStudentSocket(student, {
+              token,
+              hostId: request.headers["x-lct-host-id"],
+            })
+          )
+            return connection.close(1008);
+          inFlight++;
+          try {
+            const result = await dispatchRealtimeAction(
+              routeAction,
+              request,
+              mode,
+              student ? "student" : "dashboard",
+              message,
+            );
+            send(connection, {
+              event: "rpc:result",
+              requestId: message.requestId,
+              ...result,
+            });
+          } catch {
+            send(connection, {
+              event: "rpc:result",
+              requestId: message.requestId,
+              status: 500,
+              data: { error: "Realtime action failed" },
+            });
+          } finally {
+            inFlight--;
+          }
+        });
         if (student) {
           studentSockets.get(student)?.connection.terminate();
           studentSockets.set(student, {
@@ -157,7 +206,7 @@ export function createRealtimeSockets({
               studentSockets.delete(student);
           });
           // 구버전 확장도 wake를 처리하며, 신버전만 완화된 주기를 사용한다.
-          send(connection, { event: "wake", adaptiveHeartbeat });
+          send(connection, { event: "wake", adaptiveHeartbeat, rpc: true });
         } else {
           connection.studentDelta =
             new URL(request.url, "http://localhost").searchParams.get(
@@ -167,7 +216,7 @@ export function createRealtimeSockets({
           connection.on("close", () => dashboards.delete(connection));
           for (const event of transport.poll(null, null).events)
             send(connection, event);
-          send(connection, { event: "realtime:ready" });
+          send(connection, { event: "realtime:ready", rpc: true });
         }
       });
     });

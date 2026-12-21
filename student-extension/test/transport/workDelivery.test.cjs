@@ -29,6 +29,10 @@ function harness(responses, options = {}) {
     clearTimeout() {},
     require(name) {
       if (name === "vscode") return vscode;
+      if (name === "./network/realtimeRpc")
+        return require("../../src/network/realtimeRpc");
+      if (name === "./network/floatingSession")
+        return { findFloating: async () => null };
       if (name === "./network/realtimeTiming")
         return require("../../src/network/realtimeTiming");
       if (name === "./network/agentToolRunner")

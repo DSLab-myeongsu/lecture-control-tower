@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { request as httpRequest } from "node:http";
+import { tunnelRequest } from "../../test-support/tunnelRequest.js";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,42 +62,26 @@ async function setup(t, configuredAccessCode = accessCode) {
   );
 
   const login = (code) =>
-    fetch(dashboardUrl + "/dashboard-login", {
+    tunnelRequest(dashboardUrl + "/dashboard-login", {
       method: "POST",
-      redirect: "manual",
       headers: { ...proxyHeaders, Origin: `https://${host}` },
       body: new URLSearchParams({ accessCode: code }),
     });
   const authenticated = await login(configuredAccessCode);
   assert.equal(authenticated.status, 303);
+  assert.equal(authenticated.headers.get("location"), "/");
+  assert.match(
+    authenticated.headers.get("set-cookie"),
+    /; Path=\/; Secure; HttpOnly; SameSite=Strict$/,
+  );
   configuredHeaders.Cookie = authenticated.headers
     .get("set-cookie")
     .split(";")[0];
   const authHeaders = configuredHeaders;
   const request = (path, init = {}) =>
-    new Promise((resolve, reject) => {
-      const outgoing = httpRequest(
-        dashboardUrl + path,
-        {
-          method: init.method ?? "GET",
-          headers: { ...configuredHeaders, ...init.headers },
-        },
-        (incoming) => {
-          const chunks = [];
-          incoming.on("data", (chunk) => chunks.push(chunk));
-          incoming.on("error", reject);
-          incoming.on("end", () =>
-            resolve(
-              new Response(
-                incoming.statusCode === 204 ? null : Buffer.concat(chunks),
-                { status: incoming.statusCode, headers: incoming.headers },
-              ),
-            ),
-          );
-        },
-      );
-      outgoing.on("error", reject);
-      outgoing.end(init.body);
+    tunnelRequest(dashboardUrl + path, {
+      ...init,
+      headers: { ...configuredHeaders, ...init.headers },
     });
   const poll = async (previous) => {
     const query = previous
@@ -204,7 +188,7 @@ test("remote dashboard protects static files and all APIs; student and main port
     "/api/dashboard/events",
     "/api/dashboard/screen-frame?seatId=online-1",
   ]) {
-    const unauthenticated = await fetch(dashboardUrl + path, {
+    const unauthenticated = await tunnelRequest(dashboardUrl + path, {
       headers: proxyHeaders,
     });
     assert.equal(unauthenticated.status, path === "/" ? 200 : 401, path);
@@ -451,4 +435,21 @@ test("six independent remote dashboards receive shared changes, reconnect and sc
         event.payload.some((seat) => seat.seatId === onlineStudent.seatId),
     ),
   );
+});
+
+test("dashboard login requires a same-origin HTTPS POST and never issues a cookie on rejection", async (t) => {
+  const { dashboardUrl } = await setup(t);
+  for (const headers of [
+    proxyHeaders,
+    { ...proxyHeaders, Origin: "https://other.example" },
+    { ...proxyHeaders, Origin: `https://${host}`, "X-Forwarded-Proto": "http" },
+  ]) {
+    const rejected = await tunnelRequest(dashboardUrl + "/dashboard-login", {
+      method: "POST",
+      headers,
+      body: new URLSearchParams({ accessCode }),
+    });
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.headers.get("set-cookie"), null);
+  }
 });

@@ -54,8 +54,21 @@ function diagnosticsForWorkspace(
 ) {
   const items = [];
   for (const [uri, entries] of diagnosticRows) {
-    const location = notebookLocations.get(uri.toString());
-    const file = relativeFile(location?.uri ?? uri);
+    const location =
+      notebookLocations.get(uri.toString()) ??
+      (uri.scheme === "vscode-notebook-cell"
+        ? [...notebookLocations.values()].find(
+            (candidate) =>
+              candidate.uri.path === uri.path && candidate.cellIndex === null,
+          )
+        : undefined);
+    // 셀 URI는 작업 공간의 실제 Notebook 파일 URI로 변환한다.
+    const resource =
+      location?.uri ??
+      (uri.scheme === "vscode-notebook-cell"
+        ? uri.with?.({ scheme: "file", fragment: "", query: "" })
+        : uri);
+    const file = resource && relativeFile(resource);
     if (!file) continue;
     for (const entry of entries) {
       if (dashboard && entry.severity !== 0 && entry.severity !== 1) continue;

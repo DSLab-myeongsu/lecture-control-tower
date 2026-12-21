@@ -142,3 +142,58 @@ test("dashboard rejects closed source without reliable event timestamps", async 
   assert.equal(state.reads(), 0);
   collector.dispose();
 });
+
+test("raw search limit remains partial after excluded paths are filtered and cached", async () => {
+  const state = setup();
+  state.vscode.workspace.createFileSystemWatcher = () => ({ dispose() {} });
+  let searches = 0;
+  state.vscode.workspace.findFiles = async (_include, _exclude, limit) => {
+    searches++;
+    assert.equal(limit, 2001);
+    return [
+      state.doc.uri,
+      ...Array.from({ length: limit - 1 }, (_, index) =>
+        state.uri(`/lab/token-${index}.txt`),
+      ),
+    ];
+  };
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  try {
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    const first = collector.pending()[0];
+    assert.deepEqual(Array.from(first.projectFiles), ["main.py"]);
+    assert.equal(first.projectTruncated, true);
+    await collector.acknowledge([first.id]);
+
+    state.events.save(state.doc);
+    await waitFor(() => collector.pending().length);
+    assert.equal(collector.pending()[0].projectTruncated, true);
+    assert.equal(searches, 1);
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("an unsaturated raw search remains complete after filtering excluded paths", async () => {
+  const state = setup();
+  state.vscode.workspace.findFiles = async () => [
+    state.doc.uri,
+    state.uri("/lab/token.txt"),
+  ];
+  const evidence = state.load("officialEvidence.js").createOfficialEvidence();
+  try {
+    const result = await evidence.invoke(
+      "find_workspace_files",
+      {},
+      undefined,
+      {
+        dashboard: true,
+      },
+    );
+    assert.deepEqual(Array.from(result.files), ["main.py"]);
+    assert.equal(result.searchLimited, false);
+  } finally {
+    evidence.dispose();
+  }
+});

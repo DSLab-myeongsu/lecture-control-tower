@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
+import { tunnelRequest } from "../../test-support/tunnelRequest.js";
 import {
   createLectureServer,
   TEST_ACCESS_CODE,
@@ -176,9 +177,8 @@ test("WebSocket tunnel boundaries preserve role and HTTPS authentication", async
     "X-Forwarded-Proto": "https",
     Origin: "https://lecture-ta.trycloudflare.com",
   };
-  const login = await fetch(dashboardTunnel + "/dashboard-login", {
+  const login = await tunnelRequest(dashboardTunnel + "/dashboard-login", {
     method: "POST",
-    redirect: "manual",
     headers,
     body: new URLSearchParams({ accessCode: "ta-test" }),
   });

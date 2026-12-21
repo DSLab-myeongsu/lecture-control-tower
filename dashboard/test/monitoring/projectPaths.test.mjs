@@ -101,3 +101,17 @@ test("runtime error file and explicitly selected problem files can be revealed",
   assert.ok(expanded.has("project/runtime"));
   assert.ok(expanded.has("project/warnings"));
 });
+
+test("empty folders remain independent tree nodes even with no files", async () => {
+  const { buildFileTree } =
+    await import("../../src/features/studentWork/utils/projectPaths.ts");
+  const tree = buildFileTree([], ["empty", "nested/child"]);
+  assert.deepEqual(
+    tree.map(({ name }) => name),
+    ["empty", "nested"],
+  );
+  assert.equal(tree[0].isFolder, true);
+  assert.deepEqual(tree[0].children, []);
+  assert.equal(tree[1].children[0].path, "nested/child");
+  assert.deepEqual(buildFileTree([], []), []);
+});

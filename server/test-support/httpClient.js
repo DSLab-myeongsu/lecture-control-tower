@@ -62,7 +62,10 @@ export function makeClient(t, baseUrl, options = {}) {
           ...headers,
         },
         body: JSON.stringify(packet),
-        signal: AbortSignal.timeout(5000),
+        // AI 분석은 토큰 워커 초기화까지 기다리는 동기 요청이다.
+        signal: AbortSignal.timeout(
+          route === "dashboard/error-analysis" ? 30_000 : 10_000,
+        ),
       },
     );
     const data = await response.json();

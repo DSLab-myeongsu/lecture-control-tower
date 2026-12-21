@@ -18,6 +18,7 @@ type SavedCell = {
 export function parseSavedNotebook(
   file: string,
   content: string,
+  full = false,
 ): NotebookSnapshot | undefined {
   if (!/\.ipynb$/i.test(file)) return undefined;
   const asText = (value: unknown): string =>
@@ -34,27 +35,27 @@ export function parseSavedNotebook(
         notebook.metadata?.language_info?.name ||
           notebook.metadata?.kernelspec?.language,
       ) || "python";
+    const limitText = (text: string) => (full ? text : text.slice(0, 8000));
     const cells: NotebookSnapshot["cells"] = notebook.cells
-      .slice(0, 64)
+      .slice(0, full ? undefined : 64)
       .map((cell: SavedCell | null, index: number) => {
         const outputs: { items: NotebookOutputItem[] }[] = [];
         for (const output of Array.isArray(cell?.outputs)
-          ? cell.outputs.slice(0, 4)
+          ? cell.outputs.slice(0, full ? undefined : 4)
           : []) {
           const items: NotebookOutputItem[] = [];
           if (output?.output_type === "stream")
             items.push({
               mime: "text/plain",
               encoding: "utf8",
-              data: asText(output.text).slice(0, 8000),
+              data: limitText(asText(output.text)),
             });
           else if (output?.output_type === "error")
             items.push({
               mime: "application/vnd.code.notebook.error",
               encoding: "utf8",
               data:
-                asText(output.traceback).slice(0, 8000) ||
-                asText(output.evalue),
+                limitText(asText(output.traceback)) || asText(output.evalue),
             });
           else if (output?.data) {
             // 노트북 HTML은 실행하지 않고 텍스트 및 안전한 래스터 이미지만 표시한다.
@@ -70,11 +71,11 @@ export function parseSavedNotebook(
                 items.push({
                   mime,
                   encoding: "utf8",
-                  data: data.slice(0, 8000),
+                  data: limitText(data),
                 });
               else if (
                 data &&
-                data.length <= 87384 &&
+                (full || data.length <= 87384) &&
                 /^[A-Za-z0-9+/=]+$/.test(data)
               )
                 items.push({ mime, encoding: "base64", data });
@@ -87,7 +88,7 @@ export function parseSavedNotebook(
           kind: cell?.cell_type === "markdown" ? 1 : 2,
           document: {
             languageId: cell?.cell_type === "markdown" ? "markdown" : language,
-            source: asText(cell?.source).slice(0, 8000),
+            source: limitText(asText(cell?.source)),
           },
           executionSummary:
             typeof cell?.execution_count === "number" &&

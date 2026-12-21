@@ -212,7 +212,7 @@ export default function SeatDetailPanel({
         )}
       {viewingEnabled && (
         <StudentWorkPanel
-          key={`${seat.id}:${connectionStatus}:${Boolean(studentStatus?.isConnected)}`}
+          key={`${seat.id}:${studentStatus?.sessionId ?? "empty"}`}
           seatId={seat.id}
           awaitingEditor={studentStatus?.floating && !studentStatus.editorConnected}
           awaitingWork={studentStatus?.floating && studentStatus.editorConnected && !studentStatus.telemetrySummary}

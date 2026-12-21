@@ -2,7 +2,7 @@
   "name": "lecture-control-student",
   "displayName": "Lecture Control Student",
   "description": "Lecture Control Tower 수강생 연결 및 조교 호출 확장 프로그램",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "publisher": "lecture-control-local",
   "engines": {
     "vscode": "^1.93.0"

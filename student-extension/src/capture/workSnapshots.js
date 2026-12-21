@@ -1,6 +1,10 @@
 const vscode = require("vscode");
-const { randomUUID } = require("node:crypto");
-const { createOfficialEvidence, fileName } = require("./officialEvidence");
+const { randomUUID, createHash } = require("node:crypto");
+const {
+  createOfficialEvidence,
+  fileName,
+  relativeFile,
+} = require("./officialEvidence");
 const { collectActiveTargets } = require("./activeTargets");
 const { activeUri } = require("./evidence");
 
@@ -52,6 +56,7 @@ function createWorkSnapshots({
   let summaryRevision = 0;
   let lastSummaryTime = 0,
     lastCaptureTime = 0;
+  let previousRuntimeTargetIds = new Set();
   let previouslyHadError = false,
     diagnosticErrorCount = 0,
     notebookError = false,
@@ -82,21 +87,77 @@ function createWorkSnapshots({
     capturedTargetId = null,
     recoveryScheduled = false;
   const closedNotebookFailures = new Map();
+  const changedFiles = new Map();
+  const automaticallyCollectedFiles = new Set();
+  // 실패한 Notebook은 활성 편집기에서 벗어나도 다음 수집 이벤트에서 재시도한다.
+  const notebookCollectionAttempts = new Map();
+  const removedPaths = new Map();
+  const structureTargets = new Set();
+  let structureTimer;
+  // 수집기 재생성 이후의 변경 순번은 이전 수집기의 순번과 독립적이다.
+  const collectorGenerationId = randomUUID();
+  let fileChangeRevision = 0;
+  const pendingMutationAcks = new Map();
+  // 절대 경로는 전송하지 않고 동일 루트 여부만 확인할 수 있는 식별자를 사용한다.
+  const workspaceRoots = () =>
+    (vscode.workspace.workspaceFolders ?? []).map((folder) => {
+      const probe = vscode.Uri.joinPath(folder.uri, "__lct_path_probe__");
+      const relative = vscode.workspace
+        .asRelativePath(probe, true)
+        .replace(/\\/g, "/");
+      return {
+        id: createHash("sha256").update(folder.uri.toString()).digest("hex"),
+        prefix: relative.slice(0, Math.max(0, relative.lastIndexOf("/"))),
+      };
+    });
+  const rootFor = (file, roots) =>
+    roots
+      .filter(
+        ({ prefix }) =>
+          !prefix || file === prefix || file.startsWith(prefix + "/"),
+      )
+      .sort((first, second) => second.prefix.length - first.prefix.length)[0];
+  let previousRoots = workspaceRoots();
+  const sameRoot = (file, before, after) => {
+    const previous = rootFor(file, before),
+      current = rootFor(file, after);
+    return Boolean(
+      previous &&
+      current &&
+      previous.id === current.id &&
+      previous.prefix === current.prefix,
+    );
+  };
+  function rememberChangedFile(file) {
+    if (!file) return;
+    changedFiles.set(file, ++fileChangeRevision);
+  }
 
   const notebookKey = (notebook) => notebook.uri.toString();
   const hasNotebookFailure = () =>
     notebookFailures.size > 0 || closedNotebookFailures.size > 0;
   let liveTimer;
-  function changed() {
+  const liveFiles = new Set();
+  function changed(file) {
     if (!initialized || disposed || !vscode.workspace.isTrusted) return;
+    if (file) {
+      liveFiles.delete(file);
+      liveFiles.add(file);
+      if (liveFiles.size > MAX_DASHBOARD_SOURCE_FILES)
+        liveFiles.delete(liveFiles.values().next().value);
+    }
     clearTimeout(liveTimer);
     liveTimer = setTimeout(() => {
+      const files = [...liveFiles].reverse();
+      liveFiles.clear();
       if (!disposed && vscode.workspace.isTrusted && vscode.workspace.workspaceFolders?.length)
-        capture("live_update", fileName(activeUri()));
+        capture("live_update", files[0] ?? fileName(activeUri()), null, null, [], null, files);
     }, 2400);
   }
   const evidence = createOfficialEvidence({
     collectAnalysisDetails: aiAnalysisAllowed,
+    onWorkspaceFileChanged: rememberChangedFile,
+    onWorkspaceStructureChanged: observeStructureChange,
     notebookFailureId: (cell) => notebookFailures.get(cell)?.id ?? null,
     onRuntimeStatusChange: () => {
       if (!disposed) Promise.resolve().then(publishSummary);
@@ -134,7 +195,7 @@ function createWorkSnapshots({
     return chosen;
   }
 
-  function publishSummary() {
+  function publishSummary(captureHandled = false) {
     if (
       disposed ||
       !vscode.workspace.isTrusted ||
@@ -142,10 +203,20 @@ function createWorkSnapshots({
     )
       return;
     const currentRuntimeError = runtimeError();
+    const runtimeTargetIds = new Set(
+      evidence.activeRuntimeTargets().map((target) => target.id),
+    );
+    const runtimeTargetRecovered = [...previousRuntimeTargetIds].some(
+      (id) => !runtimeTargetIds.has(id),
+    );
+    const newRuntimeTarget = [...runtimeTargetIds].some(
+      (id) => !previousRuntimeTargetIds.has(id),
+    );
+    previousRuntimeTargetIds = runtimeTargetIds;
     const hadError = diagnosticErrorCount > 0 || currentRuntimeError;
     const recovered = previouslyHadError && !hadError;
     previouslyHadError = hadError;
-    if (recovered && initialized)
+    if (recovered && initialized && !captureHandled)
       Promise.resolve().then(() => {
         if (!disposed && diagnosticErrorCount === 0 && !runtimeError())
           capture("error_resolved");
@@ -166,15 +237,22 @@ function createWorkSnapshots({
 
     if (
       currentTarget &&
-      currentTarget.id !== capturedTargetId &&
+      (currentTarget.id !== capturedTargetId ||
+        (runtimeTargetRecovered && !newRuntimeTarget)) &&
       initialized &&
+      !captureHandled &&
       !recoveryScheduled
     ) {
       recoveryScheduled = true;
       Promise.resolve().then(() => {
         recoveryScheduled = false;
         const remaining = selectTarget();
-        if (!disposed && remaining && remaining.id !== capturedTargetId)
+        if (
+          !disposed &&
+          remaining &&
+          (remaining.id !== capturedTargetId ||
+            (runtimeTargetRecovered && !newRuntimeTarget))
+        )
           capture(
             "error_resolved",
             remaining.file ?? null,
@@ -212,11 +290,11 @@ function createWorkSnapshots({
     };
     onSummary();
   }
-  function updateSummary(result, summarySequence) {
+  function updateSummary(result, summarySequence, captureHandled = false) {
     if (disposed || summarySequence < latestSummarySequence) return;
     latestSummarySequence = summarySequence;
     diagnosticErrorCount = result.counts.errors;
-    publishSummary();
+    publishSummary(captureHandled);
   }
   function listen(event, callback) {
     if (typeof event === "function")
@@ -265,9 +343,12 @@ function createWorkSnapshots({
     terminalFailure = null,
     targetCells = [],
     preferredTarget = null,
+    eventFiles = [],
     snapshotId,
   ) {
-    if (disposed || !vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.length) return;
+    if (disposed || !vscode.workspace.isTrusted) return;
+    // A scope transition can publish an empty structure to invalidate old project paths.
+    if (!vscode.workspace.workspaceFolders?.length && trigger !== "connected") return;
     const enqueueSnapshot =
       deliveryQueue.bindCapture?.() ??
       ((snapshot) => deliveryQueue.enqueue(snapshot));
@@ -278,7 +359,7 @@ function createWorkSnapshots({
     const analysisTarget = selectTarget(preferredTarget);
     if (
       analysisTarget?.file &&
-      (preferredTarget || trigger === "error_resolved")
+      (preferredTarget || (trigger === "error_resolved" && !targetFile))
     )
       targetFile = analysisTarget.file;
     if (
@@ -299,7 +380,9 @@ function createWorkSnapshots({
       hasError:
         ![
           "connected",
-          "file_saved","live_update",
+          "file_saved",
+          "live_update",
+          "file_structure_changed",
           "notebook_opened",
           "help_requested",
           "error_resolved",
@@ -309,14 +392,30 @@ function createWorkSnapshots({
       openEditorFiles: [],
       sources: [],
       notebooks: [],
+      // 변경 경로만 전달하여 조교가 추가 조회한 파일도 필요한 경우에만 갱신한다.
+      collectorGenerationId,
+      changedFiles: [...changedFiles]
+        .slice(0, 2000)
+        .map(([file, revision]) => ({ file, revision })),
       diagnostics: [],
       projectFiles: [],
-      projectTruncated: false,
+      projectFolders: [],
+      removedPaths: [...removedPaths.keys()].slice(0, 2000),
+      projectTruncated: true,
       projectRootNames: [],
+      workspaceRoots: workspaceRoots(),
+      pathRemovals: [...removedPaths]
+        .slice(0, 2000)
+        .map(([path, { removedAt }]) => ({ path, removedAt })),
       terminalExecutions: [],
       collectionStatus: "completed",
       collectionIssues: [],
     };
+
+    const capturedRemovals = snapshot.removedPaths.map((path) => [
+      path,
+      removedPaths.get(path),
+    ]);
 
     function markPartial(item, reason, file = null) {
       snapshot.collectionStatus = "partial";
@@ -397,8 +496,13 @@ function createWorkSnapshots({
     }
     const controller = new AbortController();
     captureControllers.add(controller);
-    let timer = setTimeout(
-      () => controller.abort(),
+    const coreController = new AbortController();
+    const coreSignal = AbortSignal.any([
+      controller.signal,
+      coreController.signal,
+    ]);
+    const timer = setTimeout(
+      () => coreController.abort(),
       isNewError || trigger === "help_requested"
         ? URGENT_CORE_CAPTURE_MS
         : CORE_CAPTURE_MS,
@@ -408,7 +512,8 @@ function createWorkSnapshots({
       name,
       args = {},
       fallback = null,
-      signal = controller.signal,
+      signal = coreSignal,
+      projectOptions = {},
     ) {
       try {
         // 파일 API가 취소를 무시할 수 있으므로 수집 기한에 대기를 종료한다.
@@ -416,10 +521,24 @@ function createWorkSnapshots({
         let onAbort;
         try {
           return await Promise.race([
-            evidence.invoke(name, args, signal, {
-              dashboard: true,
-              capturedBefore: eventTime,
-            }),
+            name === "dashboard_project_folders"
+              ? evidence.captureDashboardFolders(
+                  signal,
+                  projectOptions.onProjectProgress,
+                )
+              : evidence.invoke(name, args, signal, {
+                  dashboard: true,
+                  ...projectOptions,
+                  capturedBefore: eventTime,
+                  notebookErrorCells: args.file
+                    ? [
+                        ...activeTargets()
+                          .filter((target) => target.file === args.file)
+                          .map((target) => target.cellIndex),
+                        ...(args.file === targetFile ? targetCells : []),
+                      ]
+                    : [],
+                }),
             new Promise((_, reject) => {
               onAbort = () => reject(signal.reason);
               signal.addEventListener("abort", onAbort, { once: true });
@@ -434,6 +553,7 @@ function createWorkSnapshots({
         return fallback;
       }
     }
+    const attemptedNotebookFiles = new Set();
     async function gatherCore() {
       // 파일 작업 전에 이벤트 시점의 Problems를 동기적으로 확보한다.
       diagnosticResult ??= evidence.dashboardDiagnostics();
@@ -462,25 +582,50 @@ function createWorkSnapshots({
         };
 
       const openedAtEvent = evidence.dashboardOpenDocuments();
-      const activeFileAtEvent = fileName(activeUri());
+      const activeFileAtEvent = relativeFile(activeUri());
       const candidateFiles = [
         ...new Set(
           [
             targetFile,
             analysisTarget?.file,
             activeFileAtEvent,
+            ...eventFiles,
+            // 변경 파일이 반복되는 기존 오류보다 밀려 갱신되지 않는 현상을 방지한다.
+            ...snapshot.changedFiles
+              .filter(({ file }) => automaticallyCollectedFiles.has(file))
+              .map(({ file }) => file),
+            // 반복 실패한 대상도 순환하여 다른 Notebook의 재시도를 막지 않는다.
+            ...[...notebookCollectionAttempts]
+              .filter(([, attempt]) => attempt.incomplete)
+              .sort(([, first], [, second]) => first.sequence - second.sequence)
+              .map(([file]) => file),
+            ...activeTargets().map((target) => target.file),
+            ...(diagnosticResult?.errorKeys ?? []).map((item) => item.file),
             ...(diagnosticResult?.items ?? [])
               .filter((item) => item.severity === "errors")
               .map((item) => item.file),
-            ...(openedAtEvent?.tabs ?? []),
-          ].filter((file) => file && !/\.ipynb$/i.test(file)),
+          ].filter(Boolean),
         ),
       ];
-      const immediateFiles = candidateFiles.slice(
-        0,
-        MAX_DASHBOARD_SOURCE_FILES,
+      let notebookCount = 0;
+      const selectedFiles = candidateFiles
+        .filter((file) => {
+          if (!/\.ipynb$/i.test(file)) return true;
+          return ++notebookCount <= 4;
+        })
+        .slice(0, MAX_DASHBOARD_SOURCE_FILES);
+      // 결과가 없는 닫힌 Notebook도 실제 시도한 대상으로 기록한다.
+      for (const file of selectedFiles)
+        if (/\.ipynb$/i.test(file)) attemptedNotebookFiles.add(file);
+      const openNotebookFiles = new Set(
+        (vscode.workspace.notebookDocuments ?? []).map((notebook) =>
+          fileName(notebook.uri),
+        ),
       );
-      if (candidateFiles.length > immediateFiles.length)
+      const immediateFiles = selectedFiles.filter(
+        (file) => !openNotebookFiles.has(file),
+      );
+      if (candidateFiles.length > selectedFiles.length)
         markPartial("source", "limit");
       const sourceArgs = (file) => ({
         file,
@@ -501,7 +646,7 @@ function createWorkSnapshots({
       // 워크스페이스 스캔 전 오류 셀과 관련 노트북을 우선 고정한다.
 
       const openNotebooks = (vscode.workspace.notebookDocuments ?? []).filter(
-        (notebook) => fileName(notebook.uri),
+        (notebook) => selectedFiles.includes(fileName(notebook.uri)),
       );
       const failedCellsFor = (notebook) => [
         ...new Set(
@@ -575,7 +720,7 @@ function createWorkSnapshots({
         snapshot.terminalErrorExecution = terminalCapture.initialErrorExecution;
       snapshot.terminalCoverage = terminalCapture.coverage;
       const terminalResult = terminalCapture
-        .complete()
+        .complete(coreSignal)
         .then((result) => {
           snapshot.terminalExecutions = result.records;
           if (
@@ -637,7 +782,7 @@ function createWorkSnapshots({
         diagnostics &&
         captureSequence >= latestSummarySequence &&
         !disposed &&
-        !controller.signal.aborted
+        !coreSignal.aborted
       )
         updateSummary(diagnostics, captureSequence);
       if (diagnostics?.truncated) markPartial("diagnostics", "limit");
@@ -652,12 +797,29 @@ function createWorkSnapshots({
       );
       for (const notebook of notebookPlans) {
         const cells = [];
-        for (const [source, execution] of await Promise.all(notebook.pages)) {
-          if (!source) continue;
+        const pages = await Promise.all(notebook.pages);
+        let collectionIncomplete = false;
+        let contentVersion;
+        for (const [source, execution] of pages) {
+          if (!source || source.cellCount !== notebook.cellCount) {
+            collectionIncomplete = true;
+            continue;
+          }
+          if (contentVersion && source.contentVersion !== contentVersion) {
+            collectionIncomplete = true;
+            continue;
+          }
+          contentVersion ??= source.contentVersion;
+          const executionMatches =
+            execution &&
+            execution.cellCount === notebook.cellCount &&
+            execution.contentVersion === source.contentVersion;
+          if (!executionMatches) collectionIncomplete = true;
           for (const cell of source.cells) {
-            const observed = execution?.cells.find(
-              (item) => item.index === cell.index,
-            );
+            const observed = executionMatches
+              ? execution.cells.find((item) => item.index === cell.index)
+              : undefined;
+            if (!observed) collectionIncomplete = true;
             cells.push({
               ...cell,
               failureId: observed?.failureId ?? null,
@@ -667,19 +829,26 @@ function createWorkSnapshots({
             });
           }
         }
-        if (cells.length < notebook.cellCount)
+        if (collectionIncomplete)
+          markPartial("notebook", "incomplete", notebook.file);
+        else if (
+          cells.length < notebook.cellCount ||
+          cells.some((cell) => cell.sourceTruncated || cell.outputsLimited)
+        )
           markPartial("notebook", "limit", notebook.file);
         snapshot.notebooks.push({
           file: notebook.file,
           totalCells: notebook.cellCount,
           cells: cells.sort((first, second) => first.index - second.index),
+          contentVersion,
+          ...(collectionIncomplete ? { collectionIncomplete: true } : {}),
         });
       }
       await terminalResult;
       return { relevantFiles, prioritySources };
     }
 
-    const core = gatherCore();
+    const core = gatherCore().finally(() => clearTimeout(timer));
     async function gather(skipProjectScan = false) {
       const { relevantFiles, prioritySources } = await core;
       // 코드 본문은 이벤트 관련 문서만 수집하고 트리는 경로 정보로 제한한다.
@@ -687,8 +856,36 @@ function createWorkSnapshots({
       for (const file of relevantFiles) {
         const source = prioritySources.get(file);
         if (!source) continue;
-        const { startLine, totalLines, content, truncated } = source;
-        const record = { file, startLine, totalLines, content, truncated };
+        if (source.notebook) {
+          const bytes = Buffer.byteLength(
+            JSON.stringify(source.notebook),
+            "utf8",
+          );
+          if (bytes > remainingBytes) {
+            markPartial("notebook", "limit", file);
+            continue;
+          }
+          remainingBytes -= bytes;
+          snapshot.notebooks.push(source.notebook);
+          if (
+            source.notebook.cells.length < source.notebook.totalCells ||
+            source.notebook.cells.some(
+              (cell) => cell.sourceTruncated || cell.outputsLimited,
+            )
+          )
+            markPartial("notebook", "limit", file);
+          continue;
+        }
+        const { startLine, totalLines, content, truncated, contentVersion } =
+          source;
+        const record = {
+          file,
+          startLine,
+          totalLines,
+          content,
+          truncated,
+          contentVersion,
+        };
         const bytes = Buffer.byteLength(JSON.stringify(record), "utf8") + 1;
         if (bytes > remainingBytes) {
           markPartial("source", "limit", file);
@@ -704,6 +901,7 @@ function createWorkSnapshots({
         return;
       }
 
+      snapshot.projectTruncated = false;
       snapshot.projectScanStartedAt = new Date().toISOString();
       // 비동기 파일 목록은 이벤트 시점의 원자적 스냅샷으로 취급하지 않는다.
 
@@ -729,7 +927,30 @@ function createWorkSnapshots({
           ? URGENT_PROJECT_SCAN_MS
           : MAX_PROJECT_SCAN_MS,
       );
+      const pathSets = new Map([
+        [snapshot.projectFiles, new Set()],
+        [snapshot.projectFolders, new Set()],
+      ]);
+      const addPaths = (target, paths) => {
+        if (scanSignal.aborted) return;
+        const existing = pathSets.get(target);
+        for (const path of paths)
+          if (!existing.has(path)) {
+            target.push(path);
+            existing.add(path);
+          }
+      };
       try {
+        const folders = collect(
+          "dashboard_project_folders",
+          {},
+          null,
+          scanSignal,
+          {
+            onProjectProgress: (paths) =>
+              addPaths(snapshot.projectFolders, paths),
+          },
+        );
         let offset = 0;
         do {
           const page = await collect(
@@ -737,15 +958,25 @@ function createWorkSnapshots({
             { offset },
             null,
             scanSignal,
+            {
+              skipProjectFolders: true,
+              onProjectProgress: (paths) =>
+                addPaths(snapshot.projectFiles, paths),
+            },
           );
           if (!page) {
             snapshot.projectTruncated = true;
             break;
           }
-          snapshot.projectFiles.push(...page.files);
+          addPaths(snapshot.projectFiles, page.files);
           snapshot.projectTruncated ||= page.searchLimited;
           offset = page.nextOffset;
         } while (offset !== null && !scanSignal.aborted);
+        const folderResult = await folders;
+        if (folderResult)
+          addPaths(snapshot.projectFolders, folderResult.folders);
+        if (!folderResult || folderResult.limited)
+          snapshot.projectTruncated = true;
       } finally {
         clearTimeout(scanTimer);
         activeProjectScan = null;
@@ -761,10 +992,12 @@ function createWorkSnapshots({
       if (
         projectRevision !== eventProjectRevision ||
         evidence.getProjectGeneration() !== eventProjectGeneration
-      )
+      ) {
         snapshot.projectFiles = [];
+        snapshot.projectFolders = [];
+      }
 
-      if (controller.signal.aborted || snapshot.projectTruncated)
+      if (scanSignal.aborted || snapshot.projectTruncated)
         markPartial("project", "incomplete");
     }
     // 취소되어도 이미 수집된 근거는 저장한다.
@@ -777,6 +1010,7 @@ function createWorkSnapshots({
     const run = (skipProjectScan = false) => {
       return gather(skipProjectScan)
         .catch((error) => {
+          snapshot.projectTruncated = true;
           markPartial("capture", "failed");
           logger("warn", "work_snapshot_collection_failed", error);
         })
@@ -800,6 +1034,38 @@ function createWorkSnapshots({
           for (let attempt = 0; ; attempt++) {
             try {
               await enqueueSnapshot(snapshot);
+              const collectedFiles = new Set([
+                ...snapshot.sources.map(({ file }) => file),
+                ...snapshot.notebooks
+                  .filter((notebook) => !notebook.collectionIncomplete)
+                  .map(({ file }) => file),
+              ]);
+              // 읽기에 실패한 Notebook은 성공으로 확인하지 않으며 오래된 수집 결과는 재시도 상태를 바꾸지 않는다.
+              for (const file of attemptedNotebookFiles) {
+                const previousAttempt = notebookCollectionAttempts.get(file);
+                if (
+                  projectRevision === eventProjectRevision &&
+                  sameRoot(file, snapshot.workspaceRoots, previousRoots) &&
+                  (previousAttempt?.sequence ?? 0) < captureSequence
+                )
+                  notebookCollectionAttempts.set(file, {
+                    sequence: captureSequence,
+                    incomplete: !collectedFiles.has(file),
+                  });
+              }
+              for (const file of collectedFiles)
+                if (sameRoot(file, snapshot.workspaceRoots, previousRoots))
+                  automaticallyCollectedFiles.add(file);
+              const changes = snapshot.changedFiles.filter(
+                ({ file }) =>
+                  collectedFiles.has(file) ||
+                  !automaticallyCollectedFiles.has(file),
+              );
+              if (capturedRemovals.length || changes.length)
+                pendingMutationAcks.set(snapshot.id, {
+                  removals: capturedRemovals,
+                  changes,
+                });
               localDeliveryFailed = false;
               break;
             } catch (error) {
@@ -866,13 +1132,86 @@ function createWorkSnapshots({
     return snapshot.id;
   }
 
-  for (const event of [
-    vscode.workspace.onDidCreateFiles,
-    vscode.workspace.onDidChangeWorkspaceFolders,
-  ])
-    listen(event, () => {
-      projectRevision++;
-    });
+  listen(vscode.workspace.onDidChangeWorkspaceFolders, () => {
+    projectRevision++;
+    const currentRoots = workspaceRoots();
+    for (const file of automaticallyCollectedFiles)
+      if (!sameRoot(file, previousRoots, currentRoots))
+        automaticallyCollectedFiles.delete(file);
+    for (const paths of [
+      changedFiles,
+      removedPaths,
+      structureTargets,
+      notebookCollectionAttempts,
+    ])
+      for (const file of paths.keys())
+        if (!sameRoot(file, previousRoots, currentRoots)) paths.delete(file);
+    for (const [cell, failure] of notebookFailures)
+      if (!fileName(failure.notebook.uri)) notebookFailures.delete(cell);
+    for (const [key, failures] of closedNotebookFailures) {
+      for (const [index, failure] of failures)
+        if (!sameRoot(failure.file ?? "", previousRoots, currentRoots))
+          failures.delete(index);
+      if (!failures.size) closedNotebookFailures.delete(key);
+    }
+    notebookError = hasNotebookFailure();
+    previousRoots = currentRoots;
+  });
+
+  function scheduleStructureCapture() {
+    if (
+      structureTimer ||
+      disposed ||
+      !initialized ||
+      !vscode.workspace.isTrusted
+    )
+      return;
+    // 연속 파일 작업 및 중복 감시 이벤트를 한 번의 수집으로 병합한다.
+    structureTimer = setTimeout(() => {
+      structureTimer = undefined;
+      const files = [...structureTargets];
+      if (
+        capture("file_structure_changed", null, null, null, [], null, files)
+      ) {
+        structureTargets.clear();
+      } else scheduleStructureCapture();
+    }, 250);
+  }
+
+  function observeStructureChange(uri, removed) {
+    const path = relativeFile(uri);
+    if (!path || !initialized || !vscode.workspace.isTrusted || disposed)
+      return;
+    projectRevision++;
+    if (removed) {
+      lastCaptureTime = Math.max(Date.now(), lastCaptureTime + 1);
+      removedPaths.set(path, {
+        revision: ++fileChangeRevision,
+        removedAt: new Date(lastCaptureTime).toISOString(),
+      });
+      for (const file of automaticallyCollectedFiles)
+        if (file === path || file.startsWith(path + "/"))
+          automaticallyCollectedFiles.delete(file);
+      for (const paths of [changedFiles, notebookCollectionAttempts])
+        for (const file of paths.keys())
+          if (file === path || file.startsWith(path + "/")) paths.delete(file);
+      for (const file of structureTargets)
+        if (file === path || file.startsWith(path + "/"))
+          structureTargets.delete(file);
+      forgetNotebookPath(uri);
+    } else {
+      const file = fileName(uri);
+      if (file) {
+        structureTargets.add(file);
+        rememberChangedFile(file);
+      }
+    }
+    scheduleStructureCapture();
+  }
+
+  listen(vscode.workspace.onDidCreateFiles, (event) => {
+    for (const uri of event.files) observeStructureChange(uri, false);
+  });
 
   function forgetNotebookPath(uri) {
     const key = uri.toString().replace(/\/$/, "");
@@ -888,14 +1227,13 @@ function createWorkSnapshots({
     publishSummary();
   }
   listen(vscode.workspace.onDidDeleteFiles, (event) => {
-    changed();
-    projectRevision++;
-    for (const uri of event.files) forgetNotebookPath(uri);
+    for (const uri of event.files) observeStructureChange(uri, true);
   });
   listen(vscode.workspace.onDidRenameFiles, (event) => {
-    changed();
-    projectRevision++;
-    for (const { oldUri } of event.files) forgetNotebookPath(oldUri);
+    for (const { oldUri, newUri } of event.files) {
+      observeStructureChange(oldUri, true);
+      observeStructureChange(newUri, false);
+    }
     for (const notebook of vscode.workspace.notebookDocuments ?? [])
       seedNotebookFailures(notebook);
     publishSummary();
@@ -907,17 +1245,22 @@ function createWorkSnapshots({
     listen(notebookWatcher.onDidDelete, forgetNotebookPath);
   }
   listen(vscode.workspace.onDidChangeTextDocument, (event) => {
-    if (event.contentChanges?.length && fileName(event.document.uri)) changed();
+    if (event.document.uri.scheme === "vscode-notebook-cell" || !event.contentChanges?.length)
+      return;
+    const file = relativeFile(event.document.uri);
+    if (file) {
+      rememberChangedFile(file);
+      changed(file);
+    }
   });
-  listen(vscode.window.onDidChangeActiveTextEditor, changed);
-
-  listen(vscode.workspace.onDidChangeConfiguration, changed);
-  listen(vscode.extensions?.onDidChange, changed);
-  listen(vscode.workspace.onDidCreateFiles, changed);
+  listen(vscode.window.onDidChangeActiveTextEditor, () => changed());
+  listen(vscode.workspace.onDidChangeConfiguration, () => changed());
+  listen(vscode.extensions?.onDidChange, () => changed());
   listen(vscode.workspace.onDidSaveTextDocument, (document) => {
     if (document.uri.scheme === "vscode-notebook-cell") return;
-    const file = fileName(document.uri);
+    const file = relativeFile(document.uri);
     if (file) {
+      rememberChangedFile(file);
       logger("info", "work_save_observed", undefined, { file });
       capture("file_saved", file);
     }
@@ -946,9 +1289,16 @@ function createWorkSnapshots({
     const currentDiagnosticErrors = new Set(
       result.errorKeys.map((item) => item.key),
     );
-    const removedError = [...previousDiagnosticErrors].some(
-      (key) => !currentDiagnosticErrors.has(key),
-    );
+    // 해결된 진단의 경로는 기존 대상에서 제거하기 전에 확보한다.
+    const recoveredFiles = [
+      ...new Set(
+        [...previousDiagnosticErrors]
+          .filter((key) => !currentDiagnosticErrors.has(key))
+          .map((key) => diagnosticTargets.get(key)?.file)
+          .filter(Boolean),
+      ),
+    ];
+    if (!initial) for (const file of recoveredFiles) rememberChangedFile(file);
     previousDiagnosticErrors = currentDiagnosticErrors;
     for (const key of diagnosticTargets.keys())
       if (!currentDiagnosticErrors.has(key)) diagnosticTargets.delete(key);
@@ -965,16 +1315,21 @@ function createWorkSnapshots({
           code: item.code,
           source: item.source,
         });
-    updateSummary(result, diagnosticSequence);
+    // 오류 상태 변경을 명시적으로 수집할 때 요약 처리에서 중복 수집하지 않는다.
+    const captureHandled =
+      !initial && Boolean(newError || (initialized && recoveredFiles.length));
+    updateSummary(result, diagnosticSequence, captureHandled);
 
-    if (
-      !initial &&
-      initialized &&
-      removedError &&
-      !newError &&
-      (result.counts.errors > 0 || runtimeError())
-    ) {
-      capture("error_resolved", null, result);
+    if (!initial && initialized && recoveredFiles.length && !newError) {
+      capture(
+        "error_resolved",
+        recoveredFiles[0],
+        result,
+        null,
+        [],
+        null,
+        recoveredFiles,
+      );
     }
     if (newError && !initial) {
       const { item, key } = newError;
@@ -995,6 +1350,7 @@ function createWorkSnapshots({
         null,
         [],
         diagnosticTargets.get(key),
+        recoveredFiles,
       );
     }
     return result;
@@ -1084,9 +1440,11 @@ function createWorkSnapshots({
     changed();
     const file = fileName(event.notebook.uri);
     if (!file || !vscode.workspace.isTrusted) return;
+    rememberChangedFile(file);
     let hasNewFailure = false;
     let recoveredCell = false;
     const failedCellIndices = [];
+    const recoveredCellIndices = [];
     for (const change of event.cellChanges) {
       const cell = change.cell;
       const summary = change.executionSummary;
@@ -1110,12 +1468,16 @@ function createWorkSnapshots({
           executionOrder !== previous.executionOrder);
 
       if (cell && summary?.success === true && !hasErrorOutput) {
-        recoveredCell = notebookFailures.delete(cell) || recoveredCell;
+        const recoveredOpenCell = notebookFailures.delete(cell);
         const closedFailures = closedNotebookFailures.get(
           notebookKey(event.notebook),
         );
-        recoveredCell =
-          Boolean(closedFailures?.delete(cell.index)) || recoveredCell;
+        const recoveredClosedCell = closedFailures?.delete(cell.index);
+        if (recoveredOpenCell || recoveredClosedCell) {
+          recoveredCell = true;
+          if (Number.isInteger(cell.index))
+            recoveredCellIndices.push(cell.index);
+        }
         if (closedFailures?.size === 0)
           closedNotebookFailures.delete(notebookKey(event.notebook));
       } else if (
@@ -1159,26 +1521,29 @@ function createWorkSnapshots({
 
     for (const change of event.contentChanges ?? []) {
       for (const cell of change.removedCells ?? [])
-        notebookFailures.delete(cell);
+        recoveredCell = notebookFailures.delete(cell) || recoveredCell;
     }
     const nextNotebookError = hasNotebookFailure();
     if (notebookError !== nextNotebookError) {
       notebookError = nextNotebookError;
-      publishSummary();
+      publishSummary(hasNewFailure || (initialized && recoveredCell));
     }
     // 오류 셀의 실행 결과를 후속 실행이나 편집 전에 확보한다.
     if (hasNewFailure)
-      capture("notebook_error", file, null, null, failedCellIndices, {
-        id: notebookFailures.get(
-          event.notebook.getCells()[failedCellIndices[0]],
-        )?.id,
-      });
-    else if (
-      initialized &&
-      recoveredCell &&
-      (diagnosticErrorCount > 0 || runtimeError())
-    )
-      capture("error_resolved", file);
+      capture(
+        "notebook_error",
+        file,
+        null,
+        null,
+        [...failedCellIndices, ...recoveredCellIndices],
+        {
+          id: notebookFailures.get(
+            event.notebook.getCells()[failedCellIndices[0]],
+          )?.id,
+        },
+      );
+    else if (initialized && recoveredCell)
+      capture("error_resolved", file, null, null, recoveredCellIndices);
     publishSummary();
   });
   listen(vscode.workspace.onDidCloseNotebookDocument, (notebook) => {
@@ -1200,14 +1565,17 @@ function createWorkSnapshots({
   });
   listen(vscode.workspace.onDidSaveNotebookDocument, (notebook) => {
     const file = fileName(notebook.uri);
-    if (file) capture("file_saved", file);
+    if (file) {
+      rememberChangedFile(file);
+      capture("file_saved", file);
+    }
   });
   async function initialize(refreshWorkspace = false) {
     if (
       disposed ||
       (initialized && !refreshWorkspace) ||
       !vscode.workspace.isTrusted ||
-      !vscode.workspace.workspaceFolders?.length
+      (!refreshWorkspace && !vscode.workspace.workspaceFolders?.length)
     )
       return;
     initialized = true;
@@ -1242,11 +1610,31 @@ function createWorkSnapshots({
       Boolean(vscode.workspace.workspaceFolders?.length),
     captureHelpRequest: (snapshotId) =>
       initialized
-        ? capture("help_requested", null, null, null, [], null, snapshotId)
+        ? capture("help_requested", null, null, null, [], null, [], snapshotId)
         : undefined,
     // 조교 조회는 외부 AI 전송 없이 동일 읽기 전용 도구를 사용한다.
-    readDashboardSource: (args, signal) =>
-      evidence.invoke("read_source_file", args, signal),
+    async readDashboardSource(args, signal) {
+      // 서버가 아직 작업 공간 변경 이벤트를 받지 못했더라도 이전 루트의 조회 권한을 재사용하지 않는다.
+      const verifyWorkspace = () => {
+        if (
+          args.dashboardWorkspaceRoot !== undefined &&
+          rootFor(args.file, workspaceRoots())?.id !==
+            args.dashboardWorkspaceRoot
+        )
+          throw Error("Workspace changed during dashboard read");
+      };
+      verifyWorkspace();
+      const result = await evidence.invoke(
+        "read_source_file",
+        args,
+        signal,
+        args.dashboardOffset === undefined
+          ? {}
+          : { dashboard: true, fullSource: true },
+      );
+      verifyWorkspace();
+      return result;
+    },
     invokeTool: (name, args, signal) => {
       if (!aiAnalysisAllowed)
         return Promise.reject(new Error("AI analysis consent required"));
@@ -1266,23 +1654,44 @@ function createWorkSnapshots({
     pending: (options) => deliveryQueue.pending(options),
     async reject(ids) {
       await deliveryQueue.reject(ids);
+      const retryRemovals = ids.some(
+        (id) => pendingMutationAcks.get(id)?.removals.length,
+      );
+      for (const id of ids) pendingMutationAcks.delete(id);
+      if (retryRemovals && removedPaths.size) scheduleStructureCapture();
       deliveryLossCount += ids.length;
       deliveryFailed = true;
       publishSummary();
     },
     async acknowledge(ids) {
       await deliveryQueue.acknowledge(ids);
+      let acknowledgedRemovals = false;
+      for (const id of ids) {
+        const pending = pendingMutationAcks.get(id);
+        if (!pending) continue;
+        for (const [path, version] of pending.removals)
+          if (removedPaths.get(path) === version) {
+            removedPaths.delete(path);
+            acknowledgedRemovals = true;
+          }
+        for (const { file, revision } of pending.changes)
+          if (changedFiles.get(file) === revision) changedFiles.delete(file);
+        pendingMutationAcks.delete(id);
+      }
+      if (acknowledgedRemovals && removedPaths.size) scheduleStructureCapture();
       publishSummary();
     },
     async dispose() {
       disposed = true;
       clearTimeout(liveTimer);
+      clearTimeout(structureTimer);
       for (const subscription of subscriptions) subscription.dispose();
       for (const controller of captureControllers) controller.abort();
       await Promise.allSettled([...pendingCaptures]);
       evidence.dispose();
       notebookFailures.clear();
       closedNotebookFailures.clear();
+      notebookCollectionAttempts.clear();
       pendingSummary = null;
     },
   };
