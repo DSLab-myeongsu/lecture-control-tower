@@ -1,0 +1,13 @@
+{
+  "name": "lecture-control-chrome",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "vite": "^8.4.0"
+  }
+}

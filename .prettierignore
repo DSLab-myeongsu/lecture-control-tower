@@ -1,19 +1,57 @@
-# 의존성
+# 의존성 및 빌드 결과물
 node_modules/
-
-# 빌드 결과물
 dist/
 build/
 out/
+.output/
 coverage/
+.nyc_output/
+*.tsbuildinfo
 *.vsix
 
-# 자동 생성 파일
-package-lock.json
-
-# 환경 설정 및 로그
+# 환경 변수 및 인증 정보
 .env
 .env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# 실행 데이터 및 로그
+/backend/server/data/
+/backend/lecture-survey/survey/data/
+/backend/lecture-survey/data/
 logs/
 *.log
 *.jsonl
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.sqlite-*
+
+# 캐시 및 임시 파일
+.cache/
+.vite/
+.eslintcache
+*.cache
+*.tmp
+*.swp
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Python 린트 캐시 및 개인 실습 파일
+.ruff_cache/
+.mypy_cache/
+/test-workspace/
+
+# 자동 생성 잠금 파일
+package-lock.json
+uv.lock

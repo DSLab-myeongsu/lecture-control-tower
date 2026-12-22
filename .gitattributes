@@ -1,2 +1,4 @@
-# 모든 텍스트 파일의 줄바꿈을 LF로 통일
 * text=auto eol=lf
+*.webp binary
+*.png binary
+*.ipynb text eol=lf

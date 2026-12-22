@@ -3,13 +3,15 @@
     "prettier": "^3.10.3"
   },
   "scripts": {
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "setup": "node scripts/setup.mjs",
+    "dev": "node scripts/start.mjs --dev",
+    "start": "node scripts/start.mjs",
+    "format": "node scripts/format.mjs",
     "test": "node scripts/run-tests.mjs",
-    "test:coverage": "node scripts/run-tests.mjs --coverage",
-    "test:server": "npm --prefix server test",
-    "test:dashboard": "npm --prefix dashboard test",
-    "test:student": "npm --prefix student-extension test"
+    "build": "npm --prefix extension/chrome-extension run build"
   },
-  "version": "0.0.1"
+  "version": "0.0.1",
+  "dependencies": {
+    "cross-spawn": "^8.0.0"
+  }
 }

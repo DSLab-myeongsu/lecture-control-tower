@@ -5,12 +5,28 @@ on:
 permissions:
   contents: read
 jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: node --test "scripts/test/*.test.mjs"
   test:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        component: [server, dashboard, student-extension]
+        component:
+          [
+            backend/server,
+            frontend/dashboard,
+            extension/student-extension,
+            extension/chrome-extension,
+          ]
     defaults:
       run:
         working-directory: ${{ matrix.component }}
@@ -21,19 +37,31 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: ${{ matrix.component }}/package-lock.json
+      - if: matrix.component == 'backend/server'
+        uses: astral-sh/setup-uv@v6
+      - if: matrix.component == 'backend/server'
+        run: uv sync --project ../lecture-survey
+      - if: matrix.component == 'backend/server'
+        run: echo "LCT_PYTHON=$(uv run --project ../lecture-survey --no-sync python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
       - run: npm ci
       # 확장 프로그램의 실제 서버 연동 테스트에 필요한 의존성
-      - if: matrix.component == 'student-extension'
-        run: npm --prefix ../server ci
+      - if: matrix.component == 'extension/student-extension'
+        run: npm --prefix ../../backend/server ci
       - run: npm test
-      - if: matrix.component == 'dashboard'
+      - if: matrix.component == 'frontend/dashboard'
+        run: npm run lint
+      - if: matrix.component == 'frontend/dashboard' || matrix.component == 'extension/chrome-extension'
         run: npm run build
-  survey:
-    runs-on: ubuntu-latest
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m unittest discover -s floating-client
-      - run: python -m unittest discover -s lecture-survey
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --project backend/lecture-survey
+      - run: uv run --project backend/lecture-survey --no-sync ruff check backend/lecture-survey frontend/lecture-survey
+      - run: uv run --project backend/lecture-survey --no-sync ruff format --check backend/lecture-survey frontend/lecture-survey
+      - run: uv run --project backend/lecture-survey --no-sync python -m unittest discover -s backend/lecture-survey

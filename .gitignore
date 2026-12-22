@@ -3,6 +3,7 @@ node_modules/
 dist/
 build/
 out/
+.output/
 coverage/
 .nyc_output/
 *.tsbuildinfo
@@ -18,11 +19,15 @@ coverage/
 *.p12
 
 # 실행 데이터 및 로그
-/server/data/
-/ai_seminar/data/
-/lecture-survey/data/
+/backend/server/data/
+/backend/lecture-survey/survey/data/
+/backend/lecture-survey/data/
 logs/
 *.log
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.sqlite-*
 
 # 캐시 및 임시 파일
 .cache/
@@ -39,3 +44,10 @@ venv/
 .ipynb_checkpoints/
 .DS_Store
 Thumbs.db
+Desktop.ini
+
+# Python 린트 캐시 및 개인 실습 파일
+.ruff_cache/
+.mypy_cache/
+/test-workspace/*
+!/test-workspace/.gitkeep

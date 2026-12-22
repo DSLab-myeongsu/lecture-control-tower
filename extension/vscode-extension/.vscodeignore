@@ -1,0 +1,31 @@
+# Development and test files
+.vscode/**
+.git/**
+.gitignore
+.vscodeignore
+build/**
+dist/**
+test/**
+test-support/**
+test-workspace/**
+coverage/**
+.nyc_output/**
+**/__pycache__/**
+**/*.pyc
+**/*.log
+.env
+.env.*
+**/.env
+**/.env.*
+*.vsix
+
+# Local caches and credentials
+.cache/**
+.output/**
+out/**
+.ruff_cache/**
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.p12
+**/*.tsbuildinfo

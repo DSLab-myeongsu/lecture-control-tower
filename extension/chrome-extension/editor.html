@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>VS Code 연동 | Application Name</title>
+    <link rel="stylesheet" href="./src/popup.css" />
+  </head>
+  <body class="share-page">
+    <main>
+      <h1>VS Code 연동</h1>
+      <p id="status" role="status" aria-live="polite">연동 요청 확인 중</p>
+      <a id="open-editor" class="editor-launch-button" rel="noreferrer" hidden
+        >VS Code 열기</a
+      >
+    </main>
+    <script type="module" src="./src/editor.js"></script>
+  </body>
+</html>

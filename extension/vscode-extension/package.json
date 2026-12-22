@@ -1,0 +1,67 @@
+{
+  "name": "lecture-control-student",
+  "displayName": "Lecture Control Student",
+  "description": "Lecture Control Tower 수강생 실습 환경 연결 및 모니터링 확장 프로그램",
+  "version": "0.0.8",
+  "publisher": "lecture-control-local",
+  "engines": {
+    "vscode": "^1.93.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./src/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Allows joining the seat in Restricted Mode. Work collection requires a trusted workspace folder."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "lectureControl.connect",
+        "title": "Lecture Control: Connect"
+      },
+      {
+        "command": "lectureControl.disconnect",
+        "title": "Lecture Control: Disconnect"
+      },
+      {
+        "command": "lectureControl.shareScreen",
+        "title": "Lecture Control: 화면 공유 시작"
+      },
+      {
+        "command": "lectureControl.stopScreenShare",
+        "title": "Lecture Control: 화면 공유 중단"
+      }
+    ]
+  },
+  "activationEvents": [
+    "onStartupFinished",
+    "onUri"
+  ],
+  "scripts": {
+    "test": "node --test \"test/**/*.test.cjs\"",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^4.1.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DSLab-myeongsu/lecture-control-tower.git",
+    "directory": "extension/student-extension"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.19"
+    }
+  },
+  "dependencies": {
+    "ws": "8.23.4"
+  },
+  "allowScripts": {
+    "@vscode/vsce-sign@2.1.1": true
+  }
+}

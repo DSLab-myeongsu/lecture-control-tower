@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Application Name</title>
+    <link rel="stylesheet" href="./src/popup.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <img src="/assistant.webp" alt="" width="36" height="36" />
+        <strong>Application Name</strong>
+      </div>
+      <span id="connection" role="status">미접속</span>
+    </header>
+    <main>
+      <section id="join">
+        <form id="connect">
+          <fieldset class="attendance">
+            <legend>수강 방식</legend>
+            <div class="mode-options">
+              <label
+                ><input type="radio" name="mode" value="onsite" checked /> 현장
+                수업</label
+              >
+              <label
+                ><input type="radio" name="mode" value="online" /> 온라인
+                수업</label
+              >
+            </div>
+          </fieldset>
+          <label for="seat">좌석 번호</label>
+          <input id="seat" type="number" min="1" max="10000" required />
+          <label for="code">강의 접속 코드</label>
+          <input id="code" type="password" required autocomplete="off" />
+          <button type="submit">접속</button>
+        </form>
+      </section>
+      <section id="survey" class="feature-card" hidden>
+        <h2>강의 사전 설문조사</h2>
+        <p>강의 시작 전 설문조사에 참여해 주세요.</p>
+        <button id="survey-open" type="button">설문조사 참여</button>
+        <button id="survey-skip" class="secondary" type="button">
+          건너뛰기
+        </button>
+      </section>
+      <section id="connected" hidden>
+        <section class="feature-card">
+          <h2>수업 신호</h2>
+          <div class="signal-options" role="group" aria-label="수업 신호">
+            <button type="button" data-signal="green" aria-pressed="false">
+              좋아요
+            </button>
+            <button type="button" data-signal="yellow" aria-pressed="false">
+              빨라요
+            </button>
+            <button type="button" data-signal="red" aria-pressed="false">
+              막혔어요
+            </button>
+          </div>
+        </section>
+        <section id="editor-link" class="feature-card" hidden>
+          <h2>VS Code 연동 (선택)</h2>
+          <p id="editor-status"></p>
+          <button id="editor-ticket" class="secondary">VS Code 연결</button>
+          <form id="editor-consent" hidden>
+            <fieldset class="consents">
+              <legend>실습 정보 공유 동의</legend>
+              <label class="consent">
+                <input
+                  id="share-consent"
+                  type="checkbox"
+                  aria-describedby="share-description"
+                />
+                <span
+                  ><strong>VS Code 실습 정보 공유</strong>
+                  <span id="share-description"
+                    >실습 지원을 위해 코드, 파일 목록, 노트북, 실행 로그 및 오류
+                    정보를 조교 서버에 전송·저장합니다. 작업 정보 공유에
+                    동의하십니까?</span
+                  >
+                </span>
+              </label>
+              <label class="consent">
+                <input
+                  id="ai-consent"
+                  type="checkbox"
+                  aria-describedby="ai-description"
+                />
+                <span
+                  ><strong>외부 AI 분석 허용</strong>
+                  <span id="ai-description"
+                    >AI 기반 오류 원인 분석을 위해 관련 실습 정보를 외부 AI
+                    서비스(OpenRouter 및 모델 제공업체)에 전송하고, 분석 결과를
+                    조교 서버에 저장합니다. 외부 AI 분석에 동의하십니까?</span
+                  >
+                </span>
+              </label>
+              <p class="consent-note">
+                VS Code 실습 정보 공유 및 외부 AI 분석에 동의하지 않아도 조교
+                호출과 질의응답 기능을 이용할 수 있습니다.
+              </p>
+            </fieldset>
+            <button type="submit">동의 및 연결</button>
+            <button type="button" id="cancel-consent" class="secondary">
+              취소
+            </button>
+          </form>
+        </section>
+        <div id="onsite" class="feature-card" hidden>
+          <h2>현장 실습 지원</h2>
+          <p id="help-status"></p>
+          <button id="help">조교 호출</button
+          ><button id="cancel" class="secondary" hidden>호출 취소</button>
+        </div>
+        <div id="online" class="feature-card" hidden>
+          <h2>온라인 실습 지원</h2>
+          <div class="screen-actions">
+            <button type="button" id="capture" class="secondary">
+              현재 탭 캡처
+            </button>
+            <button id="share-screen" class="secondary" type="button">
+              실시간 화면 공유 요청
+            </button>
+            <p id="screen-status" role="status"></p>
+          </div>
+          <form id="question">
+            <label for="text">조교에게 질문</label
+            ><textarea
+              id="text"
+              rows="4"
+              maxlength="1000"
+              required
+              placeholder="질문 내용을 입력하세요."
+            ></textarea>
+            <img id="capture-preview" alt="첨부 화면" hidden />
+            <button type="button" id="remove-capture" class="secondary" hidden>
+              첨부 제거
+            </button>
+            <button type="submit">질문 보내기</button>
+          </form>
+        </div>
+        <section class="feature-card">
+          <h2>교수님에게 질문</h2>
+          <form id="professor-question">
+            <label for="professor-text">질문 내용</label>
+            <textarea
+              id="professor-text"
+              rows="3"
+              maxlength="1000"
+              required
+              placeholder="질문 내용을 입력하세요."
+            ></textarea>
+            <button type="submit">교수님에게 질문 보내기</button>
+          </form>
+        </section>
+        <section class="feature-card">
+          <h2>내 질문 및 답변</h2>
+          <div id="questions"></div>
+        </section>
+      </section>
+      <div id="connection-actions" class="actions" hidden>
+        <button id="disconnect" class="secondary">연결 해제</button>
+      </div>
+      <p id="message" role="status" aria-live="polite"></p>
+    </main>
+    <script type="module" src="./src/popup.js"></script>
+  </body>
+</html>

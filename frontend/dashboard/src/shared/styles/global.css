@@ -1,0 +1,98 @@
+:root {
+  --color-student-connected: #16734b;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-text);
+  background: var(--color-background);
+  letter-spacing: -0.015em;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --color-primary: #5940a4;
+  --color-primary-hover: #44307f;
+  --color-background: #f6f4fa;
+  --color-surface: #fff;
+  --color-text: #242238;
+  --color-text-secondary: #666277;
+  --color-border: #dfd9ec;
+  --color-muted: #f8f7fb;
+  --color-focus: #7959c9;
+  --brand-soft: #f0ebfa;
+  --brand-line: #dcd1f0;
+  /* 좌석 배치와 지원 현황의 공통 상태 색상 */
+  --support-text: #1d4ed8;
+  --support-background: #eff6ff;
+  --support-border: #60a5fa;
+  --support-accent: #2563eb;
+  --support-label-background: #dbeafe;
+  --signal-green: #25b583;
+  --signal-yellow: #ffb51d;
+  --signal-red: #f66560;
+  --radius-card: 12px;
+  --radius-control: 10px;
+  --shadow-card: 0 1px 3px #30234e08, 0 4px 14px #30234e06;
+  --header-height: 66px;
+  --sidebar-width: 226px;
+  font-family:
+    Pretendard, "Noto Sans KR", "Segoe UI", "Malgun Gothic",
+    "Apple SD Gothic Neo", sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-width: 0;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  letter-spacing: inherit;
+}
+button {
+  cursor: pointer;
+}
+button,
+input,
+select,
+textarea,
+summary {
+  -webkit-tap-highlight-color: transparent;
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+:where(button, input, select, textarea, summary, a):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+button {
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+}
+input::placeholder,
+textarea::placeholder {
+  color: #6c7c90;
+}
+::selection {
+  background: var(--brand-soft);
+  color: var(--color-primary-hover);
+}
+[hidden] {
+  display: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+}
+:where(select, input, textarea) {
+  accent-color: var(--color-primary);
+}
