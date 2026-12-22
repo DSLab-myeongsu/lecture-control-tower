@@ -19,6 +19,7 @@ import {
   captureCommand,
   editorMatches,
   pair,
+  resetLiveWorkspace,
 } from "../services/floating.js";
 const studentActions = new Set([
   "connect",
@@ -530,14 +531,24 @@ export function createActionRoutes({
               broadcastStudents();
             }
 
+            const workspaceClosed =
+              editor &&
+              student.workSharingAllowed === true &&
+              body.workSharingAllowed === false;
+            const sharingChanged =
+              editor &&
+              typeof body.workSharingAllowed === "boolean" &&
+              student.workSharingAllowed !== body.workSharingAllowed;
             if (typeof body.workSharingAllowed === "boolean")
               student.workSharingAllowed = body.workSharingAllowed;
+            if (workspaceClosed) resetLiveWorkspace(student);
             if (editor) advertiseCapture(student, body.helpCaptureReady);
             const telemetry =
-              body.telemetry === undefined
+              body.telemetry === undefined ||
+              (editor && !student.workSharingAllowed)
                 ? null
                 : applyTelemetrySummary(student, body.telemetry);
-            if (telemetry?.changed) {
+            if (sharingChanged || telemetry?.changed) {
               broadcastStudents();
               events.emit("work:changed", { seatId: student.seatId });
             }

@@ -794,11 +794,14 @@ class SurveyHandler(BaseHTTPRequestHandler):
                 if not is_open:
                     return self.closed_evaluation()
             if route == ["survey"]:
+                seats = parse_qs(urlsplit(self.path).query).get(SEAT.key, [])
+                seat = seats[0].strip() if len(seats) == 1 else ""
+                initial_answers = {SEAT.key: seat} if valid_seat(seat) else None
                 with closing(self.server.connect()) as db:
                     survey_round = current_survey_round(db, course.slug)
                 return self.send_content(
                     survey_page(
-                        course, secrets.token_urlsafe(24), survey_round=survey_round
+                        course, secrets.token_urlsafe(24), initial_answers, survey_round=survey_round
                     )
                 )
             if route == ["evaluation"]:

@@ -27,6 +27,7 @@ import {
   ticketFor,
   editorBound,
   canCapture,
+  liveWorkspaceSnapshotId,
   requestCapture,
 } from "./floating.js";
 // 화면 공유 참여자는 서버에서 제공하는 공용 STUN 설정만 사용한다.
@@ -117,8 +118,8 @@ export function createSessionActions({
           }
           return reply(200, {
             ticket: ticketFor(student),
-            sharing:student.floatingShare===true,
-            aiSharing:student.floatingAi===true,
+            sharing: student.floatingShare === true,
+            aiSharing: student.floatingAi === true,
             editorConnected: editorBound(student),
             helpCaptureReady: canCapture(student),
             signal: student.signal,
@@ -707,7 +708,12 @@ export function createSessionActions({
               extensionHostId,
               screenShareAvailable: secureStudent,
               floating: body.floating === true,
-              ...(body.floating && typeof body.share === "boolean" ? {floatingShare:body.share,floatingAi:body.share && body.ai===true} : {}),
+              ...(body.floating && typeof body.share === "boolean"
+                ? {
+                    floatingShare: body.share,
+                    floatingAi: body.share && body.ai === true,
+                  }
+                : {}),
               lastSeen: Date.now(),
               telemetrySessionId: randomUUID(),
               pendingPing: null,
@@ -786,6 +792,11 @@ export function createSessionActions({
           return reply(200, { ok: true, logged });
         }
         student.lastSeen = Date.now();
+        const liveWorkspaceRevision = editor
+          ? student.liveWorkspaceRevision
+          : undefined;
+        const hadLiveWorkspace =
+          editor && Boolean(liveWorkspaceSnapshotId(student));
         // 외부 분석 동의는 현재 연결과 동의 이후 수집된 스냅샷에만 적용한다.
         const previousAiAllowed = student.aiAllowed;
         student.aiAllowed = aiAnalysisAllowed === true;
@@ -873,6 +884,7 @@ export function createSessionActions({
                   item.analysisTarget?.id ?? item.analysisTargetId ?? null,
                 aiAllowedAtCapture: student.aiAllowed,
                 workspaceRoots: item.workspaceRoots,
+                liveWorkspaceRevision,
               };
               // 실시간 동기화는 최근 20건의 화면 이력과 분리한다. 본문은 기존 저장소를 재사용한다.
               student.workSyncEvents.push(snapshotMetadata);
@@ -897,8 +909,10 @@ export function createSessionActions({
                 recentCallSnapshots.has(item.id),
             );
           if (
-            activeHelpSnapshotId &&
-            acknowledgedSnapshotIds.includes(activeHelpSnapshotId)
+            (activeHelpSnapshotId &&
+              acknowledgedSnapshotIds.includes(activeHelpSnapshotId)) ||
+            (editor &&
+              hadLiveWorkspace !== Boolean(liveWorkspaceSnapshotId(student)))
           )
             broadcastStudents();
           const retainedIds = new Set(
@@ -913,7 +927,12 @@ export function createSessionActions({
           acknowledgedSnapshotIds.length
         )
           notify("work:changed", { seatId });
-        if (telemetry !== undefined) {
+        if (
+          telemetry !== undefined &&
+          (!editor ||
+            (student.workSharingAllowed &&
+              liveWorkspaceRevision === student.liveWorkspaceRevision))
+        ) {
           stage = "normalize_telemetry";
           const result = applyTelemetrySummary(student, telemetry);
           if (result.accepted) {

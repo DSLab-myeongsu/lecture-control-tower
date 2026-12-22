@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import threading
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 class Lecture:
@@ -20,6 +20,9 @@ class Lecture:
         self.address = address
         self.origin = f"{address.scheme}://{address.netloc}"
         self.directory = Path(directory or os.environ["LOCALAPPDATA"]) / "LectureControlTower"
+        self.survey_endpoint = os.environ.get("LCT_SURVEY_URL", "").strip()
+        if not self.survey_endpoint and address.hostname in {"localhost", "127.0.0.1"}:
+            self.survey_endpoint = "http://127.0.0.1:8100/survey"
         self.instance = "" if address.port in (None, 3000, 443 if address.scheme == "https" else 80) else f"-{address.port}"
         self.pair = self.directory / f"pair{self.instance}.json"
         self.client = str(uuid.uuid4())
@@ -69,8 +72,41 @@ class Lecture:
             self.seat, self.run, self.token = data["seatId"], data["runId"], data["sessionToken"]
             self.number = data["seatNumber"]
             self.connect_id = str(uuid.uuid4())
-            return {"status": 200, "data": {"seat": self.number}}
+            return {
+                "status": 200,
+                "data": {
+                    "seat": self.number,
+                    "surveyAvailable": bool(self.survey_url()),
+                },
+            }
         return result
+
+    def survey_url(self):
+        with self.lock:
+            if not self.token or not self.survey_endpoint:
+                return None
+            try:
+                address = urlsplit(self.survey_endpoint)
+                local = address.hostname in {"localhost", "127.0.0.1"}
+                if (
+                    not address.hostname
+                    or address.username is not None
+                    or address.password is not None
+                    or address.fragment
+                    or not (address.scheme == "https" or (local and address.scheme == "http"))
+                ):
+                    return None
+                path = address.path if address.path not in ("", "/") else "/survey"
+                # The server-assigned seat takes precedence over the deployment URL.
+                query = [
+                    (key, value)
+                    for key, value in parse_qsl(address.query)
+                    if key != "seat"
+                ]
+                query.append(("seat", str(self.number)))
+                return urlunsplit(address._replace(path=path, query=urlencode(query)))
+            except ValueError:
+                return None
 
     def _publish(self, ticket):
         if ticket == self.ticket:

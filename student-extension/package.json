@@ -51,7 +51,12 @@
     "configuration": {
       "title": "Lecture Control",
       "properties": {
-        "lectureControl.floatingAuto": {"type":"boolean","default":true,"scope":"machine","description":"플로팅에서 공유한 좌석에 신뢰된 실습 폴더를 자동 연결합니다."},
+        "lectureControl.floatingAuto": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "플로팅 좌석에 VS Code를 자동 연결합니다. 실습 자료는 신뢰된 폴더에서만 수집합니다."
+        },
         "lectureControl.serverUrl": {
           "type": "string",
           "default": "http://127.0.0.1:3000",

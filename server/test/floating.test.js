@@ -11,7 +11,7 @@ const {
   pairFloating,
 } = require("../../student-extension/src/network/floatingSession.js");
 const image = "data:image/jpeg;base64,/9j/2Q==";
-async function setup(t, options={}) {
+async function setup(t, options = {}) {
   const server = createLectureServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -24,7 +24,11 @@ async function setup(t, options={}) {
   const { post } = makeClient(t, base);
   const a = { seatId: "seat-1", clientId: randomUUID() };
   const b = { seatId: "seat-2", clientId: randomUUID() };
-  const joined = await post("student/connect", { ...a, floating: true, ...options });
+  const joined = await post("student/connect", {
+    ...a,
+    floating: true,
+    ...options,
+  });
   assert.equal(joined.status, 200);
   assert.equal(
     (await post("student/connect", { ...b, floating: true })).status,
@@ -189,21 +193,28 @@ test("30 local seats send simultaneous signals and questions without mixing repl
   );
 });
 
-test("floating opt-in pairs once and stopping sharing detaches the editor", async t=>{
- const {editor,post,state,a,beat}=await withEditor(t,{share:true,ai:false});
- assert.equal(editor.floatingShare,true);
- assert.equal(editor.floatingAi,false);
- await beat();
- assert.equal((await state()).editorConnected,true);
- assert.equal((await post("student/floating/sharing",{...a,share:false,ai:false})).status,200);
- const stopped = await state();
- assert.equal(stopped.editorConnected,false);
- assert.equal(stopped.ticket,null);
- await assert.rejects(beat());
- assert.equal((await post("student/help-request",a)).status,200);
+test("floating opt-in pairs once and stopping sharing detaches the editor", async (t) => {
+  const { editor, post, state, a, beat } = await withEditor(t, {
+    share: true,
+    ai: false,
+  });
+  assert.equal(editor.floatingShare, true);
+  assert.equal(editor.floatingAi, false);
+  await beat();
+  assert.equal((await state()).editorConnected, true);
+  assert.equal(
+    (await post("student/floating/sharing", { ...a, share: false, ai: false }))
+      .status,
+    200,
+  );
+  const stopped = await state();
+  assert.equal(stopped.editorConnected, false);
+  assert.equal(stopped.ticket, null);
+  await assert.rejects(beat());
+  assert.equal((await post("student/help-request", a)).status, 200);
 });
 async function withEditor(t, options) {
-  const context = await setup(t,options);
+  const context = await setup(t, options);
   const { a, base, state, runId } = context;
   const host = randomUUID(),
     editor = await pairFloating(
@@ -240,6 +251,60 @@ async function withEditor(t, options) {
       send("heartbeat", { workSharingAllowed: share, helpCaptureReady: ready }),
   };
 }
+test("closing the floating workspace clears the live view and keeps its snapshots in history", async (t) => {
+  const { base, beat, send, state } = await withEditor(t, { share: true });
+  const work = (query) =>
+    fetch(base + "/api/dashboard/work-snapshots?seatId=seat-1&" + query).then(
+      (response) => response.json(),
+    );
+  const capture = async () => {
+    const snapshot = {
+      dashboardVersion: 1,
+      id: randomUUID(),
+      capturedAt: new Date().toISOString(),
+      trigger: "connected",
+    };
+    const result = await send("work:sync", { workSnapshots: [snapshot] });
+    assert.deepEqual(result.acknowledgedSnapshotIds, [snapshot.id]);
+    return snapshot.id;
+  };
+  await beat();
+  const first = await capture();
+  const before = await work("view=list");
+  assert.equal(before.liveWorkspace.snapshotId, first);
+
+  await beat(false, false);
+  assert.equal((await state()).editorConnected, true);
+  assert.equal((await state()).helpCaptureReady, false);
+  const closed = await work("view=list");
+  assert.equal(closed.liveWorkspace.snapshotId, null);
+  assert.ok(closed.liveWorkspace.revision > before.liveWorkspace.revision);
+  assert.ok(closed.items.some((item) => item.id === first));
+  assert.equal(
+    (
+      await work(
+        "view=detail&sessionId=" + closed.sessionId + "&snapshotId=" + first,
+      )
+    ).id,
+    first,
+  );
+
+  await beat();
+  assert.equal((await work("view=list")).liveWorkspace.snapshotId, null);
+  const second = await capture();
+  assert.equal((await work("view=list")).liveWorkspace.snapshotId, second);
+  const events = await work(
+    "view=sync&sessionId=" + closed.sessionId + "&after=0",
+  );
+  assert.deepEqual(
+    events.items.map(({ id, live }) => [id, live]),
+    [
+      [first, false],
+      [second, true],
+    ],
+  );
+});
+
 test(
   "floating help wakes the paired VS Code socket and detaching closes only the editor",
   { timeout: 5000 },
@@ -276,7 +341,10 @@ test(
   },
 );
 test("paired floating help captures unsaved work once, then pins it to that call and shows receipt", async (t) => {
-  const { base, a, beat, editor, send, state, post } = await withEditor(t,{share:true,ai:false});
+  const { base, a, beat, editor, send, state, post } = await withEditor(t, {
+    share: true,
+    ai: false,
+  });
   const {
     setup: mockVS,
     waitFor,
@@ -288,17 +356,26 @@ test("paired floating help captures unsaved work once, then pins it to that call
   const queued = [];
   const collector = env.load("workSnapshots.js").createWorkSnapshots({
     aiAnalysisAllowed: false,
+    liveUpdates: true,
     deliveryQueue: { enqueue: (s) => queued.push(s), pending: () => queued },
   });
   t.after(() => collector.dispose());
   await collector.initialize();
   await waitFor(() => collector.pending().length > 0);
   env.setText("print('edited')");
-  env.events.edit({document:env.doc,contentChanges:[{}]});
-  await waitFor(()=>queued.some(s=>s.trigger==="live_update"),4000);
-  const live=queued.find(s=>s.trigger==="live_update");
-  assert.equal(live.sources[0].content,"print('edited')");
-  assert.deepEqual((await send("work:sync",{workSnapshots:[live],aiAnalysisAllowed:false})).acknowledgedSnapshotIds,[live.id]);
+  env.events.edit({ document: env.doc, contentChanges: [{}] });
+  await waitFor(() => queued.some((s) => s.trigger === "live_update"), 4000);
+  const live = queued.find((s) => s.trigger === "live_update");
+  assert.equal(live.sources[0].content, "print('edited')");
+  assert.deepEqual(
+    (
+      await send("work:sync", {
+        workSnapshots: [live],
+        aiAnalysisAllowed: false,
+      })
+    ).acknowledgedSnapshotIds,
+    [live.id],
+  );
   env.setText("print('not saved')");
   editor.workSharingAllowed = true;
   editor.workSnapshots = collector;

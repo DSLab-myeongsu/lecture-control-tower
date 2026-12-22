@@ -1059,20 +1059,23 @@ export default function StudentWorkPanel({
     call: WorkPanelProps["selectedCall"];
     id: string;
   }>();
-  const selectedId = selection && selection.call === selectedCall
-    ? selection.id
-    : selectedCall?.snapshotId ?? "";
+  const selectedId =
+    selection && selection.call === selectedCall
+      ? selection.id
+      : (selectedCall?.snapshotId ?? "");
   function setSelectedId(id: string) {
     setSelection({ call: selectedCall, id });
   }
   const [liveDetail, setLiveDetail] = useState<{
     seatId: string;
     sessionId: string;
+    workspaceRevision?: number;
     snapshot: WorkSnapshot;
   } | null>(null);
   const [fileCache, setFileCache] = useState<WorkFileCache>({});
   // 조회 화면이 유지되는 동안 일시적인 통신 중단으로 누적 파일을 잃지 않는다.
   const observedSession = useRef<string | null>(null);
+  const observedWorkspaceRevision = useRef<number | undefined>(undefined);
   const observedSyncCursor = useRef<number | null>(null);
 
   const [aiAccess, setAiAccess] = useState({
@@ -1135,6 +1138,7 @@ export default function StudentWorkPanel({
           setFileCache({});
           observedSyncCursor.current = null;
           observedSession.current = null;
+          observedWorkspaceRevision.current = undefined;
           setItems([]);
           setStatus("서버 PC의 로컬 대시보드에서만 열람할 수 있습니다.");
           return;
@@ -1145,6 +1149,7 @@ export default function StudentWorkPanel({
           items: Pick<WorkSnapshot, "id" | "capturedAt" | "trigger">[];
           sessionId: string | null;
           syncCursor: number;
+          liveWorkspace?: { revision: number; snapshotId: string | null };
           aiConfigured?: boolean;
           aiAllowed?: boolean;
           errorEvidencePending?: boolean;
@@ -1155,19 +1160,24 @@ export default function StudentWorkPanel({
         if (disposed) return;
         snapshotEtag = response.headers.get("ETag");
         failures = 0;
-        hasSnapshots = data.items.length > 0;
-        if (observedSession.current !== data.sessionId) {
+        const firstLiveItem = data.liveWorkspace
+          ? data.liveWorkspace.snapshotId
+            ? { id: data.liveWorkspace.snapshotId }
+            : undefined
+          : data.items[0];
+        hasSnapshots = Boolean(firstLiveItem);
+        if (
+          observedSession.current !== data.sessionId ||
+          observedWorkspaceRevision.current !== data.liveWorkspace?.revision ||
+          !firstLiveItem
+        ) {
           observedSession.current = data.sessionId;
+          observedWorkspaceRevision.current = data.liveWorkspace?.revision;
           observedSyncCursor.current = null;
           setLiveDetail(null);
           setFileCache({});
         }
         setSessionId(data.sessionId);
-        if (!data.items.length) {
-          setLiveDetail(null);
-          setFileCache({});
-          observedSyncCursor.current = null;
-        }
 
         // 최초 조회 이후의 수신 순번을 사용하여 최근 이력 20건을 넘어선 이벤트도 누락 없이 병합한다.
         async function mergeDetail(item: Pick<WorkSnapshot, "id">) {
@@ -1195,6 +1205,7 @@ export default function StudentWorkPanel({
           setLiveDetail((previous) => ({
             seatId,
             sessionId: data.sessionId!,
+            workspaceRevision: data.liveWorkspace?.revision,
             snapshot: mergeProjectSnapshot(
               previous?.sessionId === data.sessionId
                 ? previous.snapshot
@@ -1203,9 +1214,9 @@ export default function StudentWorkPanel({
             ),
           }));
         }
-        if (data.sessionId && data.items.length) {
+        if (data.sessionId && firstLiveItem) {
           if (observedSyncCursor.current === null) {
-            await mergeDetail(data.items[0]);
+            await mergeDetail(firstLiveItem);
             if (disposed) return;
             observedSyncCursor.current = data.syncCursor;
           } else {
@@ -1232,7 +1243,7 @@ export default function StudentWorkPanel({
                   `작업 변경 이력 조회 실패 (HTTP ${syncResponse.status})`,
                 );
               const page: {
-                items: Pick<WorkSnapshot, "id">[];
+                items: (Pick<WorkSnapshot, "id"> & { live?: boolean })[];
                 nextCursor: number;
               } = await syncResponse.json();
               if (disposed) return;
@@ -1242,7 +1253,7 @@ export default function StudentWorkPanel({
               )
                 throw Error("작업 변경 이력 순번 불일치");
               for (const item of page.items) {
-                await mergeDetail(item);
+                if (item.live !== false) await mergeDetail(item);
                 if (disposed) return;
                 observedSyncCursor.current =
                   (observedSyncCursor.current ?? after) + 1;
@@ -1320,11 +1331,8 @@ export default function StudentWorkPanel({
     };
   }, [seatId, connected]);
 
-  const activeSnapshotId = (
-    items.find((item) => item.id === selectedId) ?? items[0]
-  )?.id;
-  const historicalSnapshotId =
-    activeSnapshotId !== items[0]?.id ? activeSnapshotId : undefined;
+  // An explicit history selection stays pinned even if it is the latest stored snapshot.
+  const historicalSnapshotId = items.find((item) => item.id === selectedId)?.id;
   // 과거 스냅샷은 실시간 파일 캐시와 분리한다.
   useEffect(() => {
     if (!connected || !sessionId || !historicalSnapshotId) return;
@@ -1378,7 +1386,10 @@ export default function StudentWorkPanel({
     };
   }, [seatId, connected, sessionId, historicalSnapshotId]);
   const latestSnapshot =
-    liveDetail?.seatId === seatId && liveDetail.sessionId === sessionId
+    !awaitingWork &&
+    !awaitingEditor &&
+    liveDetail?.seatId === seatId &&
+    liveDetail.sessionId === sessionId
       ? liveDetail.snapshot
       : undefined;
   const historicalSnapshot =
@@ -1403,7 +1414,14 @@ export default function StudentWorkPanel({
       ) : (
         <>
           <div className="lct-work-toolbar">
-            <button type="button" className="help-snapshot-button" aria-pressed={!selectedId} onClick={()=>setSelectedId("")}>현재 실습 상태</button>
+            <button
+              type="button"
+              className="help-snapshot-button"
+              aria-pressed={!selectedId}
+              onClick={() => setSelectedId("")}
+            >
+              현재 실습 상태
+            </button>
             {helpSnapshotId &&
               items.some((item) => item.id === helpSnapshotId) && (
                 <button
@@ -1437,24 +1455,20 @@ export default function StudentWorkPanel({
           </div>
           {!snapshot && (
             <div className="lct-work-placeholder">
-              {detailStatus || (!items.length && status.startsWith("VS Code") && awaitingEditor
-                ? "VS Code 미연결 · 플로팅에서 실습 공유를 선택한 뒤 VS Code를 열어 주세요."
-                : !items.length && status.startsWith("VS Code") && awaitingWork
-                  ? "VS Code 연결됨 · 신뢰한 실습 폴더를 열면 자료가 자동으로 표시돼요."
-                  : status)}
+              {detailStatus ||
+                (status.startsWith("VS Code") && awaitingEditor
+                  ? "VS Code 미연결 · 플로팅에서 실습 공유를 선택한 뒤 VS Code를 열어 주세요."
+                  : status.startsWith("VS Code") && awaitingWork
+                    ? "VS Code 연결됨 · 신뢰한 실습 폴더를 열면 자료가 자동으로 표시돼요."
+                    : status)}
             </div>
           )}
           {latestSnapshot && sessionId && (
             <div hidden={Boolean(historicalSnapshotId)}>
-              {awaitingWork && (
-                <p className="lct-work-note">
-                  이전에 받은 자료예요. 새 자료는 신뢰한 실습 폴더를 열면 표시돼요.
-                </p>
-              )}
               <SnapshotView
-                key={`live-workbench:${seatId}:${sessionId}`}
+                key={`live-workbench:${seatId}:${sessionId}:${liveDetail?.workspaceRevision ?? 0}`}
                 snapshot={latestSnapshot}
-                liveScope={awaitingWork ? undefined : { seatId, sessionId }}
+                liveScope={{ seatId, sessionId }}
                 fileCache={fileCache}
                 setFileCache={setFileCache}
                 explorerWidth={explorerWidth}
@@ -1581,7 +1595,12 @@ function SnapshotView({
     >
       <div className="lct-work-title">
         <span>수집 당시 작업 상태 · {triggerLabels[snapshot.trigger]}</span>
-        {snapshot.environment && <span>VS Code {snapshot.environment.version} · {snapshot.environment.interpreter}</span>}
+        {snapshot.environment && (
+          <span>
+            VS Code {snapshot.environment.version} ·{" "}
+            {snapshot.environment.interpreter}
+          </span>
+        )}
         <time>{new Date(snapshot.capturedAt).toLocaleString("ko-KR")}</time>
       </div>
       <ProjectPanel

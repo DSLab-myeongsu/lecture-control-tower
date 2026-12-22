@@ -626,13 +626,11 @@
   color: #92400e;
   background: #fffbeb;
   border-color: #d97706;
-  box-shadow: inset 0 3px #d97706;
 }
 .lct-seat.in_progress:is(:not(.editable), .online-seat) {
   color: #1d4ed8;
   background: #eff6ff;
   border-color: #60a5fa;
-  box-shadow: inset 0 3px #2563eb;
 }
 .lct-seat-help-label {
   display: inline-flex;
@@ -709,15 +707,11 @@
   box-shadow: 0 0 0 2px #245bc226;
 }
 .lct-seat.help:not(.editable):hover {
-  box-shadow:
-    inset 0 3px #d97706,
-    0 0 0 2px #d9770633;
+  box-shadow: 0 0 0 2px #d9770633;
   border-color: #d97706;
 }
 .lct-seat.in_progress:not(.editable):hover {
-  box-shadow:
-    inset 0 3px #2563eb,
-    0 0 0 2px #2563eb33;
+  box-shadow: 0 0 0 2px #2563eb33;
 }
 .lct-detail > dl {
   background: var(--color-muted);
@@ -1289,7 +1283,6 @@
   background: #fff0f0;
   border-color: #e59b9b;
   color: #b4232a;
-  box-shadow: inset 0 3px #d85b5b;
 }
 .lct-seat-area .lct-seat.selected,
 .lct-seat-area .lct-seat:focus-visible {
@@ -1388,7 +1381,6 @@
   background: #dff5ed;
   border-color: #329873;
   color: #116747;
-  box-shadow: inset 0 3px #329873;
 }
 .lct-online-connection {
   display: inline-flex;

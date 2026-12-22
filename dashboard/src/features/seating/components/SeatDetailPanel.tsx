@@ -38,6 +38,8 @@ export default function SeatDetailPanel({
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectError, setDisconnectError] = useState("");
   if (!seat) return null;
+  const editorWorkReady =
+    studentStatus?.editorWorkReady ?? Boolean(studentStatus?.telemetrySummary);
   const canDisconnect =
     connectionStatus === "connected" &&
     Boolean(
@@ -152,7 +154,7 @@ export default function SeatDetailPanel({
         <p className="floating-link">
           실습 도우미 ·{" "}
           {studentStatus.editorConnected
-            ? studentStatus.telemetrySummary
+            ? editorWorkReady
               ? "VS Code 연결됨"
               : "VS Code 연결됨 · 실습 자료 대기"
             : "플로팅 사용 중"}
@@ -214,10 +216,18 @@ export default function SeatDetailPanel({
         <StudentWorkPanel
           key={`${seat.id}:${studentStatus?.sessionId ?? "empty"}`}
           seatId={seat.id}
-          awaitingEditor={studentStatus?.floating && !studentStatus.editorConnected}
-          awaitingWork={studentStatus?.floating && studentStatus.editorConnected && !studentStatus.telemetrySummary}
+          awaitingEditor={
+            studentStatus?.floating && !studentStatus.editorConnected
+          }
+          awaitingWork={
+            studentStatus?.floating &&
+            studentStatus.editorConnected &&
+            !editorWorkReady
+          }
           selectedCall={selectedCall}
-          helpSnapshotId={selectedCall?.snapshotId ?? helpRequest?.captureSnapshotId}
+          helpSnapshotId={
+            selectedCall?.snapshotId ?? helpRequest?.captureSnapshotId
+          }
           connected={
             connectionStatus === "connected" &&
             Boolean(studentStatus?.isConnected)

@@ -27,7 +27,24 @@ export function pair(student, ticket, host) {
     return null;
   state.ticket = null;
   state.editor = { host, token: secret(), lastSeen: Date.now() };
+  resetLiveWorkspace(student);
   return state.editor.token;
+}
+export function resetLiveWorkspace(student) {
+  // Keep recorded snapshots available in history when the editor leaves this scope.
+  student.liveWorkspaceRevision = (student.liveWorkspaceRevision ?? 0) + 1;
+  delete student.telemetry;
+}
+export function isLiveWorkspaceSnapshot(student, snapshot) {
+  return snapshot.liveWorkspaceRevision === student.liveWorkspaceRevision;
+}
+export function liveWorkspaceSnapshotId(student) {
+  if (!editorBound(student) || student.workSharingAllowed !== true) return null;
+  return (
+    student.workSnapshots?.find((item) =>
+      isLiveWorkspaceSnapshot(student, item),
+    )?.id ?? null
+  );
 }
 export function editorBound(student) {
   return Boolean(credentials.get(student)?.editor);
@@ -100,7 +117,7 @@ export function detachEditor(student) {
   for (const item of student.analysisEventReferences?.values() ?? [])
     item.aiAllowedAtCapture = false;
   student.aiResults?.clear();
-  delete student.telemetry;
+  resetLiveWorkspace(student);
   delete student.screenShare;
   student.screenShareInvite = null;
   student.acceptedScreenShareInvite = null;

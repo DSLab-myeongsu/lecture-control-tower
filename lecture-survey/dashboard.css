@@ -1,21 +1,23 @@
 @media screen {
   :root {
-    --ink: #18263b;
-    --muted: #4d5e74;
-    --accent: #2454a4;
-    --accent-dark: #1c4285;
-    --paper: #f3f5f8;
-    --line: #dce3eb;
-    --muted-surface: #f7f9fc;
-    --selected-surface: #edf2fa;
-    --selected-border: #a9bddc;
-    --card-radius: 12px;
-    --control-radius: 7px;
-    --card-shadow: 0 1px 2px rgb(20 35 58 / 4%), 0 5px 16px rgb(20 35 58 / 4%);
+    --ink: #17213a;
+    --muted: #58647c;
+    --accent: #364ace;
+    --accent-dark: #2b3eb7;
+    --paper: #f6f8fd;
+    --line: #dce2ef;
+    --muted-surface: #f7f8fd;
+    --selected-surface: #eef1ff;
+    --selected-border: #cbd4f9;
+    --card-radius: 18px;
+    --control-radius: 10px;
+    --card-shadow: 0 3px 12px #22366a06, 0 1px 2px #22366a03;
     --card-padding: clamp(12px, 1.5vw, 20px);
     --heading:
-      Pretendard, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+      Pretendard, "Noto Sans KR", "Segoe UI", "Malgun Gothic",
+      "Apple SD Gothic Neo", sans-serif;
     font: 14px/1.5 var(--heading);
+    letter-spacing: -0.025em;
   }
 
   .site-header,
@@ -31,7 +33,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid #3869d8;
+    outline: 2px solid #7585f1;
     outline-offset: 3px;
   }
 
@@ -51,7 +53,7 @@
   .admin-types {
     flex-wrap: wrap;
     max-width: 100%;
-    gap: 5px;
+    gap: 8px;
     margin-bottom: 14px;
     padding: 0;
     border: 0;
@@ -100,7 +102,6 @@
     gap: 6px;
     min-height: 70px;
     padding: 13px 15px;
-    border-top-width: 2px;
     color: var(--muted);
     font-size: 13px;
     font-weight: 600;
@@ -110,8 +111,7 @@
   .admin-courses a:hover,
   .admin-courses a[aria-current="page"] {
     border-color: var(--selected-border);
-    border-top-color: #88a6dd;
-    background: var(--white);
+    background: var(--selected-surface);
     color: var(--accent-dark);
   }
 
@@ -182,6 +182,11 @@
   .comment-card .comment-list li,
   .summary-score {
     background: var(--muted-surface);
+  }
+
+  .result-card {
+    border-radius: var(--card-radius);
+    box-shadow: var(--card-shadow);
   }
 
   .seat-entry {

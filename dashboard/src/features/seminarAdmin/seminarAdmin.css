@@ -19,10 +19,10 @@
   padding: 14px 18px;
   background: var(--color-surface, white);
   border: 1px solid var(--color-border, #dbe3eb);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
 }
 .lct-seminar-links a {
-  color: #1d59ae;
+  color: var(--color-primary);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -44,8 +44,8 @@
 }
 
 .lct-seminar-admin-open:hover {
-  border-color: #a9bddc;
-  background: #edf2fa;
+  border-color: var(--brand-line);
+  background: var(--brand-soft);
 }
 
 .lct-seminar-admin iframe {

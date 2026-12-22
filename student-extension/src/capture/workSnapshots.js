@@ -16,6 +16,8 @@ const MAX_PROJECT_SCAN_MS = 5000;
 const URGENT_PROJECT_SCAN_MS = 1000;
 const CORE_CAPTURE_MS = 5000;
 const URGENT_CORE_CAPTURE_MS = 2000;
+const LIVE_IDLE_MS = 2400;
+const LIVE_MAX_WAIT_MS = 8000;
 
 // Use only the already active Python extension. Never start an interpreter or send home paths.
 function editorEnvironment() {
@@ -23,9 +25,15 @@ function editorEnvironment() {
   let interpreter = python ? "선택 정보 없음" : "Python 확장 미설치";
   if (python?.isActive) {
     try {
-      const path = python.exports?.environments?.getActiveEnvironmentPath?.(activeUri())?.path;
-      if (path) interpreter = path.split(/[\\/]/).filter(Boolean).pop() || interpreter;
-    } catch { /* Environment discovery may still be in progress. */ }
+      const path =
+        python.exports?.environments?.getActiveEnvironmentPath?.(
+          activeUri(),
+        )?.path;
+      if (path)
+        interpreter = path.split(/[\\/]/).filter(Boolean).pop() || interpreter;
+    } catch {
+      /* Environment discovery may still be in progress. */
+    }
   }
   return { version: vscode.version, interpreter };
 }
@@ -37,6 +45,7 @@ function createWorkSnapshots({
   deliveryQueue,
   onQueueError = () => {},
   shareEnvironment = false,
+  liveUpdates = false,
   aiAnalysisAllowed = false,
 } = {}) {
   if (!deliveryQueue) throw new Error("Snapshot delivery queue required");
@@ -137,22 +146,51 @@ function createWorkSnapshots({
   const hasNotebookFailure = () =>
     notebookFailures.size > 0 || closedNotebookFailures.size > 0;
   let liveTimer;
+  let firstLiveChangeAt;
   const liveFiles = new Set();
   function changed(file) {
-    if (!initialized || disposed || !vscode.workspace.isTrusted) return;
+    if (
+      !liveUpdates ||
+      !file ||
+      !initialized ||
+      disposed ||
+      !vscode.workspace.isTrusted
+    )
+      return;
     if (file) {
       liveFiles.delete(file);
       liveFiles.add(file);
       if (liveFiles.size > MAX_DASHBOARD_SOURCE_FILES)
         liveFiles.delete(liveFiles.values().next().value);
     }
+    // Wait briefly for typing to pause while still publishing during continuous editing.
+    const now = Date.now();
+    firstLiveChangeAt ??= now;
+    const delay = Math.min(
+      LIVE_IDLE_MS,
+      Math.max(0, firstLiveChangeAt + LIVE_MAX_WAIT_MS - now),
+    );
     clearTimeout(liveTimer);
     liveTimer = setTimeout(() => {
+      liveTimer = undefined;
+      firstLiveChangeAt = undefined;
       const files = [...liveFiles].reverse();
       liveFiles.clear();
-      if (!disposed && vscode.workspace.isTrusted && vscode.workspace.workspaceFolders?.length)
-        capture("live_update", files[0] ?? fileName(activeUri()), null, null, [], null, files);
-    }, 2400);
+      if (
+        !disposed &&
+        vscode.workspace.isTrusted &&
+        vscode.workspace.workspaceFolders?.length
+      )
+        capture(
+          "live_update",
+          files[0] ?? fileName(activeUri()),
+          null,
+          null,
+          [],
+          null,
+          files,
+        );
+    }, delay);
   }
   const evidence = createOfficialEvidence({
     collectAnalysisDetails: aiAnalysisAllowed,
@@ -161,7 +199,6 @@ function createWorkSnapshots({
     notebookFailureId: (cell) => notebookFailures.get(cell)?.id ?? null,
     onRuntimeStatusChange: () => {
       if (!disposed) Promise.resolve().then(publishSummary);
-      changed();
     },
     onTerminalError: (event) => failedExecution("terminal_error", event),
     onDebugError: (target) =>
@@ -348,7 +385,8 @@ function createWorkSnapshots({
   ) {
     if (disposed || !vscode.workspace.isTrusted) return;
     // A scope transition can publish an empty structure to invalidate old project paths.
-    if (!vscode.workspace.workspaceFolders?.length && trigger !== "connected") return;
+    if (!vscode.workspace.workspaceFolders?.length && trigger !== "connected")
+      return;
     const enqueueSnapshot =
       deliveryQueue.bindCapture?.() ??
       ((snapshot) => deliveryQueue.enqueue(snapshot));
@@ -451,12 +489,16 @@ function createWorkSnapshots({
 
       const sameFileSave = captureQueue.findIndex(
         (item) =>
-          (item.trigger === "file_saved" || item.trigger==="live_update") && item.targetFile === targetFile,
+          (item.trigger === "file_saved" || item.trigger === "live_update") &&
+          item.targetFile === targetFile,
       );
       const queuedSave =
         sameFileSave >= 0
           ? sameFileSave
-          : captureQueue.findIndex((item) => (item.trigger === "file_saved" || item.trigger==="live_update"));
+          : captureQueue.findIndex(
+              (item) =>
+                item.trigger === "file_saved" || item.trigger === "live_update",
+            );
       const queuedErrors = captureQueue
         .map((item, index) => (item.isNewError ? index : -1))
         .filter((index) => index >= 0);
@@ -474,7 +516,7 @@ function createWorkSnapshots({
             ? queuedSave !== -1
               ? queuedSave
               : (queuedErrors[0] ?? -1)
-            : (trigger === "file_saved" || trigger === "live_update")
+            : trigger === "file_saved" || trigger === "live_update"
               ? queuedSave
               : -1;
       if (replaceIndex !== -1) {
@@ -1113,7 +1155,8 @@ function createWorkSnapshots({
     } else {
       const firstSave = captureQueue.findIndex(
         (item) =>
-          (item.trigger === "file_saved" || item.trigger==="live_update") ||
+          item.trigger === "file_saved" ||
+          item.trigger === "live_update" ||
           (trigger === "help_requested" && item.trigger.endsWith("_error")),
       );
       captureQueue.splice(firstSave < 0 ? captureQueue.length : firstSave, 0, {
@@ -1245,7 +1288,10 @@ function createWorkSnapshots({
     listen(notebookWatcher.onDidDelete, forgetNotebookPath);
   }
   listen(vscode.workspace.onDidChangeTextDocument, (event) => {
-    if (event.document.uri.scheme === "vscode-notebook-cell" || !event.contentChanges?.length)
+    if (
+      event.document.uri.scheme === "vscode-notebook-cell" ||
+      !event.contentChanges?.length
+    )
       return;
     const file = relativeFile(event.document.uri);
     if (file) {
@@ -1253,14 +1299,17 @@ function createWorkSnapshots({
       changed(file);
     }
   });
-  listen(vscode.window.onDidChangeActiveTextEditor, () => changed());
-  listen(vscode.workspace.onDidChangeConfiguration, () => changed());
-  listen(vscode.extensions?.onDidChange, () => changed());
   listen(vscode.workspace.onDidSaveTextDocument, (document) => {
     if (document.uri.scheme === "vscode-notebook-cell") return;
     const file = relativeFile(document.uri);
     if (file) {
       rememberChangedFile(file);
+      // A saved file already triggers a snapshot. Keep the timer if other edited files are pending.
+      if (liveFiles.delete(file) && liveFiles.size === 0) {
+        clearTimeout(liveTimer);
+        liveTimer = undefined;
+        firstLiveChangeAt = undefined;
+      }
       logger("info", "work_save_observed", undefined, { file });
       capture("file_saved", file);
     }
@@ -1437,9 +1486,13 @@ function createWorkSnapshots({
     publishSummary();
   });
   listen(vscode.workspace.onDidChangeNotebookDocument, (event) => {
-    changed();
     const file = fileName(event.notebook.uri);
     if (!file || !vscode.workspace.isTrusted) return;
+    if (
+      event.contentChanges?.length ||
+      event.cellChanges.some((cell) => cell.document)
+    )
+      changed(file);
     rememberChangedFile(file);
     let hasNewFailure = false;
     let recoveredCell = false;

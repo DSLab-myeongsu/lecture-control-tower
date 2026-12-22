@@ -5,6 +5,10 @@ import { validTokenLimit } from "../repositories/analysisSettings.js";
 import { createHash } from "node:crypto";
 import { readJson, sendJson, RequestBodyError } from "./json.js";
 import {
+  isLiveWorkspaceSnapshot,
+  liveWorkspaceSnapshotId,
+} from "../services/floating.js";
+import {
   createAnalysisJobs,
   validAnalysisJobId,
 } from "../services/analysisJobs.js";
@@ -78,7 +82,11 @@ export function createRequestHandler({
   let activeAnalyses = 0;
   let activeDetailReads = 0;
   const analysisJobs = createAnalysisJobs();
-  const handler = async (request, response, { showCallArchive = false } = {}) => {
+  const handler = async (
+    request,
+    response,
+    { showCallArchive = false } = {},
+  ) => {
     try {
       const url = new URL(request.url, "http://localhost");
       const path = url.pathname;
@@ -117,10 +125,13 @@ export function createRequestHandler({
             });
           const events = syncEvents.slice(after, after + 32);
           return sendJson(response, 200, {
-            items: events.map(({ id, capturedAt, trigger }) => ({
-              id,
-              capturedAt,
-              trigger,
+            items: events.map((item) => ({
+              id: item.id,
+              capturedAt: item.capturedAt,
+              trigger: item.trigger,
+              ...(student.floating
+                ? { live: isLiveWorkspaceSnapshot(student, item) }
+                : {}),
             })),
             nextCursor: after + events.length,
           });
@@ -180,6 +191,12 @@ export function createRequestHandler({
             ]),
           ),
         };
+        const liveWorkspace = student?.floating
+          ? {
+              revision: student.liveWorkspaceRevision ?? 0,
+              snapshotId: liveWorkspaceSnapshotId(student),
+            }
+          : undefined;
         // 스냅샷은 ID 단위로 불변이며 AI 상태도 버전에 포함한다.
         const etag =
           '"' +
@@ -189,6 +206,7 @@ export function createRequestHandler({
                 sessionId: student?.telemetrySessionId ?? null,
                 snapshotIds: workSnapshots.map((item) => item.id),
                 syncCursor: syncEvents.length,
+                liveWorkspace,
                 ...aiAccess,
               }),
             )
@@ -203,6 +221,7 @@ export function createRequestHandler({
           sessionId: student?.telemetrySessionId ?? null,
           items: workSnapshots,
           syncCursor: syncEvents.length,
+          liveWorkspace,
           ...aiAccess,
         });
       }
@@ -352,7 +371,11 @@ export function createRequestHandler({
         const requestedRunId = url.searchParams.get("runId");
         const archiveRequest =
           showCallArchive && path === "/api/dashboard/help-requests";
-        if (requestedRunId && requestedRunId !== activityLogs.run.id && !archiveRequest)
+        if (
+          requestedRunId &&
+          requestedRunId !== activityLogs.run.id &&
+          !archiveRequest
+        )
           return sendJson(response, 404, {
             error: "현재 서버 실행만 조회할 수 있습니다.",
           });

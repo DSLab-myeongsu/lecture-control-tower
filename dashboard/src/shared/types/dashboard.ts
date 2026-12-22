@@ -24,6 +24,7 @@ export interface StudentStatus {
   signal?: "green" | "yellow" | "red";
   floating?: boolean;
   editorConnected?: boolean;
+  editorWorkReady?: boolean;
   helpCapture?:
     | { status: "pending" | "unavailable" }
     | { status: "received"; capturedAt: string };

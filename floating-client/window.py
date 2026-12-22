@@ -1,5 +1,6 @@
 """Borderless Windows host for the same widget used in the browser."""
 import os
+import subprocess
 import sys
 from pathlib import Path
 from lecture import Lecture
@@ -9,7 +10,40 @@ import webview
 TEST_MODE = os.environ.get('LCT_TEST_MODE') == '1'
 
 
+def chrome_path():
+    import winreg
+
+    key = r"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, key) as entry:
+                value, _ = winreg.QueryValueEx(entry, "")
+            if Path(value).is_file():
+                return Path(value)
+        except OSError:
+            pass
+    for name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        if name in os.environ:
+            candidate = Path(os.environ[name]) / "Google/Chrome/Application/chrome.exe"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
 class Controls:
+    def open_survey(self):
+        url = lecture.survey_url()
+        if not url:
+            return {"ok": False, "error": "이 강의의 사전 설문 주소를 확인해 주세요."}
+        chrome = chrome_path()
+        if not chrome:
+            return {"ok": False, "error": "Chrome을 찾을 수 없어요."}
+        try:
+            subprocess.Popen([str(chrome), url])
+        except OSError:
+            return {"ok": False, "error": "Chrome에서 설문을 열지 못했어요."}
+        return {"ok": True}
+
     def request_id(self):
         from uuid import uuid4
         return str(uuid4())

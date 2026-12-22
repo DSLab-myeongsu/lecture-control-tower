@@ -9,17 +9,23 @@ const serverPort = testMode ? 3100 : 3000;
 const dashboardPort = previewMode ? 5175 : 5174;
 const children = [];
 const local = "http://127.0.0.1:";
-async function healthy(port) {
+async function health(port) {
   try {
     const response = await fetch(local + port + "/api/health", {
       signal: AbortSignal.timeout(1500),
       redirect: "error",
     });
     const data = await response.json();
-    if (data.service !== "lecture-control-tower" || !data.ok) throw Error();
-    return true;
+    if (
+      !response.ok ||
+      data.service !== "lecture-control-tower" ||
+      !data.ok ||
+      typeof data.runId !== "string"
+    )
+      throw Error();
+    return data;
   } catch (error) {
-    if (error.cause?.code === "ECONNREFUSED") return false;
+    if (error.cause?.code === "ECONNREFUSED") return null;
     throw Error(port + "번에서 Lecture Control Tower를 확인하지 못했어요.");
   }
 }
@@ -80,7 +86,10 @@ async function ensureSeminar() {
       : process.platform === "win32"
         ? "python"
         : "python3");
-  const legacyDatabase = new URL("./ai_seminar/data/capture-test.sqlite3", import.meta.url);
+  const legacyDatabase = new URL(
+    "./ai_seminar/data/capture-test.sqlite3",
+    import.meta.url,
+  );
   const surveyArgs = ["-X", "utf8", "app.py", "--capture-test"];
   if (existsSync(legacyDatabase))
     surveyArgs.push("--db", fileURLToPath(legacyDatabase));
@@ -106,7 +115,7 @@ async function ensureSeminar() {
   );
 }
 async function ensure(port, cwd, args, env = process.env) {
-  if (await healthy(port)) return;
+  if (await health(port)) return;
   const child = spawn(process.execPath, args, {
     cwd: new URL("./" + cwd + "/", import.meta.url),
     stdio: "inherit",
@@ -115,15 +124,24 @@ async function ensure(port, cwd, args, env = process.env) {
   children.push(child);
   for (let i = 0; i < 40 && child.exitCode === null; i++) {
     await delay(250);
-    if (await healthy(port)) return;
+    if (await health(port)) return;
   }
   throw Error(cwd + " 실행 실패. 의존성과 server/.env를 확인해 주세요.");
 }
 process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
 try {
+  // The two preview modes share 5175. An existing dashboard may proxy a different API.
+  const existingDashboard = await health(dashboardPort);
+  if (existingDashboard) {
+    const expected = await health(serverPort);
+    if (existingDashboard.runId !== expected?.runId)
+      throw Error(
+        `${dashboardPort}번 대시보드가 다른 서버에 연결돼 있어요. 기존 대시보드를 종료한 뒤 ${serverPort}번 환경을 시작해 주세요.`,
+      );
+  }
   if (previewMode) {
-    if (!(await healthy(dashboardPort))) {
+    if (!existingDashboard) {
       const cwd = new URL("./dashboard/", import.meta.url);
       await runChild(
         process.execPath,
@@ -160,7 +178,12 @@ try {
     await ensure(
       serverPort,
       "server",
-      ["--use-system-ca", "--env-file-if-exists=.env", "src/index.js", "--unified-local"],
+      [
+        "--use-system-ca",
+        "--env-file-if-exists=.env",
+        "src/index.js",
+        "--unified-local",
+      ],
       {
         ...process.env,
         PORT: String(serverPort),

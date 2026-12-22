@@ -559,7 +559,8 @@ async function heartbeat(session) {
       ...(session.companion
         ? {
             helpCaptureReady:
-              workspaceReady && session.workSharingAllowed === true &&
+              workspaceReady &&
+              session.workSharingAllowed === true &&
               collector?.canCaptureHelp() === true,
           }
         : {}),
@@ -676,7 +677,8 @@ async function serveAgentTool(session, job) {
     (!dashboardRead && !session.aiAnalysisAllowed) ||
     !session.workSharingAllowed ||
     !session.workSnapshots ||
-    !vscode.workspace.isTrusted
+    !vscode.workspace.isTrusted ||
+    (session.companion && !hasShareableWorkspace())
   )
     return;
   session.agentToolOperations ??= new Map();
@@ -702,7 +704,8 @@ async function serveAgentTool(session, job) {
     session.runId === runId &&
     (dashboardRead || session.aiAnalysisAllowed) &&
     session.workSharingAllowed &&
-    vscode.workspace.isTrusted;
+    vscode.workspace.isTrusted &&
+    (!session.companion || hasShareableWorkspace());
   try {
     const accepted = await runAgentTool(job, {
       invoke: (name, args, signal) =>
@@ -744,19 +747,27 @@ function updateStatus(text) {
     activeSession.floatingShare === true &&
     !activeSession.workSnapshots?.canCaptureHelp()
   ) {
-    sharingStatus = vscode.workspace.isTrusted ? " · 실습 자료 대기" : " · 폴더 신뢰 필요";
+    sharingStatus = vscode.workspace.isTrusted
+      ? " · 실습 자료 대기"
+      : " · 폴더 신뢰 필요";
   } else if (activeSession) {
-    sharingStatus = activeSession.workSnapshots ? " · 작업 공유 ON" : " · 작업 공유 OFF";
+    sharingStatus = activeSession.workSnapshots
+      ? " · 작업 공유 ON"
+      : " · 작업 공유 OFF";
   }
   statusBar.text = `$(${icon}) LCT: ${text}${sharingStatus}`;
-  statusBar.command = vscode.workspace.isTrusted === false
-    ? "workbench.trust.manage"
-    : activeSession ? "lectureControl.disconnect" : "lectureControl.connect";
-  statusBar.tooltip = vscode.workspace.isTrusted === false
-    ? "실습 폴더 신뢰 설정 열기"
-    : activeSession
-      ? `${activeSession.lectureName || "Lecture Control Tower"}\n클릭하여 연결 해제`
-      : "Lecture Control Tower\n클릭하여 연결";
+  statusBar.command =
+    vscode.workspace.isTrusted === false
+      ? "workbench.trust.manage"
+      : activeSession
+        ? "lectureControl.disconnect"
+        : "lectureControl.connect";
+  statusBar.tooltip =
+    vscode.workspace.isTrusted === false
+      ? "실습 폴더 신뢰 설정 열기"
+      : activeSession
+        ? `${activeSession.lectureName || "Lecture Control Tower"}\n클릭하여 연결 해제`
+        : "Lecture Control Tower\n클릭하여 연결";
   statusBar.accessibilityInformation = {
     label: `Lecture Control Tower: ${text}`,
   };
@@ -943,14 +954,18 @@ async function cancelHelp() {
 }
 
 function hasShareableWorkspace() {
-  return vscode.workspace.isTrusted === true &&
-    Boolean(vscode.workspace.workspaceFolders?.length);
+  return (
+    vscode.workspace.isTrusted === true &&
+    Boolean(vscode.workspace.workspaceFolders?.length)
+  );
 }
 
 function watchCompanionWorkspace(session) {
   function sync() {
     if (activeSession !== session) return;
     if (!hasShareableWorkspace()) {
+      for (const operation of session.agentToolOperations?.values() ?? [])
+        operation.controller.abort();
       requestHeartbeat(session, 0);
       return;
     }
@@ -961,7 +976,9 @@ function watchCompanionWorkspace(session) {
         requestHeartbeat(session, 0);
       })
       .catch((error) => log("error", "work_collector_start_failed", error))
-      .finally(() => { session.collectorStartup = null; });
+      .finally(() => {
+        session.collectorStartup = null;
+      });
   }
   session.workspaceListeners = [
     vscode.workspace.onDidGrantWorkspaceTrust?.(sync),
@@ -985,12 +1002,17 @@ async function attachWorkCollector(session) {
     session,
     getWorkspaceScope,
   );
-  if (activeSession !== session || (session.companion && !hasShareableWorkspace())) return;
+  if (
+    activeSession !== session ||
+    (session.companion && !hasShareableWorkspace())
+  )
+    return;
   session.workSnapshots =
     require("./capture/workSnapshots").createWorkSnapshots({
       logger: log,
       deliveryQueue,
       shareEnvironment: session.companion && session.floatingShare === true,
+      liveUpdates: session.companion && session.floatingShare === true,
       aiAnalysisAllowed: session.aiAnalysisAllowed === true,
       onPending: () => queueFlush(session, true),
       onSummary: () => {
@@ -1310,8 +1332,13 @@ async function deliverWork(session, workSnapshots, telemetry) {
 }
 
 async function flushWork(session) {
-  if (activeSession !== session || !session.ready || session.flushing ||
-      (session.companion && !hasShareableWorkspace())) return;
+  if (
+    activeSession !== session ||
+    !session.ready ||
+    session.flushing ||
+    (session.companion && !hasShareableWorkspace())
+  )
+    return;
   session.flushing = true;
   let retry = false;
   let retryAfter;
@@ -1324,8 +1351,12 @@ async function flushWork(session) {
         (await session.workSnapshots?.pending({
           fileBackedAbove: CHUNK_BYTES,
         })) ?? [];
-      if (activeSession !== session || !session.ready ||
-          (session.companion && !hasShareableWorkspace())) break;
+      if (
+        activeSession !== session ||
+        !session.ready ||
+        (session.companion && !hasShareableWorkspace())
+      )
+        break;
       if (!session.flushRequested && !telemetry && !workSnapshots.length) break;
       session.flushRequested = false;
       let response;
@@ -1769,14 +1800,16 @@ async function connect(automatic = false) {
       const ticket = await findFloating(serverUrl);
       if (ticket) {
         if (automatic && !ticket.automatic) return;
-        const choice = ticket.automatic ? "연결하기" : await vscode.window.showInformationMessage(
-          "실습 도우미의 " +
-            (ticket.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
-            ticket.seatNumber +
-            "번에 VS Code를 연결할까요?",
-          { modal: true },
-          "연결하기",
-        );
+        const choice = ticket.automatic
+          ? "연결하기"
+          : await vscode.window.showInformationMessage(
+              "실습 도우미의 " +
+                (ticket.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
+                ticket.seatNumber +
+                "번에 VS Code를 연결할까요?",
+              { modal: true },
+              "연결하기",
+            );
         if (choice !== "연결하기") return;
         const paired = await pairFloating(serverUrl, ticket, extensionHostId);
         await completeConnection(paired);
@@ -2060,7 +2093,11 @@ function activate(context) {
   const floatingAuto = vscode.workspace
     .getConfiguration("lectureControl")
     .get("floatingAuto", false);
-  if (process.platform === "win32" && !vscode.env?.remoteName && floatingAuto === true) {
+  if (
+    process.platform === "win32" &&
+    !vscode.env?.remoteName &&
+    floatingAuto === true
+  ) {
     const tryPair = () => {
       if (
         deactivating ||
@@ -2068,7 +2105,8 @@ function activate(context) {
         connecting ||
         disconnecting ||
         autoPaused
-      ) return;
+      )
+        return;
       updateStatus("플로팅 로그인 대기");
       if (vscode.window.state?.focused !== false) void connect(true);
     };
@@ -2095,7 +2133,9 @@ function activate(context) {
   // onStartupFinished 이후 실행하며 Python/Jupyter의 초기화와 독립적으로 동작한다.
   if (vscode.workspace.isTrusted === false) {
     updateStatus("실습 폴더 신뢰 필요");
-    const onTrust = vscode.workspace.onDidGrantWorkspaceTrust?.(() => void connect());
+    const onTrust = vscode.workspace.onDidGrantWorkspaceTrust?.(
+      () => void connect(),
+    );
     if (onTrust) context.subscriptions.push(onTrust);
     return;
   }

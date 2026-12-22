@@ -37,6 +37,7 @@ import {
   captureState,
   detachEditor,
   createAttachments,
+  liveWorkspaceSnapshotId,
 } from "./services/floating.js";
 const SESSION_TIMEOUT_MS = 40_000;
 const SESSION_RECOVERY_MS = 5 * 60_000;
@@ -226,6 +227,7 @@ export function createLectureServer({
           ? {
               floating: true,
               editorConnected: editorBound(student),
+              editorWorkReady: Boolean(liveWorkspaceSnapshotId(student)),
               helpCapture: captureState(student, activeRequest),
               signal: student.signal ?? null,
             }

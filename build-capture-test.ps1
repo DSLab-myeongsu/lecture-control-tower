@@ -15,6 +15,7 @@ foreach ($item in @('src','README.md','LICENSE','.vscodeignore','package.json'))
 Push-Location -LiteralPath $stage
 try {
   $manifest = Get-Content -Raw -Encoding utf8 package.json | ConvertFrom-Json
+  $manifest.contributes.configuration.properties.'lectureControl.floatingAuto'.default = $true
   if (!$UnifiedLocal) {
     $manifest.contributes.configuration.properties.'lectureControl.serverUrl'.default = 'http://127.0.0.1:3100'
     $manifest.displayName = 'Lecture Control Student (Test 3100)'

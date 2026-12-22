@@ -1,19 +1,29 @@
 # Lecture Control Tower
 
-프로젝트의 구현 정책, 개발 컨벤션 및 AI 에이전트 작업 지침은 다음 문서에 정리되어 있습니다.
+프로젝트 구현 정책 및 개발 컨벤션.
 
 | 문서                                    | 주요 내용                            |
 | --------------------------------------- | ------------------------------------ |
 | [POLICY.md](./docs/POLICY.md)           | 기능별 구현 정책 및 시스템 설계 원칙 |
 | [CONVENTIONS.md](./docs/CONVENTIONS.md) | 코드 작성 및 Git 관리 규칙           |
-| [AGENTS.md](./AGENTS.md)                | AI 에이전트 작업 및 코드 수정 지침   |
 
-Windows 플로팅 버전은 [로컬 실행과 VS Code 연결 안내](floating-client/README.md)를 참고하세요.
+## 로컬 테스트
 
-테스트 PC에서 `start-capture-test.cmd`를 실행하면 [5175번 설문·평가 관리](http://127.0.0.1:5175/#seminar-admin)에서 세 강의의 설문과 평가를 시험할 수 있어요. 테스트 응답은 별도 파일에 저장돼요.
+1. [Windows 설치 안내](floating-client/README.md#개발-환경)에 따라 의존성 및 서버 설정 준비.
+2. 루트에서 `start-unified-local.cmd` 실행. PowerShell에서 `.\build-capture-test.ps1 -UnifiedLocal`로 EXE 및 통합 VSIX 빌드.
+3. 플로팅 EXE 실행 후 좌석 번호와 조교가 안내한 접속 코드 입력. 현재 **로컬 테스트 코드 `1234`**.
+4. 플로팅에서 **VS Code 실습 정보 공유** 선택. 이후 같은 PC에 VS Code와 통합 VSIX를 설치하면 좌석 정보 자동 연동. 신뢰한 실습 폴더를 열면 자료 수집 시작.
+
+| 접속 화면             | 주소                                                                         |
+| --------------------- | ---------------------------------------------------------------------------- |
+| 조교 대시보드         | [http://127.0.0.1:5175/](http://127.0.0.1:5175/)                             |
+| 설문·평가 관리        | [http://127.0.0.1:5175/#seminar-admin](http://127.0.0.1:5175/#seminar-admin) |
+| 데이터 분석 사전 설문 | [http://127.0.0.1:8100/survey](http://127.0.0.1:8100/survey)                 |
+| 수강생 연결 서버      | `http://127.0.0.1:3000`                                                      |
+
+운영 시 접속 코드 입력 생략 및 Windows EXE 배포 검토 중.
 
 ## 1. 개요
-
 
 ### 1.1. 개발 배경 및 목적
 
@@ -47,6 +57,8 @@ VS Code 확장 프로그램을 통해 수강생의 실습 환경 데이터를 �
 - 작업 공간 변경
 - 조교의 파일 조회 요청
 
+플로팅 연동판은 공유에 동의한 신뢰된 실습 폴더에서 미저장 편집도 수집. 기존 수집량과 시간 제한 적용.
+
 **주요 특징**
 
 - 활성 파일, 이벤트 발생 파일 및 오류 관련 파일 중심의 선별적 수집
@@ -59,9 +71,11 @@ VS Code 확장 프로그램을 통해 수강생의 실습 환경 데이터를 �
 
 ### 2.3. AI 기반 오류 원인 분석
 
+조교의 AI 분석 요청 연동 완료. 에이전트 답변 품질 개선은 미진행.
+
 #### Agent Tool 목록
 
-수강생이 작업 공유와 외부 AI 분석에 동의한 뒤 조교가 분석을 요청하면 다음 읽기 전용 도구를 사용할 수 있어요.
+작업 공유 및 외부 AI 분석 동의 후 조교 요청에 따라 다음 읽기 전용 도구 사용.
 
 - 진단 · 편집기 — `get_diagnostics`, `get_active_document`, `get_open_documents`, `read_source_file`
 - 터미널 · 작업 — `get_terminal_status`, `get_terminal_execution`, `get_task_execution`
@@ -84,19 +98,20 @@ VS Code 확장 프로그램을 통해 수강생의 실습 환경 데이터를 �
 
 ### 3.2. 통신 구조
 
-| 통신 대상          | 통신 목적                          | 기본 프로토콜 | 대체 방식        |
-| ------------------ | ---------------------------------- | ------------- | ---------------- |
-| 수강생 ↔ 서버      | 접속 인증 및 연결 종료             | HTTP(S)       | —                |
-| 수강생 ↔ 서버      | 상태 동기화, 조교 호출 및 질의응답 | WS(S)         | HTTP(S)          |
-| 수강생 ↔ 서버      | 실습 환경 데이터 전송              | HTTP(S)       | —                |
-| 조교 ↔ 서버        | 접속 인증 및 로그 조회             | HTTP(S)       | —                |
-| 조교 ↔ 서버        | 상태 동기화 및 수강생 관리         | WS(S)         | HTTP(S)          |
-| 조교 ↔ 서버        | 실습 환경 변경 알림                | WS(S)         | HTTP Polling     |
-| 조교 ↔ 서버        | 실습 환경 상세 조회                | HTTP(S)       | —                |
-| 수강생 ↔ 서버      | AI Agent 요청 및 응답              | WS(S)         | HTTP(S)          |
-| 수강생·조교 ↔ 서버 | 화면 공유 시그널링                 | WS(S)         | HTTP(S)          |
-| 수강생 ↔ 조교      | 실시간 화면 공유                   | WebRTC        | HTTP 프레임 조회 |
-| 서버 ↔ OpenRouter  | LLM API 호출                       | HTTPS         | —                |
+| 통신 대상             | 통신 목적                          | 기본 프로토콜 | 대체 방식        |
+| --------------------- | ---------------------------------- | ------------- | ---------------- |
+| VS Code 확장 ↔ 서버   | 접속 인증 및 연결 종료             | HTTP(S)       | —                |
+| VS Code 확장 ↔ 서버   | 상태 동기화, 조교 호출 및 질의응답 | WS(S)         | HTTP(S)          |
+| VS Code 확장 ↔ 서버   | 실습 환경 데이터 전송              | HTTP(S)       | —                |
+| Windows 플로팅 ↔ 서버 | 좌석 연결, 상태 조회, 호출 및 질문 | HTTP(S)       | —                |
+| 조교 ↔ 서버           | 접속 인증 및 로그 조회             | HTTP(S)       | —                |
+| 조교 ↔ 서버           | 상태 동기화 및 수강생 관리         | WS(S)         | HTTP(S)          |
+| 조교 ↔ 서버           | 실습 환경 변경 알림                | WS(S)         | HTTP Polling     |
+| 조교 ↔ 서버           | 실습 환경 상세 조회                | HTTP(S)       | —                |
+| VS Code 확장 ↔ 서버   | AI Agent 요청 및 응답              | WS(S)         | HTTP(S)          |
+| 수강생·조교 ↔ 서버    | 화면 공유 시그널링                 | WS(S)         | HTTP(S)          |
+| 수강생 ↔ 조교         | 실시간 화면 공유                   | WebRTC        | HTTP 프레임 조회 |
+| 서버 ↔ OpenRouter     | LLM API 호출                       | HTTPS         | —                |
 
 ## 4. 기술 스택
 
@@ -226,7 +241,7 @@ npm ci
 npm run package
 ```
 
-생성 파일: `lecture-control-tower-0.0.1.vsix`
+생성 파일은 `lecture-control-student-<버전>.vsix`.
 
 **3. 확장 프로그램 설치**
 
@@ -236,7 +251,7 @@ VS Code 명령 팔레트(`Ctrl + Shift + P`)에서
 또는 다음 명령어를 통해 설치 가능.
 
 ```powershell
-code --install-extension lecture-control-student-0.0.1.vsix
+code --install-extension .\lecture-control-student-0.0.8.vsix
 ```
 
 **4. 수강생 접속**
@@ -249,6 +264,10 @@ code --install-extension lecture-control-student-0.0.1.vsix
 
 자동 연결 화면이 표시되지 않는 경우 명령 팔레트에서
 `Lecture Control: Connect` 실행.
+
+**Windows 플로팅 연동**
+
+[플로팅 연동용 VSIX 설치](floating-client/README.md#로컬-실행). 마지막 실습 폴더 종료 후 이전 자료는 작업 상태 이력에서 조회.
 
 ### 6.6. Chrome 확장 프로그램 설치 및 실행
 
