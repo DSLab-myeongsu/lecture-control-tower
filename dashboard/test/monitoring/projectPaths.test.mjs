@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildFileTree,
   getExpandedFolderPaths,
   getExplorerRevealFiles,
   getRelativeFilePath,
@@ -114,4 +115,13 @@ test("empty folders remain independent tree nodes even with no files", async () 
   assert.deepEqual(tree[0].children, []);
   assert.equal(tree[1].children[0].path, "nested/child");
   assert.deepEqual(buildFileTree([], []), []);
+});
+
+test("large trees preserve unique files, empty folders and sorted siblings", () => {
+  const files = Array.from({ length: 3000 }, (_, index) => `src/file-${index}.js`);
+  const tree = buildFileTree([...files, files[0]], ["empty", "src"]);
+  assert.deepEqual(tree.map((node) => node.name), ["empty", "src"]);
+  assert.equal(tree[0].children.length, 0);
+  assert.equal(tree[1].children.length, files.length);
+  assert.equal(tree[1].children[0].path, "src/file-0.js");
 });

@@ -14,6 +14,170 @@ const renderQuestions = createQuestionList(document, element("questions"));
 let previouslyLinked = false;
 let capturedImage;
 let messageSource;
+const questionsDialog = element("questions-dialog");
+const composeDialog = element("compose-dialog");
+let composeKind = "question";
+let surveyState = {
+  surveyAvailable: false,
+  surveyCompleted: false,
+  postSurveyAvailable: false,
+  postSurveyCompleted: false,
+  registrationPending: false,
+};
+function syncExpandedModal(forceExpanded) {
+  const expanded =
+    typeof forceExpanded === "boolean"
+      ? forceExpanded
+      : Boolean(questionsDialog.open || composeDialog.open);
+  document.body.classList.toggle("questions-expanded", expanded);
+  if (window.parent !== window)
+    window.parent.postMessage({ questionsExpanded: expanded }, "*");
+}
+function closeAllModals() {
+  if (questionsDialog.open) questionsDialog.close();
+  if (composeDialog.open) composeDialog.close();
+}
+function setDisabled(control, value) {
+  if (control && control.disabled !== value) control.disabled = value;
+}
+function syncDisabledControls() {
+  const instructorOption = document.querySelector(
+    'input[name="mode"][value="instructor"]',
+  );
+  setDisabled(instructorOption, Boolean(surveyState.registrationPending));
+  setDisabled(element("survey-open"), Boolean(surveyState.surveyCompleted));
+  setDisabled(
+    element("pre-survey-open"),
+    !surveyState.surveyAvailable || Boolean(surveyState.surveyCompleted),
+  );
+  setDisabled(
+    element("post-survey-open"),
+    !surveyState.postSurveyAvailable || Boolean(surveyState.postSurveyCompleted),
+  );
+}
+function resetDialogPosition(dialog) {
+  dialog.style.position = "";
+  dialog.style.margin = "";
+  dialog.style.left = "";
+  dialog.style.top = "";
+}
+function makeDialogDraggable(dialog) {
+  const handle = dialog.querySelector(".questions-heading");
+  if (!handle) return;
+  let dragging = false;
+  let pointerId = null;
+  let lastX = 0;
+  let lastY = 0;
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (event.target.closest("button")) return;
+    dragging = true;
+    pointerId = event.pointerId;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    handle.classList.add("dragging");
+    if (typeof handle.setPointerCapture === "function")
+      handle.setPointerCapture(pointerId);
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!dragging || event.pointerId !== pointerId) return;
+    const dx = event.clientX - lastX;
+    const dy = event.clientY - lastY;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    if (window.parent !== window) {
+      window.parent.postMessage({ modalDrag: { dx, dy } }, "*");
+      return;
+    }
+    const rect = dialog.getBoundingClientRect();
+    const maxLeft = Math.max(0, window.innerWidth - rect.width);
+    const maxTop = Math.max(0, window.innerHeight - rect.height);
+    const nextLeft = Math.min(Math.max(0, rect.left + dx), maxLeft);
+    const nextTop = Math.min(Math.max(0, rect.top + dy), maxTop);
+    dialog.style.position = "fixed";
+    dialog.style.margin = "0";
+    dialog.style.left = `${nextLeft}px`;
+    dialog.style.top = `${nextTop}px`;
+  });
+  const stopDrag = (event) => {
+    if (!dragging || (event && event.pointerId !== pointerId)) return;
+    dragging = false;
+    pointerId = null;
+    handle.classList.remove("dragging");
+  };
+  handle.addEventListener("pointerup", stopDrag);
+  handle.addEventListener("pointercancel", stopDrag);
+  dialog.addEventListener("close", () => {
+    stopDrag();
+    resetDialogPosition(dialog);
+  });
+}
+makeDialogDraggable(questionsDialog);
+makeDialogDraggable(composeDialog);
+function syncComposeCount() {
+  setText(
+    element("compose-count"),
+    `${element("compose-text").value.length} / 1000`,
+  );
+}
+function openComposeModal(kind) {
+  composeKind = kind === "professor" ? "professor" : "question";
+  const isProfessor = composeKind === "professor";
+  const sourceInput = element(isProfessor ? "professor-text" : "text");
+  setText(
+    element("compose-title"),
+    isProfessor ? "강사에게 질문 작성" : "조교에게 질문 작성",
+  );
+  setText(
+    element("compose-submit"),
+    isProfessor ? "강사에게 질문 보내기" : "질문 보내기",
+  );
+  element("compose-text").value = sourceInput.value;
+  element("compose-text").required = isProfessor || !capturedImage;
+  const preview = element("compose-capture-preview");
+  if (!isProfessor && capturedImage) {
+    preview.src = capturedImage;
+    preview.hidden = false;
+  } else {
+    preview.removeAttribute("src");
+    preview.hidden = true;
+  }
+  syncComposeCount();
+  syncExpandedModal(true);
+  if (!composeDialog.open) composeDialog.showModal();
+  element("compose-text").focus();
+}
+element("open-questions").onclick = () => {
+  syncExpandedModal(true);
+  if (!questionsDialog.open) questionsDialog.showModal();
+  if (connected && !busy) void run({ type: "questions-read" });
+};
+element("close-questions").onclick = () => questionsDialog.close();
+questionsDialog.addEventListener("click", (event) => {
+  if (event.target === questionsDialog) questionsDialog.close();
+});
+questionsDialog.addEventListener("close", () => syncExpandedModal());
+element("expand-question").onclick = () => openComposeModal("question");
+element("expand-professor-question").onclick = () =>
+  openComposeModal("professor");
+element("close-compose").onclick = () => composeDialog.close();
+composeDialog.addEventListener("click", (event) => {
+  if (event.target === composeDialog) composeDialog.close();
+});
+composeDialog.addEventListener("close", () => syncExpandedModal());
+element("compose-text").addEventListener("input", () => {
+  const target = element(
+    composeKind === "professor" ? "professor-text" : "text",
+  );
+  target.value = element("compose-text").value;
+  syncComposeCount();
+});
+window.addEventListener("message", (event) => {
+  if (event.source === window.parent && event.data?.closeModal === true)
+    closeAllModals();
+});
+
 
 function showMessage(message, source = "action") {
   setText(element("message"), message);
@@ -25,6 +189,11 @@ function clearCapture() {
   element("capture-preview").removeAttribute("src");
   element("capture-preview").hidden = true;
   element("remove-capture").hidden = true;
+  if (composeKind === "question") {
+    element("compose-text").required = true;
+    element("compose-capture-preview").removeAttribute("src");
+    element("compose-capture-preview").hidden = true;
+  }
 }
 function updateJoinMode() {
   const instructor =
@@ -64,9 +233,17 @@ function render(data) {
     );
     element("editor-consent").hidden = true;
     clearCapture();
+    closeAllModals();
     renderQuestions.reset();
     return;
   }
+  surveyState = {
+    surveyAvailable: Boolean(data.surveyAvailable),
+    surveyCompleted: Boolean(data.surveyCompleted),
+    postSurveyAvailable: Boolean(data.postSurveyAvailable),
+    postSurveyCompleted: Boolean(data.postSurveyCompleted),
+    registrationPending: Boolean(data.registrationPending),
+  };
   const instructorOption = document.querySelector(
     'input[name="mode"][value="instructor"]',
   );
@@ -79,7 +256,37 @@ function render(data) {
   element("join").hidden = connected || disconnectPending;
   element("cancel-registration").hidden = !data.registrationPending;
   const statePending = connected && !data.state;
-  element("survey").hidden = !connected || statePending || !data.surveyPending;
+  element("survey").hidden = !connected || !data.surveyPending;
+  setText(
+    element("survey-open"),
+    data.surveyCompleted ? "설문조사 참여 완료" : "설문조사 참여",
+  );
+  const showSurveyPanel =
+    Boolean(data.surveyAvailable) || Boolean(data.postSurveyAvailable);
+  element("survey-panel").hidden = !showSurveyPanel;
+  element("pre-survey-open").hidden = !data.surveyAvailable;
+  element("post-survey-open").hidden = !data.postSurveyAvailable;
+  setText(
+    element("pre-survey-open"),
+    data.surveyCompleted ? "강의 전 설문조사 참여 완료" : "강의 전 설문조사 참여",
+  );
+  setText(
+    element("post-survey-open"),
+    data.postSurveyCompleted
+      ? "강의 후 설문조사 참여 완료"
+      : "강의 후 설문조사 참여",
+  );
+  setText(
+    element("survey-status"),
+    data.surveyCompleted && data.postSurveyCompleted
+      ? "강의 전·후 설문조사 참여가 완료되었습니다."
+      : data.surveyCompleted
+        ? "강의 전 설문조사에 참여했습니다."
+        : data.postSurveyCompleted
+          ? "강의 후 설문조사에 참여했습니다."
+          : "",
+  );
+  syncDisabledControls();
   element("connected").hidden =
     !connected || statePending || Boolean(data.surveyPending);
   element("connection-actions").hidden =
@@ -113,6 +320,7 @@ function render(data) {
     element("editor-consent").reset();
     previouslyLinked = false;
     clearCapture();
+    closeAllModals();
     renderQuestions.reset();
     activeHelpId = null;
     return;
@@ -183,6 +391,11 @@ function render(data) {
   element("help").hidden = Boolean(activeHelpId);
   element("cancel").hidden = !activeHelpId;
   renderQuestions(data.questions);
+  const unread = data.unreadReplyCount || 0;
+  const questionsButton = element("open-questions");
+  setText(questionsButton, unread ? `질의응답 (${Math.min(unread, 99)}${unread > 99 ? "+" : ""})` : "질의응답");
+  questionsButton.classList.toggle("has-unread", unread > 0);
+  if (unread && questionsDialog.open && !busy) queueMicrotask(() => void run({ type: "questions-read" }));
 }
 async function run(message, onSuccess) {
   const isBackgroundRefresh = message.type === "state";
@@ -193,11 +406,6 @@ async function run(message, onSuccess) {
     actionRevision += 1;
   }
   const requestRevision = actionRevision;
-  // 자동 상태 조회 중에는 버튼의 시각적 상태를 변경하지 않는다.
-  if (!isBackgroundRefresh)
-    document
-      .querySelectorAll("button")
-      .forEach((button) => (button.disabled = true));
   try {
     const response = await chrome.runtime.sendMessage(message);
     if (isBackgroundRefresh && requestRevision !== actionRevision) return;
@@ -212,7 +420,7 @@ async function run(message, onSuccess) {
       showMessage(response.result.warning, "refresh");
     else if (!isBackgroundRefresh || messageSource === "refresh")
       showMessage("");
-    onSuccess?.();
+    onSuccess?.(response.result);
   } catch (error) {
     if (!isBackgroundRefresh || requestRevision === actionRevision) {
       if (!isBackgroundRefresh || messageSource !== "action")
@@ -221,10 +429,7 @@ async function run(message, onSuccess) {
   } finally {
     if (isBackgroundRefresh) refreshInProgress = false;
     else busy = false;
-    if (!isBackgroundRefresh)
-      document
-        .querySelectorAll("button")
-        .forEach((button) => (button.disabled = false));
+    if (!isBackgroundRefresh) syncDisabledControls();
   }
 }
 async function authorize(serverUrl) {
@@ -300,7 +505,18 @@ element("editor-consent").addEventListener("submit", (event) => {
     },
   );
 });
-element("survey-open").onclick = () => run({ type: "survey-open" });
+element("survey-open").onclick = () => {
+  if (surveyState.surveyCompleted) return;
+  run({ type: "survey-open" });
+};
+element("pre-survey-open").onclick = () => {
+  if (surveyState.surveyCompleted) return;
+  run({ type: "survey-open" });
+};
+element("post-survey-open").onclick = () => {
+  if (surveyState.postSurveyCompleted) return;
+  run({ type: "post-survey-open" });
+};
 element("survey-skip").onclick = () => run({ type: "survey-skip" });
 element("help").onclick = () => run({ type: "help" });
 element("cancel").onclick = () => run({ type: "cancel", id: activeHelpId });
@@ -333,6 +549,31 @@ element("professor-question").addEventListener("submit", (event) => {
     },
   );
 });
+element("compose-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const isProfessor = composeKind === "professor";
+  const textValue = element("compose-text").value;
+  if (!isProfessor) element("text").value = textValue;
+  else element("professor-text").value = textValue;
+  run(
+    {
+      type: "question",
+      kind: composeKind,
+      text: textValue,
+      ...(isProfessor ? {} : { image: capturedImage }),
+    },
+    () => {
+      element("compose-text").value = "";
+      syncComposeCount();
+      if (isProfessor) element("professor-text").value = "";
+      else {
+        clearCapture();
+        element("text").value = "";
+      }
+      if (composeDialog.open) composeDialog.close();
+    },
+  );
+});
 function showCapture(image) {
   if (capturedImage === image) return;
   if (!image) return clearCapture();
@@ -341,6 +582,11 @@ function showCapture(image) {
   element("capture-preview").hidden = false;
   element("remove-capture").hidden = false;
   element("text").required = false;
+  if (composeKind === "question" && composeDialog.open) {
+    element("compose-capture-preview").src = image;
+    element("compose-capture-preview").hidden = false;
+    element("compose-text").required = false;
+  }
 }
 element("remove-capture").onclick = async () => {
   try {
@@ -376,14 +622,27 @@ element("capture").onclick = async () => {
 };
 element("share-screen").onclick = () => run({ type: "share-screen" });
 for (const button of document.querySelectorAll("[data-signal]")) {
-  button.onclick = () =>
-    run({
-      type: "signal",
-      signal:
-        button.getAttribute("aria-pressed") === "true"
-          ? null
-          : button.dataset.signal,
+  button.onclick = () => {
+    if (busy) return;
+    const signalButtons = [...document.querySelectorAll("[data-signal]")];
+    const previousPressed = signalButtons.map((b) =>
+      b.getAttribute("aria-pressed"),
+    );
+    const nextSignal =
+      button.getAttribute("aria-pressed") === "true"
+        ? null
+        : button.dataset.signal;
+    for (const b of signalButtons) {
+      setAttribute(b, "aria-pressed", String(b.dataset.signal === nextSignal));
+    }
+    void run({ type: "signal", signal: nextSignal }).then(() => {
+      if (messageSource === "action" && element("message").textContent) {
+        signalButtons.forEach((b, index) =>
+          setAttribute(b, "aria-pressed", previousPressed[index] ?? "false"),
+        );
+      }
     });
+  };
 }
 async function readCapture() {
   if (!connected || busy || captureInProgress || element("online").hidden)

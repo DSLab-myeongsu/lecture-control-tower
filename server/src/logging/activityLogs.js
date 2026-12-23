@@ -200,16 +200,20 @@ export function createActivityLogStore(
       seatNumber: student.seatNumber,
       occurredAt: analysis.analyzedAt,
       detail: [
+        `오류 유형: ${analysis.errorType ?? "unknown"}`,
         analysis.estimatedCause ?? "원인 추정 불가",
         analysis.reasoning,
+        analysis.solution,
         ...(analysis.additionalData ?? []),
       ]
         .filter(Boolean)
         .join("\n"),
       analysis: {
         model: analysis.model,
+        errorType: analysis.errorType ?? "unknown",
         estimatedCause: analysis.estimatedCause,
         reasoning: analysis.reasoning,
+        solution: analysis.solution,
         additionalData: analysis.additionalData,
         validationStatus: analysis.validationStatus ?? null,
         evidence: analysis.evidence ?? [],

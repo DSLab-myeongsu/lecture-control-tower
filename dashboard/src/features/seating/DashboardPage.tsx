@@ -96,7 +96,7 @@ export default function DashboardPage({
             <LayoutDashboard size={23} aria-hidden="true" />
           </span>
           <div>
-            <h2>대시보드</h2>
+            <h2>실습 현황</h2>
             <p>수강생의 실습 상황과 도움이 필요한 좌석을 확인해요.</p>
           </div>
         </div>

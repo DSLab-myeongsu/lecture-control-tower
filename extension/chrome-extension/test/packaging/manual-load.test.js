@@ -7,7 +7,7 @@ const manifest = JSON.parse(read("../../public/manifest.json"));
 test("MV3 manifest keeps the approved Chrome permissions and toolbar entry", () => {
   assert.equal(manifest.manifest_version, 3);
   assert.deepEqual(manifest.background, { service_worker: "background.js" });
-  assert.deepEqual(manifest.permissions, ["storage", "alarms", "activeTab"]);
+  assert.deepEqual(manifest.permissions, ["storage", "alarms", "activeTab", "notifications"]);
   assert.deepEqual(manifest.optional_host_permissions, [
     "<all_urls>",
     "https://*/*",
@@ -17,7 +17,7 @@ test("MV3 manifest keeps the approved Chrome permissions and toolbar entry", () 
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.content_security_policy, undefined);
   assert.deepEqual(manifest.action, {
-    default_title: "Lecture Control Tower",
+    default_title: "Application Name",
     default_popup: "popup.html",
   });
   assert.deepEqual(manifest.commands, {

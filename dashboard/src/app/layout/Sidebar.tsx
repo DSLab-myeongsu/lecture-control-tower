@@ -78,6 +78,7 @@ export default function Sidebar({
 
       <div className="sidebar-footer">
         <img src={illustration} alt="" width="132" height="132" />
+        <span className="sidebar-brand-name">Application Name</span>
       </div>
     </aside>
   );

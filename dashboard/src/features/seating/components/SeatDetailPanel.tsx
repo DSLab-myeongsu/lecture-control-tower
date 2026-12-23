@@ -151,15 +151,8 @@ export default function SeatDetailPanel({
           </dd>
         </div>
       </dl>
-      {studentStatus?.floating && (
-        <p className="floating-link">
-          실습 도우미 ·{" "}
-          {studentStatus.editorConnected
-            ? editorWorkReady
-              ? "VS Code 연결됨"
-              : "VS Code 연결됨 · 실습 자료 대기"
-            : "플로팅 사용 중"}
-        </p>
+      {studentStatus?.floating && !studentStatus.editorConnected && (
+        <p className="floating-link">플로팅 사용 중</p>
       )}
       {helpRequest && (
         <HelpCaptureStatus student={studentStatus} requestId={helpRequest.id} />

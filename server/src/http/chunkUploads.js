@@ -79,7 +79,7 @@ export function createChunkUploads({
       let entry = uploads.get(key);
       if (!entry) {
         if (offset !== 0)
-          return failure(410, "Upload expired; restart from offset zero");
+          return failure(410, "Upload expired; restart from offset zero", "UPLOAD_EXPIRED");
         if (
           uploads.size >= MAX_PENDING_UPLOADS ||
           reservedBytes + totalBytes > MAX_RESERVED_BYTES
@@ -113,12 +113,12 @@ export function createChunkUploads({
         }
       }
       if (entry.cancelled)
-        return failure(410, "Upload expired; restart from offset zero");
+        return failure(410, "Upload expired; restart from offset zero", "UPLOAD_EXPIRED");
       if (entry.totalBytes !== totalBytes)
         return failure(400, "Upload size changed");
       entry.touched = Date.now();
       if (offset > entry.received)
-        return failure(410, "Chunk missing; restart upload");
+        return failure(410, "Chunk missing; restart upload", "UPLOAD_EXPIRED");
       const file = await open(
         entry.path,
         offset === 0 && entry.received === 0 ? "w+" : "r+",
@@ -167,7 +167,7 @@ export function createChunkUploads({
     if (closed || busy.has(key)) return failure(429, "Upload commit busy");
     const entry = uploads.get(key);
     if (!entry || entry.cancelled || entry.received !== entry.totalBytes)
-      return failure(410, "Upload incomplete; restart upload");
+      return failure(410, "Upload incomplete; restart upload", "UPLOAD_EXPIRED");
     entry.touched = Date.now();
     // 워커 수와 전체 입력 크기를 함께 제한한다.
     if (
@@ -207,7 +207,7 @@ export function createChunkUploads({
           { code: "SNAPSHOT_PROCESSING_FAILED" },
         );
       if (entry.cancelled)
-        return failure(410, "Upload expired; restart from offset zero");
+        return failure(410, "Upload expired; restart from offset zero", "UPLOAD_EXPIRED");
       const result = await operation(snapshot, normalizedPath);
       if (result.status < 500 && result.status !== 429) await discard(key);
       return result;

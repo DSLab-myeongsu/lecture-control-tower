@@ -103,21 +103,23 @@ export default function HelpRequestNotifications({
                     </span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="help-snapshot-button"
-                  onClick={() => onShowWork(request.seatId)}
-                >
-                  실습 보기
-                </button>
-                <HelpRequestActions
-                  request={request}
-                  disabled={isDisconnected}
-                  canStart={canStartHelp(
-                    request,
-                    studentStatuses[request.seatId],
-                  )}
-                />
+                <div className="lct-notification-actions">
+                  <button
+                    type="button"
+                    className="lct-help-work-button"
+                    onClick={() => onShowWork(request.seatId)}
+                  >
+                    <Monitor size={16} aria-hidden="true" /> 실습 보기
+                  </button>
+                  <HelpRequestActions
+                    request={request}
+                    disabled={isDisconnected}
+                    canStart={canStartHelp(
+                      request,
+                      studentStatuses[request.seatId],
+                    )}
+                  />
+                </div>
               </li>
             ))}
           </ul>

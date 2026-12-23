@@ -12,30 +12,16 @@ const MAX_PENDING_CAPTURES = 16;
 const MAX_URGENT_CAPTURES = 25;
 const MAX_DASHBOARD_SOURCE_FILES = 8;
 const MAX_DASHBOARD_SOURCE_BYTES = 2 * 1024 * 1024;
-const MAX_PROJECT_SCAN_MS = 5000;
-const URGENT_PROJECT_SCAN_MS = 1000;
 const CORE_CAPTURE_MS = 5000;
 const URGENT_CORE_CAPTURE_MS = 2000;
 const LIVE_IDLE_MS = 2400;
 const LIVE_MAX_WAIT_MS = 8000;
+const MAX_NOTEBOOK_RETRY_ATTEMPTS = 3;
+const MAX_RECOVERY_FILE_ATTEMPTS = 3;
 
-// 활성 Python 확장만 조회하며 인터프리터 실행 및 홈 경로 전송 금지.
+// VS Code 버전 정보만 수집한다.
 function editorEnvironment() {
-  const python = vscode.extensions?.getExtension?.("ms-python.python");
-  let interpreter = python ? "선택 정보 없음" : "Python 확장 미설치";
-  if (python?.isActive) {
-    try {
-      const path =
-        python.exports?.environments?.getActiveEnvironmentPath?.(
-          activeUri(),
-        )?.path;
-      if (path)
-        interpreter = path.split(/[\\/]/).filter(Boolean).pop() || interpreter;
-    } catch {
-      /* 환경 탐색 진행 중일 수 있음. */
-    }
-  }
-  return { version: vscode.version, interpreter };
+  return { version: vscode.version };
 }
 
 function createWorkSnapshots({
@@ -57,7 +43,11 @@ function createWorkSnapshots({
     initialized = false;
   let urgentCaptureRunning = false;
   let activeProjectScan = null;
+  let protectedProjectScan = false;
   let projectRevision = 0;
+  let completeProjectIndex = null;
+  let acknowledgedProjectIndex = null;
+  const pendingProjectIndexes = new Map();
   let disposed = false,
     pendingSummary = null,
     latestSummarySequence = 0,
@@ -73,6 +63,8 @@ function createWorkSnapshots({
   let deliveryLossCount = 0;
 
   const recentCaptureLosses = [];
+  const recoveryFiles = new Set();
+  const recoveryFileAttempts = new Map();
   function recordCaptureLoss(event, reason) {
     recentCaptureLosses.push({
       id: event.id,
@@ -81,6 +73,15 @@ function createWorkSnapshots({
       reason,
     });
     if (recentCaptureLosses.length > 20) recentCaptureLosses.shift();
+    // 유실된 이벤트의 파일을 다음 복구 수집에 포함한다.
+    for (const file of [event.triggerFile, ...(event.changedFiles ?? []).map(({ file }) => file)])
+      if (file) {
+        recoveryFiles.add(file);
+        recoveryFileAttempts.delete(file);
+      }
+    deliveryRecoveryNeeded = true;
+    deliveryRecoveryRevision++;
+    scheduleDeliveryRecovery();
   }
   let localDeliveryFailed = false,
     deliveryFailed = false,
@@ -100,9 +101,52 @@ function createWorkSnapshots({
   const automaticallyCollectedFiles = new Set();
   // 실패한 Notebook은 활성 편집기에서 벗어나도 다음 수집 이벤트에서 재시도한다.
   const notebookCollectionAttempts = new Map();
+  const hasRetryableIncompleteFiles = () =>
+    [...notebookCollectionAttempts.values()].some(
+      (attempt) =>
+        attempt.incomplete && attempt.retries < MAX_NOTEBOOK_RETRY_ATTEMPTS,
+    );
   const removedPaths = new Map();
   const structureTargets = new Set();
+  const pendingStructureOperations = new Map();
   let structureTimer;
+  let projectRetryTimer;
+  let projectRetryAttempts = 0;
+  // 부분 탐색은 후속 사용자 이벤트가 없어도 다시 시도한다.
+  function scheduleProjectRetry() {
+    if (disposed || projectRetryTimer || !initialized) return;
+    projectRetryTimer = setTimeout(() => {
+      projectRetryTimer = undefined;
+      if (disposed || !vscode.workspace.isTrusted) return;
+      if (!capture("file_structure_changed")) scheduleProjectRetry();
+    }, Math.min(60000, 2000 * 2 ** Math.min(projectRetryAttempts++, 5)));
+  }
+  let deliveryRecoveryTimer;
+  let deliveryRecoveryAttempts = 0;
+  let deliveryRecoveryNeeded = false;
+  let deliveryRecoveryRevision = 0;
+  // 복구 스냅샷의 서버 확인을 기다리는 동안 중복 수집을 방지한다.
+  const pendingRecoveryAcks = new Map();
+  const pendingCaptureFiles = new Map();
+  let recoveryCaptureInProgress = false;
+
+
+  // 디스크 저장 실패 이후 현재 작업 공간의 최신 상태를 다시 수집한다.
+  function scheduleDeliveryRecovery() {
+    if (
+      disposed ||
+      deliveryRecoveryTimer ||
+      !deliveryRecoveryNeeded ||
+      recoveryCaptureInProgress ||
+      [...pendingRecoveryAcks.values()].some((ack) => ack.revision === deliveryRecoveryRevision)
+    ) return;
+    deliveryRecoveryTimer = setTimeout(() => {
+      deliveryRecoveryTimer = undefined;
+      if (disposed || !vscode.workspace.isTrusted) return;
+      if (deliveryQueue.canRecover?.() === false || !capture("connected", null, null, null, [], null, [...recoveryFiles].slice(0, MAX_DASHBOARD_SOURCE_FILES)))
+        scheduleDeliveryRecovery();
+    }, Math.min(60000, 5000 * 2 ** Math.min(deliveryRecoveryAttempts++, 4)));
+  }
   // 수집기 재생성 이후의 변경 순번은 이전 수집기의 순번과 독립적이다.
   const collectorGenerationId = randomUUID();
   let fileChangeRevision = 0;
@@ -140,6 +184,7 @@ function createWorkSnapshots({
   function rememberChangedFile(file) {
     if (!file) return;
     changedFiles.set(file, ++fileChangeRevision);
+    notebookCollectionAttempts.delete(file);
   }
 
   const notebookKey = (notebook) => notebook.uri.toString();
@@ -160,8 +205,7 @@ function createWorkSnapshots({
     if (file) {
       liveFiles.delete(file);
       liveFiles.add(file);
-      if (liveFiles.size > MAX_DASHBOARD_SOURCE_FILES)
-        liveFiles.delete(liveFiles.values().next().value);
+
     }
     // 연속 편집 중에도 발행하되 짧은 입력 간격은 함께 처리한다.
     const now = Date.now();
@@ -194,7 +238,11 @@ function createWorkSnapshots({
   }
   const evidence = createOfficialEvidence({
     collectAnalysisDetails: aiAnalysisAllowed,
-    onWorkspaceFileChanged: rememberChangedFile,
+    onWorkspaceFileChanged: (file) => {
+      if (!initialized || disposed || !vscode.workspace.isTrusted) return;
+      rememberChangedFile(file);
+      changed(file);
+    },
     onWorkspaceStructureChanged: observeStructureChange,
     notebookFailureId: (cell) => notebookFailures.get(cell)?.id ?? null,
     onRuntimeStatusChange: () => {
@@ -353,7 +401,7 @@ function createWorkSnapshots({
     if (!captureQueue.length) return;
     // 일반 수집이나 디스크 지연이 긴급 수집을 막지 않도록 한다.
     if (runningCapture) {
-      if (urgentCaptureRunning || activeProjectScan) return;
+      if (urgentCaptureRunning || (activeProjectScan && !protectedProjectScan)) return;
       const urgentIndex = captureQueue.findIndex(
         (item) => item.isNewError || item.trigger === "help_requested",
       );
@@ -391,6 +439,10 @@ function createWorkSnapshots({
       deliveryQueue.bindCapture?.() ??
       ((snapshot) => deliveryQueue.enqueue(snapshot));
     const captureSequence = ++sequence;
+    const recoveryRevision =
+      trigger === "connected" && deliveryRecoveryNeeded
+        ? deliveryRecoveryRevision
+        : null;
     const eventProjectRevision = projectRevision;
     const eventProjectGeneration = evidence.getProjectGeneration();
     const eventTime = Date.now();
@@ -433,17 +485,15 @@ function createWorkSnapshots({
       // 변경 경로만 전달하여 조교가 추가 조회한 파일도 필요한 경우에만 갱신한다.
       collectorGenerationId,
       changedFiles: [...changedFiles]
-        .slice(0, 2000)
         .map(([file, revision]) => ({ file, revision })),
       diagnostics: [],
       projectFiles: [],
       projectFolders: [],
-      removedPaths: [...removedPaths.keys()].slice(0, 2000),
+      removedPaths: [...removedPaths.keys()],
       projectTruncated: true,
       projectRootNames: [],
       workspaceRoots: workspaceRoots(),
       pathRemovals: [...removedPaths]
-        .slice(0, 2000)
         .map(([path, { removedAt }]) => ({ path, removedAt })),
       terminalExecutions: [],
       collectionStatus: "completed",
@@ -500,7 +550,7 @@ function createWorkSnapshots({
                 item.trigger === "file_saved" || item.trigger === "live_update",
             );
       const queuedErrors = captureQueue
-        .map((item, index) => (item.isNewError ? index : -1))
+        .map((item, index) => (item.isNewError && item.trigger !== "connected" ? index : -1))
         .filter((index) => index >= 0);
 
       const replaceIndex =
@@ -596,6 +646,7 @@ function createWorkSnapshots({
       }
     }
     const attemptedNotebookFiles = new Set();
+    const attemptedSourceFiles = new Set();
     async function gatherCore() {
       // 파일 작업 전에 이벤트 시점의 Problems를 동기적으로 확보한다.
       diagnosticResult ??= evidence.dashboardDiagnostics();
@@ -630,15 +681,19 @@ function createWorkSnapshots({
           [
             targetFile,
             analysisTarget?.file,
-            activeFileAtEvent,
             ...eventFiles,
+            activeFileAtEvent,
             // 변경 파일이 반복되는 기존 오류보다 밀려 갱신되지 않는 현상을 방지한다.
             ...snapshot.changedFiles
               .filter(({ file }) => automaticallyCollectedFiles.has(file))
               .map(({ file }) => file),
             // 반복 실패한 대상도 순환하여 다른 Notebook의 재시도를 막지 않는다.
             ...[...notebookCollectionAttempts]
-              .filter(([, attempt]) => attempt.incomplete)
+              .filter(
+                ([, attempt]) =>
+                  attempt.incomplete &&
+                  attempt.retries < MAX_NOTEBOOK_RETRY_ATTEMPTS,
+              )
               .sort(([, first], [, second]) => first.sequence - second.sequence)
               .map(([file]) => file),
             ...activeTargets().map((target) => target.file),
@@ -657,8 +712,10 @@ function createWorkSnapshots({
         })
         .slice(0, MAX_DASHBOARD_SOURCE_FILES);
       // 결과가 없는 닫힌 Notebook도 실제 시도한 대상으로 기록한다.
-      for (const file of selectedFiles)
+      for (const file of selectedFiles) {
+        attemptedSourceFiles.add(file);
         if (/\.ipynb$/i.test(file)) attemptedNotebookFiles.add(file);
+      }
       const openNotebookFiles = new Set(
         (vscode.workspace.notebookDocuments ?? []).map((notebook) =>
           fileName(notebook.uri),
@@ -937,7 +994,27 @@ function createWorkSnapshots({
         snapshot.sources.push(record);
         if (truncated) markPartial("source", "limit", file);
       }
+      // 긴급 수집에서도 현재 세대의 완전한 구조는 그대로 재사용한다.
+      const workspaceKey = JSON.stringify(snapshot.workspaceRoots);
+      if (
+        completeProjectIndex?.generation === eventProjectGeneration &&
+        completeProjectIndex.revision === eventProjectRevision &&
+        completeProjectIndex.workspaceKey === workspaceKey &&
+        evidence.getProjectGeneration() === eventProjectGeneration &&
+        projectRevision === eventProjectRevision
+      ) {
+        if (trigger !== "connected" && acknowledgedProjectIndex === completeProjectIndex) {
+          snapshot.projectUnchanged = true;
+          snapshot.projectTruncated = false;
+          return;
+        }
+        snapshot.projectFiles = [...completeProjectIndex.files];
+        snapshot.projectFolders = [...completeProjectIndex.folders];
+        snapshot.projectTruncated = false;
+        return;
+      }
       if (skipProjectScan) {
+        scheduleProjectRetry();
         snapshot.projectTruncated = true;
         markPartial("project", "incomplete");
         return;
@@ -951,24 +1028,21 @@ function createWorkSnapshots({
         markPartial("project", "observed_after_event");
       const scanController = new AbortController();
       activeProjectScan = scanController;
+      // 반복 중단된 탐색에는 완료 기회를 주고 긴급 수집은 별도로 처리한다.
+      protectedProjectScan = projectRetryAttempts >= 3;
       const scanSignal = AbortSignal.any([
         controller.signal,
         scanController.signal,
       ]);
 
       if (
-        captureQueue.length >= 4 ||
+        !protectedProjectScan && (captureQueue.length >= 4 ||
         captureQueue.some(
           (item) => item.isNewError || item.trigger === "help_requested",
-        )
+        ))
       )
         scanController.abort();
-      const scanTimer = setTimeout(
-        () => scanController.abort(),
-        isNewError || trigger === "help_requested"
-          ? URGENT_PROJECT_SCAN_MS
-          : MAX_PROJECT_SCAN_MS,
-      );
+      else if (protectedProjectScan) drainCaptures();
       const pathSets = new Map([
         [snapshot.projectFiles, new Set()],
         [snapshot.projectFolders, new Set()],
@@ -1020,8 +1094,8 @@ function createWorkSnapshots({
         if (!folderResult || folderResult.limited)
           snapshot.projectTruncated = true;
       } finally {
-        clearTimeout(scanTimer);
         activeProjectScan = null;
+        protectedProjectScan = false;
         snapshot.projectScanCompletedAt = new Date().toISOString();
       }
       if (
@@ -1039,8 +1113,22 @@ function createWorkSnapshots({
         snapshot.projectFolders = [];
       }
 
-      if (scanSignal.aborted || snapshot.projectTruncated)
+      if (scanSignal.aborted || snapshot.projectTruncated) {
         markPartial("project", "incomplete");
+        scheduleProjectRetry();
+      } else {
+        clearTimeout(projectRetryTimer);
+        projectRetryTimer = undefined;
+        if (!hasRetryableIncompleteFiles()) projectRetryAttempts = 0;
+        completeProjectIndex = {
+        generation: eventProjectGeneration,
+        revision: eventProjectRevision,
+        workspaceKey,
+        files: [...snapshot.projectFiles],
+        folders: [...snapshot.projectFolders],
+        };
+      }
+
     }
     // 취소되어도 이미 수집된 근거는 저장한다.
     let finish;
@@ -1055,6 +1143,7 @@ function createWorkSnapshots({
           snapshot.projectTruncated = true;
           markPartial("capture", "failed");
           logger("warn", "work_snapshot_collection_failed", error);
+          scheduleProjectRetry();
         })
         .then(async () => {
           clearTimeout(timer);
@@ -1076,24 +1165,49 @@ function createWorkSnapshots({
           for (let attempt = 0; ; attempt++) {
             try {
               await enqueueSnapshot(snapshot);
+              if (!snapshot.projectTruncated && !snapshot.projectUnchanged &&
+                  completeProjectIndex?.generation === eventProjectGeneration &&
+                  completeProjectIndex.revision === eventProjectRevision)
+                pendingProjectIndexes.set(snapshot.id, completeProjectIndex);
               const collectedFiles = new Set([
+                ...snapshot.sources
+                  .filter((source) => !source.truncated)
+                  .map(({ file }) => file),
+                ...snapshot.notebooks
+                  .filter((notebook) => !notebook.collectionIncomplete &&
+                    notebook.cells.length >= notebook.totalCells &&
+                    !notebook.cells.some((cell) => cell.sourceTruncated || cell.outputsLimited))
+                  .map(({ file }) => file),
+              ]);
+              // 읽기에 실패한 변경 파일은 다음 수집 대상으로 유지한다.
+              for (const { file } of snapshot.changedFiles)
+                if (collectedFiles.has(file) &&
+                    changedFiles.has(file) &&
+                    sameRoot(file, snapshot.workspaceRoots, previousRoots))
+                  automaticallyCollectedFiles.add(file);
+              // 읽기에 실패한 Notebook은 성공으로 확인하지 않으며 오래된 수집 결과는 재시도 상태를 바꾸지 않는다.
+              const deliveredFiles = new Set([
                 ...snapshot.sources.map(({ file }) => file),
                 ...snapshot.notebooks
                   .filter((notebook) => !notebook.collectionIncomplete)
                   .map(({ file }) => file),
               ]);
-              // 읽기에 실패한 Notebook은 성공으로 확인하지 않으며 오래된 수집 결과는 재시도 상태를 바꾸지 않는다.
               for (const file of attemptedNotebookFiles) {
                 const previousAttempt = notebookCollectionAttempts.get(file);
                 if (
                   projectRevision === eventProjectRevision &&
                   sameRoot(file, snapshot.workspaceRoots, previousRoots) &&
                   (previousAttempt?.sequence ?? 0) < captureSequence
-                )
-                  notebookCollectionAttempts.set(file, {
-                    sequence: captureSequence,
-                    incomplete: !collectedFiles.has(file),
-                  });
+                ) {
+                  const incomplete = !deliveredFiles.has(file);
+                  if (incomplete)
+                    notebookCollectionAttempts.set(file, {
+                      sequence: captureSequence,
+                      incomplete: true,
+                      retries: (previousAttempt?.retries ?? 0) + 1,
+                    });
+                  else notebookCollectionAttempts.delete(file);
+                }
               }
               for (const file of collectedFiles)
                 if (sameRoot(file, snapshot.workspaceRoots, previousRoots))
@@ -1101,14 +1215,57 @@ function createWorkSnapshots({
               const changes = snapshot.changedFiles.filter(
                 ({ file }) =>
                   collectedFiles.has(file) ||
-                  !automaticallyCollectedFiles.has(file),
+                  deliveredFiles.has(file) ||
+                  (!attemptedSourceFiles.has(file) &&
+                    !automaticallyCollectedFiles.has(file)),
               );
               if (capturedRemovals.length || changes.length)
                 pendingMutationAcks.set(snapshot.id, {
                   removals: capturedRemovals,
                   changes,
                 });
-              localDeliveryFailed = false;
+              pendingCaptureFiles.set(snapshot.id, [...attemptedSourceFiles]);
+              if (recoveryRevision !== null && recoveryRevision === deliveryRecoveryRevision) {
+                // 제한 내에서 수집된 본문, 삭제 확인, 완전 탐색에서 제외된 경로는 복구 완료로 처리한다.
+                const projectFileSet = !snapshot.projectTruncated
+                  ? new Set(snapshot.projectFiles)
+                  : null;
+                const isResolvedForRecovery = (file) =>
+                  deliveredFiles.has(file) ||
+                  capturedRemovals.some(
+                    ([path]) => file === path || file.startsWith(path + "/"),
+                  ) ||
+                  (projectFileSet !== null && !projectFileSet.has(file));
+                const recoveredSet = new Set(
+                  [...recoveryFiles].filter(isResolvedForRecovery),
+                );
+                for (const file of eventFiles) {
+                  if (!recoveryFiles.has(file)) continue;
+                  if (recoveredSet.has(file)) {
+                    recoveryFileAttempts.delete(file);
+                    continue;
+                  }
+                  if (attemptedSourceFiles.has(file)) {
+                    const attempts = (recoveryFileAttempts.get(file) ?? 0) + 1;
+                    if (attempts >= MAX_RECOVERY_FILE_ATTEMPTS) {
+                      recoveryFileAttempts.delete(file);
+                      recoveredSet.add(file);
+                      logger("warn", "work_recovery_file_exhausted", undefined, {
+                        file,
+                        attempts,
+                      });
+                    } else recoveryFileAttempts.set(file, attempts);
+                  }
+                  if (recoveryFiles.delete(file)) recoveryFiles.add(file);
+                }
+                const recoveredFiles = [...recoveredSet];
+                if (recoveredFiles.length || (!recoveryFiles.size && !snapshot.projectTruncated)) {
+                  pendingRecoveryAcks.set(snapshot.id, { revision: recoveryRevision, files: recoveredFiles, completeProject: !snapshot.projectTruncated });
+                  clearTimeout(deliveryRecoveryTimer);
+                  deliveryRecoveryTimer = undefined;
+                }
+              }
+              localDeliveryFailed = deliveryRecoveryNeeded;
               break;
             } catch (error) {
               localDeliveryFailed = true;
@@ -1130,6 +1287,10 @@ function createWorkSnapshots({
         })
         .finally(() => {
           pendingCaptures.delete(task);
+          if (recoveryRevision !== null) {
+            recoveryCaptureInProgress = false;
+            scheduleDeliveryRecovery();
+          }
           publishSummary();
           finish();
         });
@@ -1137,11 +1298,16 @@ function createWorkSnapshots({
     const cancel = () => {
       controller.abort();
       clearTimeout(timer);
+      if (recoveryRevision !== null) {
+        recoveryCaptureInProgress = false;
+        scheduleDeliveryRecovery();
+      }
       captureControllers.delete(controller);
       pendingCaptures.delete(task);
       finish();
     };
     pendingCaptures.add(task);
+    if (recoveryRevision !== null) recoveryCaptureInProgress = true;
     publishSummary();
     if (trigger === "file_saved" || trigger === "live_update") {
       captureQueue.push({
@@ -1169,7 +1335,7 @@ function createWorkSnapshots({
       });
     }
     // 지속적 과부하 시 선택적 파일 탐색을 생략하고 오류 근거를 보존한다.
-    if (isNewError || trigger === "help_requested" || captureQueue.length >= 4)
+    if (!protectedProjectScan && (isNewError || trigger === "help_requested" || captureQueue.length >= 4))
       activeProjectScan?.abort();
     drainCaptures();
     return snapshot.id;
@@ -1177,7 +1343,18 @@ function createWorkSnapshots({
 
   listen(vscode.workspace.onDidChangeWorkspaceFolders, () => {
     projectRevision++;
+    pendingStructureOperations.clear();
+    recoveryFiles.clear();
+    recoveryFileAttempts.clear();
     const currentRoots = workspaceRoots();
+    for (const file of liveFiles)
+      if (!sameRoot(file, previousRoots, currentRoots))
+        liveFiles.delete(file);
+    if (!liveFiles.size) {
+      clearTimeout(liveTimer);
+      liveTimer = undefined;
+      firstLiveChangeAt = undefined;
+    }
     for (const file of automaticallyCollectedFiles)
       if (!sameRoot(file, previousRoots, currentRoots))
         automaticallyCollectedFiles.delete(file);
@@ -1217,6 +1394,7 @@ function createWorkSnapshots({
         capture("file_structure_changed", null, null, null, [], null, files)
       ) {
         structureTargets.clear();
+        pendingStructureOperations.clear();
       } else scheduleStructureCapture();
     }, 250);
   }
@@ -1225,6 +1403,9 @@ function createWorkSnapshots({
     const path = relativeFile(uri);
     if (!path || !initialized || !vscode.workspace.isTrusted || disposed)
       return;
+    // 같은 배치의 중복 감시 이벤트만 병합하고 반대 작업은 보존한다.
+    if (pendingStructureOperations.get(path) === removed) return;
+    pendingStructureOperations.set(path, removed);
     projectRevision++;
     if (removed) {
       lastCaptureTime = Math.max(Date.now(), lastCaptureTime + 1);
@@ -1241,6 +1422,11 @@ function createWorkSnapshots({
       for (const file of structureTargets)
         if (file === path || file.startsWith(path + "/"))
           structureTargets.delete(file);
+      for (const file of recoveryFiles)
+        if (file === path || file.startsWith(path + "/")) {
+          recoveryFiles.delete(file);
+          recoveryFileAttempts.delete(file);
+        }
       forgetNotebookPath(uri);
     } else {
       const file = fileName(uri);
@@ -1706,11 +1892,28 @@ function createWorkSnapshots({
     },
     pending: (options) => deliveryQueue.pending(options),
     async reject(ids) {
+      for (const id of ids) {
+        for (const file of pendingCaptureFiles.get(id) ?? []) {
+          recoveryFiles.add(file);
+          recoveryFileAttempts.delete(file);
+        }
+        pendingCaptureFiles.delete(id);
+      }
       await deliveryQueue.reject(ids);
       const retryRemovals = ids.some(
         (id) => pendingMutationAcks.get(id)?.removals.length,
       );
-      for (const id of ids) pendingMutationAcks.delete(id);
+      for (const id of ids) {
+        pendingMutationAcks.delete(id);
+        pendingProjectIndexes.delete(id);
+        pendingRecoveryAcks.delete(id);
+      }
+      // 반복 거부 시에도 지수 백오프로 최신 상태 복구를 계속한다.
+      if (ids.length) {
+        deliveryRecoveryNeeded = true;
+        deliveryRecoveryRevision++;
+        scheduleDeliveryRecovery();
+      }
       if (retryRemovals && removedPaths.size) scheduleStructureCapture();
       deliveryLossCount += ids.length;
       deliveryFailed = true;
@@ -1718,6 +1921,31 @@ function createWorkSnapshots({
     },
     async acknowledge(ids) {
       await deliveryQueue.acknowledge(ids);
+      for (const id of ids) pendingCaptureFiles.delete(id);
+      // 서버가 확인한 구조만 이후 전송에서 생략한다.
+      for (const id of ids) {
+        const index = pendingProjectIndexes.get(id);
+        if (index && index === completeProjectIndex) acknowledgedProjectIndex = index;
+        pendingProjectIndexes.delete(id);
+      }
+      // 서버 수신 확인 이후에만 복구 상태를 해제한다.
+      for (const id of ids) {
+        const recoveryAck = pendingRecoveryAcks.get(id);
+        pendingRecoveryAcks.delete(id);
+        if (recoveryAck?.revision === deliveryRecoveryRevision) {
+          for (const file of recoveryAck.files) {
+            recoveryFiles.delete(file);
+            recoveryFileAttempts.delete(file);
+          }
+          if (!recoveryFiles.size && recoveryAck.completeProject) {
+            deliveryRecoveryNeeded = false;
+            localDeliveryFailed = false;
+            clearTimeout(deliveryRecoveryTimer);
+            deliveryRecoveryTimer = undefined;
+          } else scheduleDeliveryRecovery();
+        }
+      }
+      if (ids.length && !deliveryRecoveryNeeded) deliveryRecoveryAttempts = 0;
       let acknowledgedRemovals = false;
       for (const id of ids) {
         const pending = pendingMutationAcks.get(id);
@@ -1732,12 +1960,15 @@ function createWorkSnapshots({
         pendingMutationAcks.delete(id);
       }
       if (acknowledgedRemovals && removedPaths.size) scheduleStructureCapture();
+      if (hasRetryableIncompleteFiles()) scheduleProjectRetry();
       publishSummary();
     },
     async dispose() {
       disposed = true;
       clearTimeout(liveTimer);
       clearTimeout(structureTimer);
+      clearTimeout(projectRetryTimer);
+      clearTimeout(deliveryRecoveryTimer);
       for (const subscription of subscriptions) subscription.dispose();
       for (const controller of captureControllers) controller.abort();
       await Promise.allSettled([...pendingCaptures]);
@@ -1745,6 +1976,7 @@ function createWorkSnapshots({
       notebookFailures.clear();
       closedNotebookFailures.clear();
       notebookCollectionAttempts.clear();
+      recoveryFileAttempts.clear();
       pendingSummary = null;
     },
   };

@@ -498,3 +498,104 @@ test("a new collector marks an automatic preview stale without requesting an unl
   assert.equal(cache["a.py"].stale, false);
   assert.equal(cache["a.py"].lastChangeCollectorId, "second");
 });
+
+test("project prefetch schedules every listed file once and only adds new paths", async () => {
+  const { requestProjectFiles } = await import("../../src/features/studentWork/utils/workFileCache.ts");
+  const first = snapshot("01");
+  let cache = requestProjectFiles({}, first);
+  assert.equal(Object.keys(cache).length, 3);
+  assert.ok(Object.values(cache).every((entry) => entry.refresh));
+  cache = completeWorkFile(cache, cache["a.py"], { source: source("a.py", "A") });
+  assert.equal(requestProjectFiles(cache, first), cache);
+  const next = requestProjectFiles(cache, { ...first, projectFiles: [...first.projectFiles, "new.py"] });
+  assert.equal(next["a.py"], cache["a.py"]);
+  assert.equal(next["new.py"].refresh, true);
+});
+
+test("large project prefetch preserves the original cache and schedules all paths", async () => {
+  const { requestProjectFiles } = await import("../../src/features/studentWork/utils/workFileCache.ts");
+  const initial = Object.freeze({});
+  const projectFiles = Array.from({ length: 5000 }, (_, index) => `src/file-${index}.py`);
+  projectFiles.push("__proto__");
+  const observation = { ...snapshot("01"), projectFiles };
+  const cache = requestProjectFiles(initial, observation);
+  assert.equal(Object.keys(initial).length, 0);
+  assert.equal(Object.keys(cache).length, projectFiles.length);
+  assert.equal(Object.getPrototypeOf(cache), Object.prototype);
+  assert.equal(cache["__proto__"].requested, true);
+  assert.equal(requestProjectFiles(cache, observation), cache);
+});
+
+test("batch updates never mutate the previous cache", () => {
+  const first = mergeWorkFiles({}, snapshot("01", [source("a.py", "A"), source("b.py", "B")]));
+  Object.freeze(first);
+  const second = mergeWorkFiles(first, snapshot("02", [source("a.py", "AA"), source("b.py", "BB")]));
+  assert.equal(first["a.py"].source.content, "A");
+  assert.equal(first["b.py"].source.content, "B");
+  assert.equal(second["a.py"].source.content, "AA");
+  assert.equal(second["b.py"].source.content, "BB");
+});
+
+test("initial project prefetch reuses complete source previews", async () => {
+  const { requestProjectFiles } = await import("../../src/features/studentWork/utils/workFileCache.ts");
+  const observation = snapshot("01", [source("a.py", "complete")]);
+  const cache = requestProjectFiles(mergeWorkFiles({}, observation), observation);
+  assert.equal(cache["a.py"].full, true);
+  assert.equal(cache["a.py"].requested, true);
+  assert.equal(cache["a.py"].refresh, false);
+  assert.equal(cache["b.py"].refresh, true);
+});
+
+test("removal lookup respects ancestor boundaries and newest removal", async () => {
+  const { latestPathRemovalAt } = await import("../../src/features/studentWork/utils/workFileCache.ts");
+  const removals = new Map([["src", "01"], ["src/lib", "03"], ["src/lib/a.py", "02"], ["src2", "04"]]);
+  assert.equal(latestPathRemovalAt(removals, "src/lib/a.py"), "03");
+  assert.equal(latestPathRemovalAt(removals, "src/other.py"), "01");
+  assert.equal(latestPathRemovalAt(removals, "src20/a.py"), "");
+});
+
+test("an unchanged preview does not clear stale status while a full refresh is pending", () => {
+  let cache = mergeWorkFiles({}, snapshot("01", [source("a.py", "old", true)]));
+  cache = requestWorkFile(cache, "a.py", snapshot("01"));
+  cache = completeWorkFile(cache, cache["a.py"], { source: source("a.py", "old") });
+  cache = mergeWorkFiles(cache, { ...snapshot("02"), changedFiles: [{ file: "a.py", revision: 1 }] });
+  cache = mergeWorkFiles(cache, snapshot("03", [source("a.py", "old", true)]));
+  assert.equal(cache["a.py"].refresh, true);
+  assert.equal(cache["a.py"].stale, true);
+});
+
+test("batch completion preserves previous cache and rejects obsolete responses", async () => {
+  const { requestProjectFiles, completeWorkFiles } = await import("../../src/features/studentWork/utils/workFileCache.ts");
+  const cache = requestProjectFiles({}, snapshot("01"));
+  const next = completeWorkFiles(cache, [
+    { request: cache["a.py"], result: { source: source("a.py", "A") } },
+    { request: { ...cache["b.py"], snapshotId: "old" }, result: { source: source("b.py", "old") } },
+    { request: cache["lab.ipynb"], result: { source: source("lab.ipynb", "{}") } },
+  ]);
+  assert.equal(next["a.py"].full, true);
+  assert.equal(next["lab.ipynb"].full, true);
+  assert.equal(next["b.py"], cache["b.py"]);
+  assert.equal(cache["a.py"].refresh, true);
+  assert.equal(completeWorkFiles(next, [{ request: cache["a.py"], result: {} }]), next);
+});
+
+test("unchanged project does not delete cached file bodies", () => {
+  const first = mergeWorkFiles({}, snapshot("01", [source("a.py", "A"), source("b.py", "B")]));
+  const next = mergeWorkFiles(first, {
+    ...snapshot("02", [source("a.py", "AA")]), projectFiles: [], projectUnchanged: true,
+  });
+  assert.equal(next["a.py"].source.content, "AA");
+  assert.equal(next["b.py"], first["b.py"]);
+});
+
+test("a changed partial preview marks retained full content stale until refreshed", () => {
+  let cache = mergeWorkFiles({}, snapshot("01", [source("a.py", "old")]));
+  cache = requestWorkFile(cache, "a.py", snapshot("01"));
+  cache = mergeWorkFiles(cache, snapshot("02", [source("a.py", "new preview", true)]));
+  assert.equal(cache["a.py"].source.content, "old");
+  assert.equal(cache["a.py"].stale, true);
+  assert.equal(cache["a.py"].refresh, true);
+  cache = completeWorkFile(cache, cache["a.py"], { source: source("a.py", "new full") });
+  assert.equal(cache["a.py"].stale, false);
+  assert.equal(cache["a.py"].source.content, "new full");
+});

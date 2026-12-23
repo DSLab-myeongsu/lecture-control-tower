@@ -1,6 +1,6 @@
 import { shareUnchanged } from "./stableData.ts";
 import type { WorkSnapshot } from "../../../shared/types/dashboard";
-import { isRemovedPath } from "./workFileCache.ts";
+import { isRemovedPath, latestPathRemovalAt } from "./workFileCache.ts";
 import { advanceWorkspaceScope, sameWorkspacePath } from "./workspaceScope.ts";
 import type { WorkspaceScope } from "./workspaceScope";
 
@@ -29,6 +29,24 @@ export function mergeProjectSnapshot(
     incoming,
   );
   if (outdated && previous) return previous;
+  // 구조 정보가 없는 부분 이벤트는 기존 인덱스와 표시 경로를 그대로 유지한다.
+  if (prior && previous && !changed &&
+      (incoming.projectUnchanged || incoming.projectTruncated || !incoming.projectFiles) &&
+      !incoming.projectFiles?.length && !incoming.projectFolders?.length &&
+      !incoming.pathRemovals?.length && !incoming.removedPaths?.length) {
+    const latest = previous.capturedAt > incoming.capturedAt ? previous : incoming;
+    return {
+      ...shareUnchanged<WorkSnapshot>(previous, {
+        ...latest,
+        projectFiles: previous.projectFiles,
+        projectFolders: previous.projectFolders,
+        projectFileOrigins: previous.projectFileOrigins,
+        projectFileObservedAt: previous.projectFileObservedAt,
+        removedPaths: previous.removedPaths,
+      }),
+      [indexKey]: { ...prior, scope },
+    };
+  }
   const files = new Map(prior?.files),
     folders = new Map(prior?.folders);
   const removals = new Map(prior?.removals);
@@ -55,6 +73,7 @@ export function mergeProjectSnapshot(
   if (
     incoming.projectFiles &&
     !incoming.projectTruncated &&
+    !incoming.projectUnchanged &&
     incoming.capturedAt >= completeAt
   ) {
     completeAt = incoming.capturedAt;
@@ -76,10 +95,7 @@ export function mergeProjectSnapshot(
       for (const path of values) {
         if ((paths.get(path)?.at ?? "") > incoming.capturedAt) continue;
         if (
-          [...removals].some(
-            ([removed, at]) =>
-              at > incoming.capturedAt && isRemovedPath(path, [removed]),
-          )
+          latestPathRemovalAt(removals, path) > incoming.capturedAt
         )
           continue;
         paths.set(path, { id: incoming.id, at: incoming.capturedAt });

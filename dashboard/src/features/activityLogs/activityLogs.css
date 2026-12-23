@@ -34,9 +34,19 @@
 }
 .lct-log-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 13px;
   text-align: left;
+}
+.lct-log-table th:nth-child(1) {
+  width: 170px;
+}
+.lct-log-table th:nth-child(2) {
+  width: 120px;
+}
+.lct-log-table th:nth-child(3) {
+  width: 100px;
 }
 .lct-log-table th,
 .lct-log-table td {
@@ -73,9 +83,19 @@
   color: #1d4ed8;
 }
 .lct-log-detail {
-  min-width: 150px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 0;
+  overflow: hidden;
+}
+.lct-log-detail-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: pre;
+  overflow-wrap: normal;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
 }
 .lct-log-empty {
   text-align: center;

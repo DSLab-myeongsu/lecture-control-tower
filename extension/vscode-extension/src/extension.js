@@ -21,6 +21,8 @@ let disconnecting = false;
 let logChannel;
 let logFilePath;
 let storagePath;
+let secretStorage;
+const SESSION_STORAGE_KEY = "lectureControl.editorSession";
 let logEntries = [];
 let logWriteTimer;
 let logWriteQueue = Promise.resolve();
@@ -603,10 +605,10 @@ function updateStatus(text) {
     vscode.workspace.isTrusted === false
       ? "실습 폴더 신뢰 설정 열기"
       : activeSession
-        ? `${activeSession.lectureName || "Lecture Control Tower"}\n클릭하여 연결 해제`
-        : "Lecture Control Tower\n클릭하여 연결";
+        ? `${activeSession.lectureName || "Application Name"}\n클릭하여 연결 해제`
+        : "Application Name\n클릭하여 연결";
   statusBar.accessibilityInformation = {
-    label: `Lecture Control Tower: ${text}`,
+    label: `Application Name: ${text}`,
   };
 }
 
@@ -670,10 +672,67 @@ async function connectFromChrome(uri, localDevelopmentLaunch = false) {
     session.seatNumber = result.seatNumber;
     session.layoutGeneration = result.layoutGeneration;
     session.aiAnalysisAllowed = result.aiAnalysisAllowed === true;
+    await saveEditorSession(session);
     completeConnection(session);
   } catch (error) {
     vscode.window.showErrorMessage(`Chrome 연동 실패: ${error.message}`);
     if (!activeSession) updateStatus("미접속");
+  } finally {
+    connecting = false;
+  }
+}
+
+// 일회용 티켓 대신 서버가 발급한 편집기 토큰만 안전하게 보관한다.
+async function saveEditorSession(session) {
+  try {
+    const { serverUrl, clientId, seatId, runId, sessionToken } = session;
+    await secretStorage?.store(SESSION_STORAGE_KEY, JSON.stringify({
+      serverUrl, clientId, seatId, runId, ticket: sessionToken, hostId: extensionHostId,
+    }));
+  } catch (error) {
+    log("warn", "session_storage_failed", error);
+  }
+}
+
+async function clearEditorSession({ force = false } = {}) {
+  try {
+    const saved = await secretStorage?.get(SESSION_STORAGE_KEY);
+    if (saved && !force && JSON.parse(saved).hostId !== extensionHostId) return;
+    await secretStorage?.delete(SESSION_STORAGE_KEY);
+  } catch (error) {
+    log("warn", "session_storage_clear_failed", error);
+  }
+}
+
+async function restoreEditorSession() {
+  if (!secretStorage || connecting || activeSession) return;
+  connecting = true;
+  try {
+    const saved = await secretStorage.get(SESSION_STORAGE_KEY);
+    if (!saved) return;
+    const identity = parseConnectionIdentity(saved, isDevelopmentHost);
+    const session = {
+      serverUrl: identity.serverUrl, clientId: identity.clientId,
+      seatId: identity.seatId, runId: identity.runId,
+      sessionToken: identity.ticket, extensionHostId,
+      attendanceMode: identity.seatId.startsWith("online-") ? "online" : "onsite",
+      ready: true, heartbeatPingAck: true, heartbeatTelemetry: true,
+      binaryChunks: true, workAbort: new AbortController(),
+    };
+    updateStatus("자동 재연결 중");
+    const result = await sendRequest(session, "editor/resume", {}, { maxAttempts: 3 });
+    if (result.workSharingAllowed !== true || result.sessionToken !== session.sessionToken ||
+        !Number.isSafeInteger(result.seatNumber) || result.seatNumber < 1)
+      throw Error("편집기 세션을 확인할 수 없습니다.");
+    session.seatNumber = result.seatNumber;
+    session.layoutGeneration = result.layoutGeneration;
+    session.aiAnalysisAllowed = result.aiAnalysisAllowed === true;
+    await saveEditorSession(session);
+    completeConnection(session);
+  } catch (error) {
+    await clearEditorSession({ force: true });
+    log("warn", "session_restore_failed", error);
+    updateStatus("Chrome 연결 대기");
   } finally {
     connecting = false;
   }
@@ -893,6 +952,13 @@ async function deliverWork(session, workSnapshots, telemetry) {
       )
         throw Error("청크 수신 확인 누락");
       offset = result.receivedBytes;
+      // 작은 긴급 스냅샷은 별도 업로드 예약 없이 청크 경계에서 우선 전송한다.
+      if (offset < totalBytes) {
+        const [next] = (await session.workSnapshots?.pending({ fileBackedAbove: CHUNK_BYTES })) ?? [];
+        if (next && next.id !== snapshot.id && !next.queueFile &&
+            (next.trigger === "help_requested" || /_error$/.test(next.trigger ?? "")))
+          return null;
+      }
     }
   } finally {
     if (file) await file.close();
@@ -931,6 +997,7 @@ async function flushWork(session) {
       let response;
       try {
         response = await deliverWork(session, workSnapshots, telemetry);
+        if (response === null) continue;
       } catch (error) {
         // 요청 전체의 오류와 개별 스냅샷의 영구 거부를 구분한다.
         if (
@@ -985,7 +1052,7 @@ async function flushWork(session) {
     session.workSnapshots?.setDeliveryFailed?.(true);
     session.flushRequested = true;
     log("warn", "work_delivery_failed", error);
-    retry = isTransient(error) || error.status === 410;
+    retry = isTransient(error) || (error.status === 410 && error.code === "UPLOAD_EXPIRED");
     retryAfter = error.retryAfter;
     if (error.status === 404 || error.status === 409) {
       session.ready = false;
@@ -1019,11 +1086,16 @@ async function flushWork(session) {
   }
 }
 
-async function disconnect({ silent = false } = {}) {
+async function disconnect({ silent = false, preserveSession = false } = {}) {
   const session = activeSession;
-  if (!session || disconnecting) return;
+  if (disconnecting) return;
+  if (!session) {
+    if (!preserveSession) await clearEditorSession();
+    return;
+  }
   disconnecting = true;
   activeSession = null;
+  if (!preserveSession) await clearEditorSession();
 
   for (const operation of session.agentToolOperations?.values() ?? [])
     operation.controller.abort();
@@ -1042,7 +1114,7 @@ async function disconnect({ silent = false } = {}) {
       session.heartbeatPromise,
     ]);
     // 좌석은 Chrome에서 관리하므로 VS Code는 편집기 연동만 중단한다.
-    if (!session.revoked)
+    if (!session.revoked && !preserveSession)
       await sendRequest(session, "suspend", {}, { timeoutMs: 2500 });
   } catch (error) {
     log("warn", "disconnect_unconfirmed", error);
@@ -1132,7 +1204,8 @@ function connectionEnvironment() {
 }
 
 function activate(context) {
-  logChannel = vscode.window.createOutputChannel?.("Lecture Control Tower");
+  secretStorage = context.secrets;
+  logChannel = vscode.window.createOutputChannel?.("Application Name");
   isDevelopmentHost =
     vscode.ExtensionMode !== undefined &&
     context.extensionMode === vscode.ExtensionMode.Development;
@@ -1204,11 +1277,13 @@ function activate(context) {
       { path: "/connect", query: connectionIdentity },
       true,
     );
+  } else {
+    void restoreEditorSession();
   }
 }
 
 async function deactivate() {
-  await disconnect({ silent: true });
+  await disconnect({ silent: true, preserveSession: true });
   clearTimeout(logWriteTimer);
   logWriteTimer = undefined;
   await flushLog();

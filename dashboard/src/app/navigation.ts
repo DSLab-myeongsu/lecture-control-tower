@@ -4,7 +4,7 @@ import {
   Bell,
   ClipboardList,
   MessageSquare,
-  GraduationCap,
+  Presentation,
   ShieldCheck,
 } from "lucide-react";
 
@@ -26,8 +26,8 @@ export const NAVIGATION_ITEMS = [
   },
   {
     id: "professor",
-    label: "교수님 질문",
-    icon: GraduationCap,
+    label: "강사 질문",
+    icon: Presentation,
   },
   {
     id: "activity-logs",

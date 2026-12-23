@@ -824,10 +824,10 @@ test("configuration scope follows the requested workspace file, not the active e
     visited.push({ section, path: resource?.path });
     return {
       get: (key) =>
-        key === "defaultInterpreterPath"
+        key === "tabSize"
           ? resource?.path === "/second/main.py"
-            ? ".venv/second"
-            : ".venv/default"
+            ? 4
+            : 2
           : undefined,
     };
   };
@@ -837,17 +837,22 @@ test("configuration scope follows the requested workspace file, not the active e
   });
   assert.equal(result.scope, "file");
   assert.equal(result.file, "second/main.py");
-  assert.equal(result.python.defaultInterpreterPath, ".venv/second");
+  assert.equal(result.editor.tabSize, 4);
+  assert.equal(Object.hasOwn(result, "python"), false);
+  assert.deepEqual(
+    visited.map((item) => item.section),
+    ["editor"],
+  );
   assert.deepEqual(
     visited.map((item) => item.path),
-    ["/second/main.py", "/second/main.py"],
+    ["/second/main.py"],
   );
   const unscoped = await evidence.invoke("get_workspace_configuration", {});
   assert.equal(unscoped.scope, "unscoped");
   assert.equal(unscoped.file, null);
   assert.deepEqual(
-    visited.slice(2).map((item) => item.path),
-    [undefined, undefined],
+    visited.slice(1).map((item) => item.path),
+    [undefined],
   );
   for (const file of [
     "second/link.py",

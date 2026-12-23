@@ -10,18 +10,21 @@ import {
   mergeWorkFiles,
   isRemovedPath,
   requestWorkFile,
-  completeWorkFile,
+  requestProjectFiles,
+  completeWorkFiles,
 } from "../utils/workFileCache";
-import type { WorkFileCache } from "../utils/workFileCache";
+import type { WorkFileCache, WorkFileEntry, WorkFileCompletion } from "../utils/workFileCache";
 import { shareUnchanged } from "../utils/stableData";
 import { mergeProjectSnapshot } from "../utils/projectSnapshot";
 import {
-  nextFileRefresh,
+  nextFileRefreshBatch,
+  matchingFailure,
+  resetExhaustedFileRefreshFailures,
   nextFileRefreshFailure,
   nextFileRefreshTime,
 } from "../utils/fileRefreshRetry";
 import type { FileRefreshFailures } from "../utils/fileRefreshRetry";
-import { fetchFullSource } from "../utils/fullSource";
+import { fetchFullSource, SourceReadError } from "../utils/fullSource";
 import {
   Monitor,
   FileCode,
@@ -69,21 +72,6 @@ interface WorkPanelProps {
   helpSnapshotId?: string | null;
   selectedCall?: { snapshotId?: string };
 }
-
-const triggerLabels = {
-  connected: "최초 연결",
-  notebook_opened: "노트북 열기",
-  live_update: "실시간 변경",
-  file_saved: "파일 저장",
-  file_structure_changed: "파일 구조 변경",
-  help_requested: "조교 호출",
-  error_resolved: "오류 해결",
-  diagnostic_error: "진단 오류",
-  terminal_error: "터미널 실행 실패",
-  task_error: "작업 실행 실패",
-  debug_error: "디버그 예외",
-  notebook_error: "노트북 실행 오류",
-};
 
 interface FileTreeProps {
   nodes: FileTreeNode[];
@@ -192,6 +180,68 @@ interface FileSelection {
   cellIndex?: number | null;
 }
 
+// 파일별 요청 수명을 분리하여 다른 파일의 완료가 진행 중인 요청을 취소하지 않도록 한다.
+function ProjectFileRequest({
+  pendingRequest,
+  liveSeatId,
+  liveSessionId,
+  onComplete,
+  setFailedRequests,
+}: {
+  pendingRequest: WorkFileEntry;
+  liveSeatId: string;
+  liveSessionId: string;
+  onComplete: (completion: WorkFileCompletion) => void;
+  setFailedRequests: Dispatch<SetStateAction<FileRefreshFailures>>;
+}) {
+  const { file: pendingFile, snapshotId: pendingSnapshotId, previewVersion: pendingPreviewVersion } = pendingRequest;
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchFullSource(
+      { seatId: liveSeatId, sessionId: liveSessionId },
+      pendingRequest,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          onComplete({ request: pendingRequest, result });
+          setFailedRequests((previous) => {
+            if (!Object.hasOwn(previous, pendingRequest.file)) return previous;
+            const next = { ...previous };
+            delete next[pendingRequest.file];
+            return next;
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted)
+          setFailedRequests((previous) => ({
+            ...previous,
+            [pendingRequest.file]: nextFileRefreshFailure(
+              previous[pendingRequest.file],
+              pendingRequest.snapshotId,
+              Date.now(),
+              error instanceof SourceReadError && error.permanent,
+              pendingRequest.previewVersion,
+            ),
+          }));
+      });
+    return () => controller.abort();
+    // 변경 없는 이벤트는 진행 중인 동일 버전의 파일 전송을 취소하지 않는다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    pendingFile,
+    pendingSnapshotId,
+    pendingPreviewVersion,
+    liveSeatId,
+    liveSessionId,
+    onComplete,
+    setFailedRequests,
+  ]);
+
+  return null;
+}
+
 function ProjectPanel({
   snapshot,
   liveScope,
@@ -237,6 +287,7 @@ function ProjectPanel({
     ? selection.file
     : manualSelection.file;
   const codeRef = useRef<HTMLDivElement>(null);
+  const projectFilePaths = new Set(snapshot.projectFiles ?? []);
   const files = [
     ...new Set([
       ...(snapshot.projectFiles ?? []),
@@ -252,10 +303,16 @@ function ProjectPanel({
   ].filter(
     (file) =>
       !isRemovedPath(file, snapshot.removedPaths) ||
-      snapshot.projectFiles?.includes(file) ||
+      projectFilePaths.has(file) ||
       Boolean(fileCache && Object.hasOwn(fileCache, file)),
   );
-  const treeNodes = buildFileTree(files, snapshot.projectFolders);
+  // 본문이나 터미널만 변경되면 기존 트리 참조를 유지한다.
+  const treePathsKey = JSON.stringify([files, snapshot.projectFolders ?? []]);
+  const treeNodes = useMemo(() => {
+    const [treeFiles, treeFolders]: [string[], string[]] =
+      JSON.parse(treePathsKey);
+    return buildFileTree(treeFiles, treeFolders);
+  }, [treePathsKey]);
   const revealFiles = getExplorerRevealFiles(snapshot, selectedFile);
   const [openFiles, setOpenFiles] = useState<string[]>(() => {
     const initialFile = revealFiles.find((file) => files.includes(file));
@@ -326,6 +383,7 @@ function ProjectPanel({
         : undefined),
     [entry, snapshot.notebooks, currentFile, source],
   );
+  const sourceLines = useMemo(() => source?.content.split("\n") ?? [], [source?.content]);
   const currentDiagnostics = useMemo(
     () => snapshot.diagnostics.filter((item) => item.file === currentFile),
     [snapshot.diagnostics, currentFile],
@@ -345,59 +403,51 @@ function ProjectPanel({
     );
     return () => clearTimeout(timer);
   }, [retryTime, retryClock]);
-  const pendingRequest = nextFileRefresh(
+  const inFlightRequests = useRef<WorkFileEntry[]>([]);
+  const pendingRequests = nextFileRefreshBatch(
     fileCache ?? {},
     failedRequests,
-    retryClock,
+    Math.max(retryClock, Date.now()),
+    [currentFile, snapshot.activeFile, ...errorFiles].filter(
+      (file): file is string => Boolean(file),
+    ),
+    inFlightRequests.current,
   );
-  const pendingFile = pendingRequest?.file;
-  const pendingSnapshotId = pendingRequest?.snapshotId;
-  const pendingPreviewVersion = pendingRequest?.previewVersion;
+  useEffect(() => { inFlightRequests.current = pendingRequests; }, [pendingRequests]);
   const liveSeatId = liveScope?.seatId;
   const liveSessionId = liveScope?.sessionId;
+  const completionQueue = useRef<WorkFileCompletion[]>([]);
+  const completionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // 짧은 시간 내 완료된 요청을 묶되 좌석 전환 시 이전 응답을 폐기한다.
+  const onComplete = useCallback((completion: WorkFileCompletion) => {
+    completionQueue.current.push(completion);
+    if (completionTimer.current !== undefined) return;
+    completionTimer.current = setTimeout(() => {
+      completionTimer.current = undefined;
+      const completions = completionQueue.current.splice(0);
+      setFileCache?.((previous) => completeWorkFiles(previous, completions));
+    }, 16);
+  }, [setFileCache]);
+  useEffect(() => () => {
+    clearTimeout(completionTimer.current);
+    completionTimer.current = undefined;
+    completionQueue.current = [];
+  }, [liveSeatId, liveSessionId, setFileCache]);
+
   useEffect(() => {
-    if (!pendingRequest || !liveSeatId || !liveSessionId || !setFileCache)
-      return;
-    const controller = new AbortController();
-    void fetchFullSource(
-      { seatId: liveSeatId, sessionId: liveSessionId },
-      pendingRequest,
-      controller.signal,
-    )
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setFileCache((previous) =>
-            completeWorkFile(previous, pendingRequest, result),
-          );
-          setFailedRequests((previous) => {
-            const next = { ...previous };
-            delete next[pendingRequest.file];
-            return next;
-          });
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setFailedRequests((previous) => ({
-            ...previous,
-            [pendingRequest.file]: nextFileRefreshFailure(
-              previous[pendingRequest.file],
-              pendingRequest.snapshotId,
-              Date.now(),
-            ),
-          }));
-      });
-    return () => controller.abort();
-    // 변경 없는 이벤트는 진행 중인 동일 버전의 파일 전송을 취소하지 않는다.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    pendingFile,
-    pendingSnapshotId,
-    pendingPreviewVersion,
-    liveSeatId,
-    liveSessionId,
-    setFileCache,
-  ]);
+    if (!liveSeatId || !liveSessionId || !setFileCache) return;
+    setFileCache((previous) => requestProjectFiles(previous, snapshot));
+  }, [liveSeatId, liveSessionId, setFileCache, snapshot]);
+
+  useEffect(() => {
+    if (!liveSeatId || !liveSessionId) return;
+    const onConnect = () => {
+      setFailedRequests(resetExhaustedFileRefreshFailures);
+      setRetryClock(Date.now());
+    };
+    dashboardEvents.on("connect", onConnect);
+    return () => { dashboardEvents.off("connect", onConnect); };
+  }, [liveSeatId, liveSessionId]);
 
   function requestFile(file: string) {
     if (!liveScope || !setFileCache) return;
@@ -434,10 +484,16 @@ function ProjectPanel({
     const frame = requestAnimationFrame(() => {
       setClosedAll(false);
       setOpenFiles((previous) => [...new Set([...previous, selection.file])]);
-      if (liveSeatId && liveSessionId && setFileCache)
+      if (liveSeatId && liveSessionId && setFileCache) {
+        setFailedRequests((previous) => {
+          const next = { ...previous };
+          delete next[selection.file];
+          return next;
+        });
         setFileCache((previous) =>
           requestWorkFile(previous, selection.file, snapshot),
         );
+      }
     });
     return () => cancelAnimationFrame(frame);
     // 이벤트로 snapshot이 바뀌더라도 동일 선택을 반복 요청하지 않는다.
@@ -478,6 +534,16 @@ function ProjectPanel({
   ]);
   return (
     <section className="lct-work-card">
+      {liveSeatId && liveSessionId && setFileCache && pendingRequests.map((request) => (
+        <ProjectFileRequest
+          key={JSON.stringify([liveSeatId, liveSessionId, request.file, request.snapshotId, request.previewVersion])}
+          pendingRequest={request}
+          liveSeatId={liveSeatId}
+          liveSessionId={liveSessionId}
+          onComplete={onComplete}
+          setFailedRequests={setFailedRequests}
+        />
+      ))}
       <div className="lct-work-card-heading">
         <h4>
           <Folder size={17} /> 프로젝트 구조
@@ -596,7 +662,7 @@ function ProjectPanel({
             {entry?.stale && !entry.refresh && <span>자동 수집 갱신 대기</span>}
             {entry?.refresh && (
               <span>
-                {failedRequests[entry.file]?.snapshotId === entry.snapshotId
+                {matchingFailure(entry, failedRequests)
                   ? "파일 조회 실패"
                   : "파일 조회 중"}
               </span>
@@ -627,7 +693,7 @@ function ProjectPanel({
             ) : source && source.content === "" ? (
               <p className="lct-work-empty">파일 내용 없음</p>
             ) : source ? (
-              source.content.split("\n").map((line, index) => {
+              sourceLines.map((line, index) => {
                 const lineNumber = (source.startLine ?? 1) + index;
                 return (
                   <div
@@ -648,7 +714,7 @@ function ProjectPanel({
             ) : (
               <p className="lct-work-empty">
                 {entry?.refresh
-                  ? failedRequests[entry.file]?.snapshotId === entry.snapshotId
+                  ? matchingFailure(entry, failedRequests)
                     ? "파일을 조회할 수 없습니다."
                     : "파일 조회 중"
                   : currentFile
@@ -742,11 +808,6 @@ const NotebookView = memo(function NotebookView({
 }) {
   return (
     <div className="lct-notebook">
-      <div className="lct-notebook-kernel">
-        <span>
-          <BookOpen size={15} /> Notebook
-        </span>
-      </div>
       <div className="lct-notebook-cells">
         {notebook.cells.length === 0 && (
           <p className="lct-notebook-empty">수집된 셀 없음</p>
@@ -1039,33 +1100,11 @@ const TerminalPanel = memo(function TerminalPanel({
 export default function StudentWorkPanel({
   seatId,
   connected,
-  helpSnapshotId,
   awaitingEditor,
   awaitingWork,
-  selectedCall,
 }: WorkPanelProps) {
   const [explorerWidth, setExplorerWidth] = useState(27);
-  const [items, setItems] = useState<
-    Pick<WorkSnapshot, "id" | "capturedAt" | "trigger">[]
-  >([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<{
-    seatId: string;
-    sessionId: string;
-    snapshot: WorkSnapshot;
-  } | null>(null);
-  const [detailStatus, setDetailStatus] = useState("");
-  const [selection, setSelection] = useState<{
-    call: WorkPanelProps["selectedCall"];
-    id: string;
-  }>();
-  const selectedId =
-    selection && selection.call === selectedCall
-      ? selection.id
-      : (selectedCall?.snapshotId ?? "");
-  function setSelectedId(id: string) {
-    setSelection({ call: selectedCall, id });
-  }
   const [liveDetail, setLiveDetail] = useState<{
     seatId: string;
     sessionId: string;
@@ -1087,7 +1126,7 @@ export default function StudentWorkPanel({
     resultVersions: {} as Record<string, string>,
   });
   const [status, setStatus] = useState(
-    "VS Code에서 첫 실습 자료를 받는 중이에요. 실습 폴더와 공유 설정을 확인해 주세요.",
+    "수강생이 아직 VS Code를 연동하지 않았습니다.",
   );
   useEffect(() => {
     if (!connected) return;
@@ -1125,7 +1164,7 @@ export default function StudentWorkPanel({
           setStatus(
             hasSnapshots
               ? ""
-              : "VS Code에서 첫 실습 자료를 받는 중이에요. 실습 폴더와 공유 설정을 확인해 주세요.",
+              : "수강생이 아직 VS Code를 연동하지 않았습니다.",
           );
           return;
         }
@@ -1133,13 +1172,11 @@ export default function StudentWorkPanel({
           snapshotEtag = null;
           hasSnapshots = false;
           setSessionId(null);
-          setDetail(null);
           setLiveDetail(null);
           setFileCache({});
           observedSyncCursor.current = null;
           observedSession.current = null;
           observedWorkspaceRevision.current = undefined;
-          setItems([]);
           setStatus("서버 PC의 로컬 대시보드에서만 열람할 수 있습니다.");
           return;
         }
@@ -1149,6 +1186,7 @@ export default function StudentWorkPanel({
           items: Pick<WorkSnapshot, "id" | "capturedAt" | "trigger">[];
           sessionId: string | null;
           syncCursor: number;
+          syncStartCursor?: number;
           liveWorkspace?: { revision: number; snapshotId: string | null };
           aiConfigured?: boolean;
           aiAllowed?: boolean;
@@ -1159,7 +1197,6 @@ export default function StudentWorkPanel({
         } = await response.json();
         if (disposed) return;
         snapshotEtag = response.headers.get("ETag");
-        failures = 0;
         const firstLiveItem = data.liveWorkspace
           ? data.liveWorkspace.snapshotId
             ? { id: data.liveWorkspace.snapshotId }
@@ -1180,27 +1217,80 @@ export default function StudentWorkPanel({
         setSessionId(data.sessionId);
 
         // 최초 조회 이후의 수신 순번을 사용하여 최근 이력 20건을 넘어선 이벤트도 누락 없이 병합한다.
-        async function mergeDetail(item: Pick<WorkSnapshot, "id">) {
+        const initializing = observedSyncCursor.current === null;
+        let initialSnapshot: WorkSnapshot | undefined;
+        let initialFiles: WorkFileCache = {};
+        const startCursor =
+          initializing &&
+          Number.isSafeInteger(data.syncStartCursor) &&
+          (data.syncStartCursor ?? 0) > 0 &&
+          (data.syncStartCursor ?? 0) < data.syncCursor
+            ? data.syncStartCursor!
+            : 0;
+        let cursor = initializing
+          ? startCursor
+          : (observedSyncCursor.current ?? 0);
+        async function fetchDetailSnapshot(
+          snapshotId: string,
+        ): Promise<WorkSnapshot | null> {
           const detailQuery = new URLSearchParams({
             seatId,
             view: "sync-detail",
             sessionId: data.sessionId!,
-            snapshotId: item.id,
+            snapshotId,
           });
-          const detailResponse = await fetch(
-            `/api/dashboard/work-snapshots?${detailQuery}`,
-            {
-              cache: "no-store",
-              signal: AbortSignal.any([
-                controller.signal,
-                AbortSignal.timeout(90000),
-              ]),
-            },
-          );
-          if (!detailResponse.ok)
+          for (let attempt = 0; ; attempt++) {
+            const detailResponse = await fetch(
+              `/api/dashboard/work-snapshots?${detailQuery}`,
+              {
+                cache: "no-store",
+                signal: AbortSignal.any([
+                  controller.signal,
+                  AbortSignal.timeout(90000),
+                ]),
+              },
+            );
+            if (detailResponse.ok) return detailResponse.json();
+            if (
+              attempt < 2 &&
+              (detailResponse.status === 429 || detailResponse.status >= 500)
+            ) {
+              const retryAfterHeader = detailResponse.headers.get("Retry-After");
+              const retryAfterSeconds =
+                retryAfterHeader !== null ? Number(retryAfterHeader) : NaN;
+              const retryDelayMs =
+                detailResponse.status === 429 &&
+                Number.isFinite(retryAfterSeconds) &&
+                retryAfterSeconds > 0
+                  ? Math.min(retryAfterSeconds * 1000, 10000)
+                  : 300 * (attempt + 1);
+              await new Promise<void>((resolve) => {
+                if (controller.signal.aborted) {
+                  resolve();
+                  return;
+                }
+                const onAbort = () => {
+                  clearTimeout(timer);
+                  resolve();
+                };
+                const timer = setTimeout(() => {
+                  controller.signal.removeEventListener("abort", onAbort);
+                  resolve();
+                }, retryDelayMs);
+                controller.signal.addEventListener("abort", onAbort, { once: true });
+              });
+              if (disposed) return null;
+              continue;
+            }
             throw Error(`작업 상세 조회 실패 (HTTP ${detailResponse.status})`);
-          const snapshot: WorkSnapshot = await detailResponse.json();
-          if (disposed) return;
+          }
+        }
+        function applyDetailSnapshot(snapshot: WorkSnapshot) {
+          if (initializing) {
+            initialFiles = mergeWorkFiles(initialFiles, snapshot);
+            initialSnapshot = mergeProjectSnapshot(initialSnapshot, snapshot);
+            return;
+          }
           setFileCache((previous) => mergeWorkFiles(previous, snapshot));
           setLiveDetail((previous) => ({
             seatId,
@@ -1214,55 +1304,88 @@ export default function StudentWorkPanel({
             ),
           }));
         }
+        async function mergeDetail(item: Pick<WorkSnapshot, "id">) {
+          const snapshot = await fetchDetailSnapshot(item.id);
+          if (disposed || !snapshot) return;
+          applyDetailSnapshot(snapshot);
+        }
         if (data.sessionId && firstLiveItem) {
-          if (observedSyncCursor.current === null) {
-            await mergeDetail(firstLiveItem);
-            if (disposed) return;
-            observedSyncCursor.current = data.syncCursor;
-          } else {
-            while (observedSyncCursor.current < data.syncCursor) {
-              const after: number = observedSyncCursor.current;
-              const syncQuery = new URLSearchParams({
-                seatId,
-                sessionId: data.sessionId,
-                view: "sync",
-                after: String(after),
-              });
-              const syncResponse = await fetch(
-                `/api/dashboard/work-snapshots?${syncQuery}`,
-                {
-                  cache: "no-store",
-                  signal: AbortSignal.any([
-                    controller.signal,
-                    AbortSignal.timeout(90000),
-                  ]),
-                },
+          // 최초 조회는 부분 스냅샷 이전의 경로와 삭제 이벤트까지 복구한다.
+          if (initializing && data.syncCursor === 0) await mergeDetail(firstLiveItem);
+          while (cursor < data.syncCursor) {
+            const after = cursor;
+            const syncQuery = new URLSearchParams({
+              seatId,
+              sessionId: data.sessionId,
+              view: "sync",
+              after: String(after),
+            });
+            const syncResponse = await fetch(
+              `/api/dashboard/work-snapshots?${syncQuery}`,
+              {
+                cache: "no-store",
+                signal: AbortSignal.any([
+                  controller.signal,
+                  AbortSignal.timeout(90000),
+                ]),
+              },
+            );
+            if (!syncResponse.ok)
+              throw Error(
+                `작업 변경 이력 조회 실패 (HTTP ${syncResponse.status})`,
               );
-              if (!syncResponse.ok)
-                throw Error(
-                  `작업 변경 이력 조회 실패 (HTTP ${syncResponse.status})`,
+            const page: {
+              items: (Pick<WorkSnapshot, "id"> & { live?: boolean })[];
+              nextCursor: number;
+            } = await syncResponse.json();
+            if (disposed) return;
+            if (
+              !page.items.length ||
+              page.nextCursor !== after + page.items.length
+            )
+              throw Error("작업 변경 이력 순번 불일치");
+            if (initializing) {
+              // 서버의 좌석당 동시 상세 조회 상한(2건)에 맞춰 병렬 처리한다.
+              for (let index = 0; index < page.items.length; index += 2) {
+                const batch = page.items.slice(index, index + 2);
+                const snapshots = await Promise.all(
+                  batch.map((item) =>
+                    item.live !== false
+                      ? fetchDetailSnapshot(item.id)
+                      : Promise.resolve(null),
+                  ),
                 );
-              const page: {
-                items: (Pick<WorkSnapshot, "id"> & { live?: boolean })[];
-                nextCursor: number;
-              } = await syncResponse.json();
-              if (disposed) return;
-              if (
-                !page.items.length ||
-                page.nextCursor !== after + page.items.length
-              )
-                throw Error("작업 변경 이력 순번 불일치");
+                if (disposed) return;
+                for (const snapshot of snapshots) {
+                  if (snapshot) applyDetailSnapshot(snapshot);
+                  cursor++;
+                }
+              }
+            } else {
               for (const item of page.items) {
                 if (item.live !== false) await mergeDetail(item);
                 if (disposed) return;
-                observedSyncCursor.current =
-                  (observedSyncCursor.current ?? after) + 1;
+                cursor++;
+                observedSyncCursor.current = cursor;
               }
             }
           }
+          if (disposed) return;
+          // 복구 중 과거 화면을 표시하거나 과거 파일을 자동 요청하지 않는다.
+          if (initializing) {
+            if (!initialSnapshot) throw Error("현재 작업 자료를 복구하지 못했습니다.");
+            setFileCache(initialFiles);
+            setLiveDetail({
+              seatId,
+              sessionId: data.sessionId,
+              workspaceRevision: data.liveWorkspace?.revision,
+              snapshot: initialSnapshot,
+            });
+            observedSyncCursor.current = cursor;
+          }
         }
 
-        setItems((previous) => shareUnchanged(previous, data.items));
+        failures = 0;
         setAiAccess((previous) =>
           shareUnchanged(previous, {
             configured: data.aiConfigured === true,
@@ -1276,7 +1399,7 @@ export default function StudentWorkPanel({
         setStatus(
           hasSnapshots
             ? ""
-            : "VS Code에서 첫 실습 자료를 받는 중이에요. 실습 폴더와 공유 설정을 확인해 주세요.",
+            : "수강생이 아직 VS Code를 연동하지 않았습니다.",
         );
       } catch (error) {
         if (!disposed) {
@@ -1316,9 +1439,9 @@ export default function StudentWorkPanel({
     dashboardEvents.on("work:changed", onChanged);
     dashboardEvents.on("connect", onConnect);
     void refresh();
-    // WebSocket 장애 시에만 ETag 정기 조회를 사용한다.
+    // 연결 중에도 누락된 이벤트를 ETag로 저비용 확인한다.
     const refreshInterval = setInterval(() => {
-      if (!dashboardEvents.socketConnected && !refreshing && !retryTimer)
+      if (!refreshing && !retryTimer)
         void refresh();
     }, 10000);
     return () => {
@@ -1331,60 +1454,6 @@ export default function StudentWorkPanel({
     };
   }, [seatId, connected]);
 
-  // 명시적으로 선택한 이력은 최신 저장본이어도 고정한다.
-  const historicalSnapshotId = items.find((item) => item.id === selectedId)?.id;
-  // 과거 스냅샷은 실시간 파일 캐시와 분리한다.
-  useEffect(() => {
-    if (!connected || !sessionId || !historicalSnapshotId) return;
-    const controller = new AbortController();
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
-    async function loadDetail() {
-      if (controller.signal.aborted) return;
-      setDetailStatus("작업 상태를 불러오는 중입니다.");
-      try {
-        const query = new URLSearchParams({
-          seatId,
-          view: "detail",
-          sessionId: sessionId!,
-          snapshotId: historicalSnapshotId!,
-        });
-        const response = await fetch(`/api/dashboard/work-snapshots?${query}`, {
-          cache: "no-store",
-          signal: AbortSignal.any([
-            controller.signal,
-            AbortSignal.timeout(90000),
-          ]),
-        });
-        if (!response.ok)
-          throw new Error(`작업 상세 조회 실패 (HTTP ${response.status})`);
-        const snapshot: WorkSnapshot = await response.json();
-        if (!controller.signal.aborted) {
-          setDetail({ seatId, sessionId: sessionId!, snapshot });
-          setDetailStatus("");
-        }
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        setDetailStatus(
-          `${error instanceof Error ? error.message : "작업 상세 조회 실패"} · 자동 재시도합니다.`,
-        );
-        retryTimer = setTimeout(
-          () => void loadDetail(),
-          Math.min(30000, 1000 * 2 ** Math.min(failures++, 5)),
-        );
-      }
-    }
-    queueMicrotask(() => {
-      if (!controller.signal.aborted) {
-        setDetail(null);
-        void loadDetail();
-      }
-    });
-    return () => {
-      controller.abort();
-      clearTimeout(retryTimer);
-    };
-  }, [seatId, connected, sessionId, historicalSnapshotId]);
   const latestSnapshot =
     !awaitingWork &&
     !awaitingEditor &&
@@ -1392,14 +1461,7 @@ export default function StudentWorkPanel({
     liveDetail.sessionId === sessionId
       ? liveDetail.snapshot
       : undefined;
-  const historicalSnapshot =
-    detail &&
-    detail.seatId === seatId &&
-    detail.sessionId === sessionId &&
-    detail.snapshot.id === historicalSnapshotId
-      ? detail.snapshot
-      : undefined;
-  const snapshot = historicalSnapshotId ? historicalSnapshot : latestSnapshot;
+  const snapshot = latestSnapshot;
   return (
     <section className="lct-work-panel">
       <div className="lct-section-heading">
@@ -1413,58 +1475,16 @@ export default function StudentWorkPanel({
         </div>
       ) : (
         <>
-          <div className="lct-work-toolbar">
-            <button
-              type="button"
-              className="help-snapshot-button"
-              aria-pressed={!selectedId}
-              onClick={() => setSelectedId("")}
-            >
-              현재 실습 상태
-            </button>
-            {helpSnapshotId &&
-              items.some((item) => item.id === helpSnapshotId) && (
-                <button
-                  type="button"
-                  className="help-snapshot-button"
-                  aria-pressed={selectedId === helpSnapshotId}
-                  onClick={() => setSelectedId(helpSnapshotId)}
-                >
-                  호출 당시 자료 보기
-                </button>
-              )}
-            <select
-              aria-label="작업 상태 이력"
-              value={
-                items.some((item) => item.id === selectedId) ? selectedId : ""
-              }
-              onChange={(event) => setSelectedId(event.target.value)}
-            >
-              <option value="">최신 작업 상태</option>
-              {items.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {triggerLabels[item.trigger]}
-                  {item.id === helpSnapshotId &&
-                  item.trigger !== "help_requested"
-                    ? " (조교 호출)"
-                    : ""}{" "}
-                  · {new Date(item.capturedAt).toLocaleString("ko-KR")}
-                </option>
-              ))}
-            </select>
-          </div>
           {!snapshot && (
             <div className="lct-work-placeholder">
-              {detailStatus ||
-                (status.startsWith("VS Code") && awaitingEditor
-                  ? "VS Code 미연결 · 플로팅에서 실습 공유를 선택한 뒤 VS Code를 열어 주세요."
-                  : status.startsWith("VS Code") && awaitingWork
-                    ? "VS Code 연결됨 · 신뢰한 실습 폴더를 열면 자료가 자동으로 표시돼요."
-                    : status)}
+              {status === "수강생이 아직 VS Code를 연동하지 않았습니다." &&
+              awaitingWork && !awaitingEditor
+                ? "신뢰한 실습 폴더를 열면 자료가 자동으로 표시됩니다."
+                : status}
             </div>
           )}
           {latestSnapshot && sessionId && (
-            <div hidden={Boolean(historicalSnapshotId)}>
+            <div>
               <SnapshotView
                 key={`live-workbench:${seatId}:${sessionId}:${liveDetail?.workspaceRevision ?? 0}`}
                 snapshot={latestSnapshot}
@@ -1475,14 +1495,6 @@ export default function StudentWorkPanel({
                 onExplorerWidthChange={setExplorerWidth}
               />
             </div>
-          )}
-          {historicalSnapshotId && historicalSnapshot && (
-            <SnapshotView
-              key={`historical-workbench:${seatId}:${sessionId}:${historicalSnapshot.id}`}
-              snapshot={historicalSnapshot}
-              explorerWidth={explorerWidth}
-              onExplorerWidthChange={setExplorerWidth}
-            />
           )}
           {aiAccess.errorEvidencePending && (
             <p className="lct-work-note">
@@ -1594,12 +1606,8 @@ function SnapshotView({
       }
     >
       <div className="lct-work-title">
-        <span>수집 당시 작업 상태 · {triggerLabels[snapshot.trigger]}</span>
         {snapshot.environment && (
-          <span>
-            VS Code {snapshot.environment.version} ·{" "}
-            {snapshot.environment.interpreter}
-          </span>
+          <span>VS Code {snapshot.environment.version}</span>
         )}
         <time>{new Date(snapshot.capturedAt).toLocaleString("ko-KR")}</time>
       </div>

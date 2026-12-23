@@ -45,6 +45,8 @@ try {
             analysisTargetId: snapshot.analysisTarget?.id ?? null,
             sourceCount: snapshot.sources?.length ?? 0,
             projectFileCount: snapshot.projectFiles?.length ?? 0,
+            projectTruncated: snapshot.projectTruncated === true,
+            projectUnchanged: snapshot.projectUnchanged === true,
             workspaceRoots: snapshot.workspaceRoots,
           },
           reason: null,

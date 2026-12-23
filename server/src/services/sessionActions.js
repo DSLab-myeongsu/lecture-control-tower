@@ -47,6 +47,7 @@ const reply = (status, data) => ({ status, data });
 
 // 통신 방식과 독립적으로 수강생 및 조교의 업무 요청을 처리한다.
 export function createSessionActions({
+  analyzeHelp = async () => {},
   stunUrls = ["stun:stun.l.google.com:19302"],
   onlineQuestions,
   attachments,
@@ -883,9 +884,10 @@ export function createSessionActions({
         const rejectedSnapshots = [];
         if (Array.isArray(workSnapshots)) {
           student.workSnapshots ??= [];
-          student.seenWorkIds ??= new Set();
           student.workSyncEvents ??= [];
           student.workSyncById ??= new Map();
+          // 동일 ID를 별도 Set에 중복 보관하지 않는다.
+          student.seenWorkIds = student.workSyncById;
           student.seatNumber =
             seatLayout.numberFor(seatId) ?? student.seatNumber;
           if (workSnapshots.length)
@@ -948,7 +950,6 @@ export function createSessionActions({
                 projectFileCount:
                   item.projectFileCount ?? item.projectFiles?.length ?? 0,
               });
-              student.seenWorkIds.add(item.id);
               const snapshotMetadata = {
                 id: item.id,
                 capturedAt: item.capturedAt,
@@ -959,6 +960,11 @@ export function createSessionActions({
                 aiAllowedAtCapture: student.aiAllowed,
                 workspaceRoots: item.workspaceRoots,
                 liveWorkspaceRevision,
+                hasCompleteProject: Boolean(
+                  item.projectTruncated !== true &&
+                    item.projectUnchanged !== true &&
+                    (item.projectFiles?.length || item.projectFileCount > 0),
+                ),
               };
               // 실시간 동기화는 최근 20건의 화면 이력과 분리한다. 본문은 기존 저장소를 재사용한다.
               student.workSyncEvents.push(snapshotMetadata);
@@ -1111,6 +1117,7 @@ export function createSessionActions({
         if (!existingRequest && image) attachments.save(helpRequest.id, image);
         // 호출 통지는 작업 로그의 비동기 저장 완료를 기다리지 않는다.
         if (!existingRequest) {
+          void analyzeHelp(student);
           void helpRequests.flushLinks(
             telemetryStore.writePendingHelpLink,
             (error) =>

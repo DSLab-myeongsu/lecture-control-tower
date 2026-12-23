@@ -203,3 +203,29 @@ test("closed dashboard source cache respects metadata and keeps Agent reads live
   assert.equal(state.reads(), 7);
   collector.dispose();
 });
+
+test("structure changes invalidate only affected closed source cache entries", async () => {
+  const state = setup();
+  const originalStat = state.vscode.workspace.fs.stat;
+  state.vscode.workspace.fs.stat = async (uri) => ({
+    ...(await originalStat(uri)), mtime: 100, ctime: 100,
+  });
+  let onCreate;
+  state.vscode.workspace.createFileSystemWatcher = () => ({
+    onDidCreate(callback) { onCreate = callback; return { dispose() {} }; },
+    onDidDelete() { return { dispose() {} }; },
+    onDidChange() { return { dispose() {} }; },
+    dispose() {},
+  });
+  const collector = state.load("officialEvidence.js").createOfficialEvidence();
+  const read = () => collector.invoke("read_source_file", { file: "other.py" }, undefined, { dashboard: true });
+  await read();
+  const initialReads = state.reads();
+  onCreate(state.uri("/lab/unrelated.py"));
+  await read();
+  assert.equal(state.reads(), initialReads);
+  onCreate(state.uri("/lab/other.py"));
+  await read();
+  assert.equal(state.reads(), initialReads + 1);
+  collector.dispose();
+});

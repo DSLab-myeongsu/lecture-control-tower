@@ -1062,14 +1062,6 @@ test("documented tool context supports an error citation but can never establish
     ],
     [
       "get_workspace_configuration",
-      {
-        editor: { insertSpaces: true, tabSize: 4 },
-        python: { defaultInterpreterPath: ".venv/bin/python" },
-      },
-      ".venv/bin/python",
-    ],
-    [
-      "get_workspace_configuration",
       { editor: { insertSpaces: true, tabSize: 4 } },
       '"tabSize":4',
     ],
@@ -1115,6 +1107,7 @@ test("documented tool context supports an error citation but can never establish
   for (const quote of [
     "unauthorized nested text",
     "arbitrary nested message",
+    ".venv/bin/python",
     "not allowed",
     "true",
     "4",
@@ -1126,10 +1119,11 @@ test("documented tool context supports an error citation but can never establish
     );
 });
 
-test("Agent accepts a real diagnostic plus a quoted interpreter setting, and rejects a fabricated setting", async () => {
+test("Agent accepts editor settings and rejects legacy interpreter settings", async () => {
   for (const [settingQuote, expected] of [
-    [".venv/bin/python", cause.estimatedCause],
-    ['"defaultInterpreterPath":".venv/bin/python"', cause.estimatedCause],
+    ['"tabSize":4', cause.estimatedCause],
+    [".venv/bin/python", null],
+    ['"defaultInterpreterPath":".venv/bin/python"', null],
     ["/other/python", null],
   ]) {
     const requests = [];
@@ -1166,6 +1160,7 @@ test("Agent accepts a real diagnostic plus a quoted interpreter setting, and rej
           data: {
             scope: "file",
             file: args.file,
+            editor: { tabSize: 4 },
             python: { defaultInterpreterPath: ".venv/bin/python" },
           },
         };
@@ -1173,6 +1168,14 @@ test("Agent accepts a real diagnostic plus a quoted interpreter setting, and rej
     });
     assert.equal(result.estimatedCause, expected);
     assert.equal(result.evidence.length, expected === null ? 0 : 2);
+    const toolMessage = requests[1].messages.find(
+      (message) => message.role === "tool",
+    );
+    assert.ok(toolMessage);
+    assert.doesNotMatch(
+      toolMessage.content,
+      /defaultInterpreterPath|\.venv\/bin\/python/,
+    );
   }
 });
 

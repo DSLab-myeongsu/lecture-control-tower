@@ -24,6 +24,11 @@ const MAX_PROJECT_FILE_PATHS = 2001;
 const excludeGlob =
   "**/{node_modules,.venv,venv,.git,.ssh,.aws,.vscode,.idea,dist,build,__pycache__,.ipynb_checkpoints}/**";
 const clean = (value) => redactContent(value).slice(0, 24000);
+const unreadableFileError = (message) =>
+  Object.assign(Error(message), {
+    permanent: true,
+    code: "UNSUPPORTED_FILE",
+  });
 const commandText = (value) =>
   /password|passwd|secret|token|authorization|api[_ -]?key|credential|(?:^|\s)(?:-p|--password|--user|--header|-H)(?:\s|=|$)/i.test(
     String(value),
@@ -171,7 +176,7 @@ async function resolveConfigurationFile(file) {
     throw Error("Configuration file unavailable or ambiguous");
   return verified.values().next().value;
 }
-async function listFiles(signal) {
+async function listFiles(signal, dashboard = false) {
   signal?.throwIfAborted();
   // 파일 시스템 읽기와 달리 findFiles는 VS Code 취소 토큰을 지원한다.
   const cancellation =
@@ -184,14 +189,14 @@ async function listFiles(signal) {
     const uris = await vscode.workspace.findFiles(
       "**/*",
       excludeGlob,
-      MAX_PROJECT_FILE_PATHS,
+      dashboard ? undefined : MAX_PROJECT_FILE_PATHS,
       cancellation?.token,
     );
     signal?.throwIfAborted();
     // 제외 경로를 제거하기 전에 검색 한도 도달 여부를 보존한다.
     return {
       files: uris.filter((uri) => relativeFile(uri)),
-      searchLimited: uris.length >= MAX_PROJECT_FILE_PATHS,
+      searchLimited: !dashboard && uris.length >= MAX_PROJECT_FILE_PATHS,
     };
   } finally {
     signal?.removeEventListener("abort", cancel);
@@ -673,7 +678,13 @@ function createOfficialEvidence({
       clearTimeout(fullReads.get(key)?.timer);
       const timer = setTimeout(() => fullReads.delete(key), 120000);
       timer.unref?.();
-      fullReads.set(key, { content, format, uri, contentVersion, timer });
+      fullReads.set(key, {
+        content,
+        format,
+        uri,
+        contentVersion: contentVersion ?? version,
+        timer,
+      });
     } else {
       const key = JSON.stringify([args.file, version]);
       clearTimeout(fullReads.get(key)?.timer);
@@ -690,11 +701,23 @@ function createOfficialEvidence({
     projectGeneration = 0;
   let fileChangeGeneration = 0;
   const getProjectGeneration = () => projectGeneration;
-  const invalidateProject = () => {
+  function invalidateClosedSources(uri) {
+    const path = uri.toString().replace(/\/$/, "");
+    for (const [key, entry] of closedSourceCache) {
+      const cachedPath = JSON.parse(key)[0];
+      if (cachedPath !== path && !cachedPath.startsWith(`${path}/`)) continue;
+      closedSourceBytes -= entry.cacheBytes;
+      closedSourceCache.delete(key);
+    }
+  }
+  const invalidateProject = (uris) => {
     fileChangeGeneration++;
     projectGeneration++;
     projectPage = null;
-    clearClosedSources();
+    // 구조 재탐색은 유지하되 관련 없는 파일의 본문 캐시는 보존한다.
+    if (uris?.length) {
+      for (const uri of uris) invalidateClosedSources(uri);
+    } else clearClosedSources();
   };
   const watcher = vscode.workspace.createFileSystemWatcher?.(
     "**/*",
@@ -706,33 +729,35 @@ function createOfficialEvidence({
     subscriptions.push(watcher);
     listen(watcher.onDidCreate, (uri) => {
       if (!relativeFile(uri)) return;
-      invalidateProject();
+      invalidateProject([uri]);
       onWorkspaceStructureChanged(uri, false);
     });
     listen(watcher.onDidDelete, (uri) => {
       if (!relativeFile(uri)) return;
-      invalidateProject();
+      invalidateProject([uri]);
       onWorkspaceStructureChanged(uri, true);
     });
 
     listen(watcher.onDidChange, (uri) => {
       const file = relativeFile(uri);
-      if (file) onWorkspaceFileChanged(file);
+      if (!file) return;
       fileChangeGeneration++;
-      for (const [key, entry] of closedSourceCache) {
-        if (JSON.parse(key)[0] !== uri.toString()) continue;
-        closedSourceBytes -= entry.cacheBytes;
-        closedSourceCache.delete(key);
-      }
+      invalidateClosedSources(uri);
+      onWorkspaceFileChanged(file);
     });
   }
   // VS Code 파일 작업은 파일 시스템 감시 이벤트보다 먼저 도착할 수 있다.
-  for (const event of [
-    vscode.workspace.onDidCreateFiles,
-    vscode.workspace.onDidDeleteFiles,
-    vscode.workspace.onDidRenameFiles,
-  ])
-    listen(event, invalidateProject);
+  listen(vscode.workspace.onDidCreateFiles, (event) =>
+    invalidateProject(event?.files),
+  );
+  listen(vscode.workspace.onDidDeleteFiles, (event) =>
+    invalidateProject(event?.files),
+  );
+  listen(vscode.workspace.onDidRenameFiles, (event) =>
+    invalidateProject(
+      event?.files?.flatMap(({ oldUri, newUri }) => [oldUri, newUri]),
+    ),
+  );
   listen(vscode.workspace.onDidChangeWorkspaceFolders, () => {
     invalidateProject();
   });
@@ -764,7 +789,6 @@ function createOfficialEvidence({
           const uri = vscode.Uri.joinPath(directory, name);
           const file = relativeFile(uri);
           if (!file) continue;
-          if (folders.length >= 2000) return { folders, limited: true };
           folders.push(file);
           onProgress([file]);
           pending.push(uri);
@@ -1121,7 +1145,11 @@ function createOfficialEvidence({
       throw Error("Workspace unavailable");
     const extendedNotebookPage =
       dashboard &&
-      ["get_notebook_cells", "get_notebook_execution"].includes(name) &&
+      [
+        "get_notebook_cells",
+        "get_notebook_execution",
+        "find_workspace_files",
+      ].includes(name) &&
       Number.isSafeInteger(args?.offset) &&
       args.offset > 2000 &&
       validateCall(name, { ...args, offset: 0 });
@@ -1173,7 +1201,7 @@ function createOfficialEvidence({
             ? projectPage
             : null;
         if (!listing) {
-          const result = await listFiles(signal);
+          const result = await listFiles(signal, dashboard);
           listing = {
             at: Date.now(),
             files: result.files.sort((a, b) =>
@@ -1335,7 +1363,7 @@ function createOfficialEvidence({
         );
         const buildSource = (text) => {
           signal?.throwIfAborted();
-          if (text.includes("\0")) throw Error("Binary file");
+          if (text.includes("\0")) throw unreadableFileError("Binary file");
           const lines = text.split(/\r?\n/);
 
           if (dashboard) {
@@ -1346,10 +1374,10 @@ function createOfficialEvidence({
               try {
                 notebook = JSON.parse(text);
               } catch {
-                throw Error("Invalid saved notebook");
+                throw unreadableFileError("Invalid saved notebook");
               }
               if (!Array.isArray(notebook?.cells))
-                throw Error("Invalid saved notebook");
+                throw unreadableFileError("Invalid saved notebook");
               content = JSON.stringify(notebook, (key, value) =>
                 /^(?:api[_ -]?key|password|passwd|secret|token|authorization|client[_-]?secret|access[_-]?key)$/i.test(
                   key,
@@ -1537,7 +1565,7 @@ function createOfficialEvidence({
 
         const decoded = bytes.toString("utf8");
         if (!Buffer.from(decoded, "utf8").equals(bytes))
-          throw Error("Non-UTF-8 file");
+          throw unreadableFileError("Non-UTF-8 file");
         const result = buildSource(decoded);
         if (cacheable) {
           const size = Buffer.byteLength(JSON.stringify(result));
@@ -1858,7 +1886,6 @@ function createOfficialEvidence({
           : undefined;
         signal?.throwIfAborted();
         const editor = vscode.workspace.getConfiguration("editor", resource);
-        const python = vscode.workspace.getConfiguration("python", resource);
         return {
           scope: resource ? "file" : "unscoped",
           file: resource ? args.file : null,
@@ -1866,9 +1893,6 @@ function createOfficialEvidence({
             tabSize: editor.get("tabSize"),
             insertSpaces: editor.get("insertSpaces"),
             wordWrap: editor.get("wordWrap"),
-          },
-          python: {
-            defaultInterpreterPath: clean(python.get("defaultInterpreterPath")),
           },
         };
       }

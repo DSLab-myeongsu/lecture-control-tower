@@ -33,9 +33,9 @@ function snapshotQueueScope(session, workspaceScope) {
 }
 
 // 스냅샷별 파일로 저장하고 거부 기록은 별도로 유지한다.
-async function createSnapshotQueue(
+async function loadSnapshotQueue(
   directory,
-  { maxBytes = MAX_QUEUE_BYTES } = {},
+  { maxBytes = MAX_QUEUE_BYTES, priorityCache = new Map(), shouldPruneRejected = true } = {},
 ) {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const rejectedDirectory = join(directory, "rejected");
@@ -62,26 +62,40 @@ async function createSnapshotQueue(
         usedBytes += metadata.size;
         let priority = Boolean(errorSuffix);
         if (!priority) {
-          const handle = await fs.open(join(location, name), "r");
-          try {
-            const header = Buffer.alloc(512);
-            const { bytesRead } = await handle.read(
-              header,
-              0,
-              header.length,
-              0,
-            );
-            const match =
-              /^\{"dashboardVersion":1,"id":"[^"]+","capturedAt":"[^"]+","trigger":"([^"]+)","hasError":(true|false)/.exec(
-                header.toString("utf8", 0, bytesRead),
+          const cached = priorityCache.get(name);
+          if (
+            cached &&
+            cached.size === metadata.size &&
+            cached.mtimeMs === metadata.mtimeMs
+          ) {
+            priority = cached.priority;
+          } else {
+            const handle = await fs.open(join(location, name), "r");
+            try {
+              const header = Buffer.alloc(512);
+              const { bytesRead } = await handle.read(
+                header,
+                0,
+                header.length,
+                0,
               );
-            if (match)
-              priority = prioritySnapshot({
-                trigger: match[1],
-                hasError: match[2] === "true",
-              });
-          } finally {
-            await handle.close();
+              const match =
+                /^\{"dashboardVersion":1,"id":"[^"]+","capturedAt":"[^"]+","trigger":"([^"]+)","hasError":(true|false)/.exec(
+                  header.toString("utf8", 0, bytesRead),
+                );
+              if (match)
+                priority = prioritySnapshot({
+                  trigger: match[1],
+                  hasError: match[2] === "true",
+                });
+            } finally {
+              await handle.close();
+            }
+            priorityCache.set(name, {
+              size: metadata.size,
+              mtimeMs: metadata.mtimeMs,
+              priority,
+            });
           }
         }
         entries.set(id, {
@@ -111,7 +125,11 @@ async function createSnapshotQueue(
       total -= record.size;
     }
   }
-  await pruneRejected();
+  for (const name of priorityCache.keys()) {
+    const match = snapshotName.exec(name);
+    if (!match || !entries.has(match[1])) priorityCache.delete(name);
+  }
+  if (shouldPruneRejected) await pruneRejected();
   const reserved = new Set();
   // 재시작 후에도 FIFO를 유지하도록 단조 증가하는 기록 시각을 보존한다.
   let lastEnqueuedAt = Math.max(
@@ -177,12 +195,14 @@ async function createSnapshotQueue(
   async function pending({ fileBackedAbove = Infinity } = {}) {
     while (entries.size) {
       let selected;
+      const now = Date.now();
+      const effectivePriority = (entry) => entry.priority || now - entry.time >= 60000;
       // 전체 정렬 없이 우선순위와 FIFO 순서에 맞는 항목을 선택한다.
       for (const candidate of entries) {
         if (
           !selected ||
-          Number(candidate[1].priority) > Number(selected[1].priority) ||
-          (candidate[1].priority === selected[1].priority &&
+          Number(effectivePriority(candidate[1])) > Number(effectivePriority(selected[1])) ||
+          (effectivePriority(candidate[1]) === effectivePriority(selected[1]) &&
             candidate[1].time < selected[1].time)
         )
           selected = candidate;
@@ -223,11 +243,95 @@ async function createSnapshotQueue(
     }
     await pruneRejected();
   }
-  return { enqueue, pending, acknowledge, reject, size: () => entries.size };
+  return {
+    enqueue, pending, acknowledge, reject, size: () => entries.size,
+    // 일반 스냅샷을 저장할 여유가 생긴 뒤 복구 수집을 허용한다.
+    canRecover: () => writes < MAX_PENDING_WRITES &&
+      usedBytes < maxBytes - Math.min(Math.floor(maxBytes / 2), 256 * 1024 * 1024),
+  };
+}
+function isProcessAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM은 다른 권한의 활성 프로세스를 의미하므로 살아 있는 것으로 간주한다.
+    return error?.code !== "ESRCH";
+  }
+}
+
+async function tryBreakStaleLock(lockPath) {
+  const before = await fs.stat(lockPath).catch(() => null);
+  if (!before?.isFile()) return false;
+  const content = await fs.readFile(lockPath, "utf8").catch(() => null);
+  if (content === null) return false;
+  const trimmed = content.trim();
+  const pid = /^[0-9]+$/.test(trimmed) ? Number(trimmed) : NaN;
+  const staleByPid = Number.isSafeInteger(pid) && !isProcessAlive(pid);
+  const staleByAge = !Number.isSafeInteger(pid) && Date.now() - before.mtimeMs > 60000;
+  if (!staleByPid && !staleByAge) return false;
+  const after = await fs.stat(lockPath).catch(() => null);
+  if (!after || after.ino !== before.ino) return false;
+  await fs.unlink(lockPath).catch(() => {});
+  return true;
+}
+
+// 프로세스별 메모리 대신 디스크 상태를 잠금 안에서 다시 확인한다.
+async function createSnapshotQueue(directory, options = {}) {
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  const lockPath = join(directory, ".queue.lock");
+  let queue;
+  let lastCanRecover = true;
+  let lastCanRecoverCheckedAt = 0;
+  const priorityCache = new Map();
+  async function transaction(operation, { shouldPruneRejected = false } = {}) {
+    const deadline = Date.now() + 30000;
+    const ownerPath = join(directory, `${randomUUID()}.owner`);
+    await fs.writeFile(ownerPath, String(process.pid), { flag: "wx", mode: 0o600 });
+    try {
+      while (true) {
+        try {
+          await fs.link(ownerPath, lockPath);
+          break;
+        } catch (error) {
+          if (error.code !== "EEXIST") throw error;
+          // 살아 있는 소유자의 잠금은 강제로 해제하지 않으며 종료된 소유자의 stale lock만 복구한다.
+          if (await tryBreakStaleLock(lockPath)) continue;
+          if (Date.now() >= deadline) throw Error("Snapshot queue lock busy");
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+      try {
+        queue = await loadSnapshotQueue(directory, { ...options, priorityCache, shouldPruneRejected });
+        return await operation(queue);
+      } finally {
+        if (queue) {
+          lastCanRecover = queue.canRecover();
+          lastCanRecoverCheckedAt = Date.now();
+        }
+        await fs.unlink(lockPath).catch(() => {});
+      }
+    } finally {
+      await fs.rm(ownerPath, { force: true });
+    }
+  }
+  await transaction(() => {}, { shouldPruneRejected: true });
+  return {
+    enqueue: (snapshot) => transaction((current) => current.enqueue(snapshot)),
+    pending: (options) => transaction((current) => current.pending(options)),
+    acknowledge: (ids) => transaction((current) => current.acknowledge(ids)),
+    reject: (ids) => transaction((current) => current.reject(ids)),
+    size: () => queue.size(),
+    // 포화 직후에는 불필요한 전체 재수집을 억제하고, 일정 주기가 지나면 다른 호스트의 공간 확보 여부를 재확인한다.
+    canRecover: () =>
+      lastCanRecover || Date.now() - lastCanRecoverCheckedAt >= 15000,
+  };
 }
 async function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
   const queues = new Map();
   const openedQueues = new Map();
+  const idToScope = new Map();
   const scopeKey = () => snapshotQueueScope(session, getWorkspaceScope());
   function open(scope) {
     if (!queues.has(scope)) {
@@ -249,27 +353,55 @@ async function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
     // 이벤트 발생 당시 작업 공간에 스냅샷을 귀속한다.
     bindCapture() {
       const scope = scopeKey();
-      return async (snapshot) => (await open(scope)).enqueue(snapshot);
+      return async (snapshot) => {
+        await (await open(scope)).enqueue(snapshot);
+        if (snapshot?.id) idToScope.set(snapshot.id, scope);
+      };
     },
     async pending(options) {
-      await open(scopeKey());
-      for (const queue of await allQueues()) {
-        const items = await queue.pending(options);
-        if (items.length) return items;
-      }
-      return [];
+      // 이전 작업 공간은 다시 선택될 때만 전송한다.
+      const scope = scopeKey();
+      const items = await (await open(scope)).pending(options);
+      for (const item of items)
+        if (item?.id) idToScope.set(item.id, scope);
+      return scope === scopeKey() ? items : [];
     },
     async acknowledge(ids) {
-      for (const queue of await allQueues()) await queue.acknowledge(ids);
+      if (!ids?.length) return;
+      const byScope = new Map();
+      const unknown = [];
+      for (const id of ids) {
+        const scope = idToScope.get(id);
+        if (scope && queues.has(scope)) {
+          if (!byScope.has(scope)) byScope.set(scope, []);
+          byScope.get(scope).push(id);
+        } else unknown.push(id);
+      }
+      for (const [scope, scopedIds] of byScope)
+        await (await open(scope)).acknowledge(scopedIds);
+      if (unknown.length)
+        for (const queue of await allQueues()) await queue.acknowledge(unknown);
+      for (const id of ids) idToScope.delete(id);
     },
     async reject(ids) {
-      for (const queue of await allQueues()) await queue.reject(ids);
+      if (!ids?.length) return;
+      const byScope = new Map();
+      const unknown = [];
+      for (const id of ids) {
+        const scope = idToScope.get(id);
+        if (scope && queues.has(scope)) {
+          if (!byScope.has(scope)) byScope.set(scope, []);
+          byScope.get(scope).push(id);
+        } else unknown.push(id);
+      }
+      for (const [scope, scopedIds] of byScope)
+        await (await open(scope)).reject(scopedIds);
+      if (unknown.length)
+        for (const queue of await allQueues()) await queue.reject(unknown);
+      for (const id of ids) idToScope.delete(id);
     },
-    size: () =>
-      [...openedQueues.values()].reduce(
-        (total, queue) => total + queue.size(),
-        0,
-      ),
+    canRecover: () => openedQueues.get(scopeKey())?.canRecover() ?? true,
+    size: () => openedQueues.get(scopeKey())?.size() ?? 0,
   };
 }
 module.exports = {

@@ -103,7 +103,7 @@ export async function checkAnalysisModels({
   };
   const result = {
     analysis: await resolve(analysisModel, true),
-    verification: await resolve(verificationModel, false),
+    ...(verificationModel ? { verification: await resolve(verificationModel, false) } : {}),
   };
   const contextLength = catalog.find(
     (item) => item.id === verificationModel,

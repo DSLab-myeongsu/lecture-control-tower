@@ -78,6 +78,7 @@ export function initializeBackground({
     await storage.remove([
       "pendingQuestion",
       "replyCount",
+      "notifiedReplyCount",
       "capture",
       "editorLaunch",
     ]);
@@ -146,13 +147,57 @@ export function initializeBackground({
       clock() - cache.checkedAt < refreshIntervalMs
     );
   }
+  function derivePostSurveyPath(surveyPath) {
+    if (typeof surveyPath !== "string") return undefined;
+    const match = surveyPath.match(
+      /^\/surveys\/(data-intelligence|ai-agents|chatgpt)\/survey$/,
+    );
+    return match ? `/surveys/${match[1]}/evaluation` : undefined;
+  }
+  function resolvePostSurveyPath(session) {
+    return session.postSurveyPath ?? derivePostSurveyPath(session.surveyPath);
+  }
   function sessionView(session) {
+    const postSurveyPath = resolvePostSurveyPath(session);
     return {
       connected: true,
       online: session.seatId.startsWith("online-"),
       seatNumber: session.seatNumber ?? Number(session.seatId.split("-")[1]),
-      surveyPending: Boolean(session.surveyPath && !session.surveyDismissed),
+      surveyPending: Boolean(
+        session.surveyPath &&
+          !session.surveyDismissed &&
+          !session.surveyCompleted,
+      ),
+      surveyAvailable: Boolean(session.surveyPath),
+      surveyCompleted: Boolean(session.surveyCompleted),
+      postSurveyAvailable: Boolean(postSurveyPath),
+      postSurveyCompleted: Boolean(session.postSurveyCompleted),
     };
+  }
+  // 제출 식별자로 실제 저장 여부만 확인한다. 설문 응답 내용은 조회하지 않는다.
+  async function refreshSurveyCompletion(session) {
+    let changed = false;
+    for (const [path, idKey, completedKey] of [
+      [session.surveyPath, "surveySubmissionId", "surveyCompleted"],
+      [resolvePostSurveyPath(session), "postSurveySubmissionId", "postSurveyCompleted"],
+    ]) {
+      if (!path || !session[idKey] || session[completedKey]) continue;
+      try {
+        const url = new URL(path + "/status", session.serverUrl);
+        if (url.origin !== new URL(session.serverUrl).origin) continue;
+        url.searchParams.set("submission_id", session[idKey]);
+        const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
+        if (response.ok && (await response.json()).completed === true) {
+          session[completedKey] = true;
+          changed = true;
+        }
+      } catch { /* 다음 상태 갱신에서 다시 확인한다. */ }
+    }
+    if (changed) await recoveryStorage.set({ session });
+  }
+  function newSurveySubmissionId() {
+    return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
+      .replaceAll("+", "-").replaceAll("/", "_");
   }
   async function refresh(
     session,
@@ -160,6 +205,7 @@ export function initializeBackground({
     allowPending = false,
     useCache = false,
   ) {
+    await refreshSurveyCompletion(session);
     const view = sessionView(session);
     let state;
     try {
@@ -194,11 +240,20 @@ export function initializeBackground({
       };
     }
     const { replyCount = 0 } = await storage.get("replyCount");
-    if (state.questionReplyCount > replyCount)
-      await chrome.action.setBadgeText({
-        text: String(Math.min(state.questionReplyCount - replyCount, 99)),
-      });
-    const result = { ...view, seatNumber: state.seatNumber, state };
+    const unreadReplyCount = Math.max(0, state.questionReplyCount - replyCount);
+    await chrome.action.setBadgeText({ text: unreadReplyCount ? String(Math.min(unreadReplyCount, 99)) : "" });
+    // 조회 여부와 별도로 알림 중복을 방지한다.
+    const { notifiedReplyCount = replyCount } = await storage.get("notifiedReplyCount");
+    if (state.questionReplyCount > notifiedReplyCount && chrome.notifications) {
+      try {
+        await chrome.notifications.create("lecture-reply", {
+          type: "basic", iconUrl: chrome.runtime.getURL("notification.png"),
+          title: "Application Name", message: "질문에 대한 새 답변이 도착했습니다.",
+        });
+        await storage.set({ notifiedReplyCount: state.questionReplyCount });
+      } catch { /* 알림 실패가 상태 조회를 중단하지 않도록 처리 */ }
+    }
+    const result = { ...view, seatNumber: state.seatNumber, state, unreadReplyCount };
     if (!readQuestions) return result;
     try {
       if (
@@ -227,8 +282,7 @@ export function initializeBackground({
           throw error;
         }
       }
-      await storage.set({ replyCount: state.questionReplyCount });
-      await chrome.action.setBadgeText({ text: "" });
+
     } catch (error) {
       if (!allowPending) throw error;
       // 질문 이력 조회 실패로 좌석 등록 성공을 취소하지 않는다.
@@ -412,11 +466,17 @@ export function initializeBackground({
         sessionToken: result.sessionToken,
         paired: false,
         surveyPath: result.surveyPath,
+        postSurveyPath:
+          result.postSurveyPath ??
+          result.evaluationPath ??
+          derivePostSurveyPath(result.surveyPath),
+        surveyCompleted: false,
+        postSurveyCompleted: false,
       };
       // 접속 코드가 아닌 실행 단위 세션만 신뢰된 확장 컨텍스트에 보존한다.
       await recoveryStorage.set({ session });
       await recoveryStorage.remove("pendingRegistration");
-      await storage.set({ replyCount: 0 });
+      await storage.set({ replyCount: 0, notifiedReplyCount: 0 });
       await ensureAlarm();
     }
     if (!session) {
@@ -425,23 +485,55 @@ export function initializeBackground({
         : { connected: false };
     }
     if (type === "survey-open" || type === "survey-skip") {
-      if (session.surveyPath && !session.surveyDismissed) {
-        if (type === "survey-open") {
-          const current = await refresh(session);
-          const url = new URL(session.surveyPath, session.serverUrl);
-          if (
-            url.origin !== new URL(session.serverUrl).origin ||
-            !/^\/surveys\/(data-intelligence|ai-agents|chatgpt)\/survey$/.test(
-              url.pathname,
-            )
+      if (type === "survey-open") {
+        if (!session.surveyPath)
+          throw Error("강의 전 설문조사 주소가 설정되지 않았습니다.");
+        if (session.surveyCompleted)
+          throw Error("이미 강의 전 설문조사에 참여했습니다.");
+        const current = await refresh(session, true, true);
+        if (session.surveyCompleted) return current;
+        const url = new URL(session.surveyPath, session.serverUrl);
+        if (
+          url.origin !== new URL(session.serverUrl).origin ||
+          !/^\/surveys\/(data-intelligence|ai-agents|chatgpt)\/survey$/.test(
+            url.pathname,
           )
-            throw Error("설문조사 주소가 올바르지 않습니다.");
-          url.searchParams.set("seat", String(current.seatNumber));
-          await chrome.tabs.create({ url: url.href, active: true });
-        }
+        )
+          throw Error("설문조사 주소가 올바르지 않습니다.");
+        url.searchParams.set("seat", String(current.seatNumber ?? session.seatNumber));
+        session.surveySubmissionId ??= newSurveySubmissionId();
+        url.searchParams.set("submission_id", session.surveySubmissionId);
+        await recoveryStorage.set({ session });
+        await chrome.tabs.create({ url: url.href, active: true });
+        session.surveyDismissed = true;
+        await recoveryStorage.set({ session });
+      } else if (session.surveyPath && !session.surveyDismissed) {
         session.surveyDismissed = true;
         await recoveryStorage.set({ session });
       }
+      return refresh(session);
+    }
+    if (type === "post-survey-open") {
+      const postSurveyPath = resolvePostSurveyPath(session);
+      if (!postSurveyPath)
+        throw Error("강의 후 설문조사 주소가 설정되지 않았습니다.");
+      if (session.postSurveyCompleted)
+        throw Error("이미 강의 후 설문조사에 참여했습니다.");
+      const current = await refresh(session);
+      if (session.postSurveyCompleted) return current;
+      const url = new URL(postSurveyPath, session.serverUrl);
+      if (
+        url.origin !== new URL(session.serverUrl).origin ||
+        !/^\/surveys\/(data-intelligence|ai-agents|chatgpt)\/evaluation$/.test(
+          url.pathname,
+        )
+      )
+        throw Error("강의 후 설문조사 주소가 올바르지 않습니다.");
+      url.searchParams.set("seat", String(current.seatNumber));
+      session.postSurveySubmissionId ??= newSurveySubmissionId();
+      url.searchParams.set("submission_id", session.postSurveySubmissionId);
+      await recoveryStorage.set({ session });
+      await chrome.tabs.create({ url: url.href, active: true });
       return refresh(session);
     }
     if (["capture", "read-capture", "remove-capture"].includes(type)) {
@@ -636,6 +728,15 @@ export function initializeBackground({
       );
       await storage.remove(["pendingQuestion", ...(image ? ["capture"] : [])]);
       const result = await refresh(session);
+      return result;
+    }
+    if (type === "questions-read") {
+      const result = await refresh(session);
+      if (Array.isArray(result.questions)) {
+        await storage.set({ replyCount: result.state.questionReplyCount });
+        await chrome.action.setBadgeText({ text: "" });
+        result.unreadReplyCount = 0;
+      }
       return result;
     }
     return refresh(

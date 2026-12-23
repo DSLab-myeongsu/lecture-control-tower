@@ -743,24 +743,21 @@ test("supplement preserves empty targeted diagnostic observations and reports bo
 
 test("configuration evidence refuses legacy or wrong-file scope", async () => {
   for (const data of [
-    { python: { defaultInterpreterPath: ".venv/bin/python" } },
+    { editor: { tabSize: 4 } },
     {
       scope: "file",
       file: "other.py",
-      python: { defaultInterpreterPath: ".venv/bin/python" },
+      editor: { tabSize: 4 },
     },
     {
       scope: "unscoped",
       file: null,
-      python: { defaultInterpreterPath: ".venv/bin/python" },
+      editor: { tabSize: 4 },
     },
   ]) {
     const estimate = {
       ...candidate,
-      evidence: [
-        ...candidate.evidence,
-        { id: "T1", quote: ".venv/bin/python" },
-      ],
+      evidence: [...candidate.evidence, { id: "T1", quote: '"tabSize":4' }],
     };
     const { result, requests } = await runCandidate({
       estimate,

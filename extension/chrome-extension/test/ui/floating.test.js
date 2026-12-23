@@ -10,6 +10,10 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
       this.attributes = {};
       this.listeners = {};
       this.style = {};
+      this.classes = new Set();
+      this.classList = {
+        toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name),
+      };
     }
     append(...children) {
       this.children.push(...children);
@@ -53,9 +57,14 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
     "assistant.webp",
   );
   const host = document.documentElement.children[0];
-  const [panel, launcher] = host.shadow.children;
+  const [panel, launcher, backdrop] = host.shadow.children;
   const frame = panel.children[1];
-  frame.contentWindow = {};
+  const sentMessages = [];
+  frame.contentWindow = {
+    postMessage(message, origin) {
+      sentMessages.push({ message, origin });
+    },
+  };
   const status = panel.children[0].children[2];
   const report = (connectionStatus) =>
     messageListener({
@@ -63,6 +72,25 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
       source: frame.contentWindow,
       data: { connectionStatus },
     });
+  const reportQuestions = (questionsExpanded, origin = "chrome-extension://test") =>
+    messageListener({ origin, source: frame.contentWindow, data: { questionsExpanded } });
+  reportQuestions(true, "https://example.com");
+  assert.equal(panel.classes.has("questions-expanded"), false);
+  assert.equal(backdrop.hidden, true);
+  reportQuestions(true);
+  assert.equal(panel.classes.has("questions-expanded"), true);
+  assert.equal(backdrop.hidden, true);
+  launcher.listeners.click();
+  assert.equal(backdrop.hidden, false);
+  backdrop.listeners.click();
+  assert.deepEqual(sentMessages, [
+    { message: { closeModal: true }, origin: "chrome-extension://test" },
+  ]);
+  panel.children[0].children[1].listeners.click();
+  assert.equal(backdrop.hidden, true);
+  reportQuestions(false);
+  assert.equal(panel.classes.has("questions-expanded"), false);
+  assert.equal(backdrop.hidden, true);
   report("온라인 1번");
   assert.equal(status.attributes["data-connected"], "true");
   report("온라인 1번 · 확인 중");

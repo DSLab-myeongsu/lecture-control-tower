@@ -95,3 +95,35 @@ test("partial workspace replacement keeps unchanged root paths without resurrect
   );
   assert.deepEqual(view.projectFiles, []);
 });
+
+test("initial recovery retains the complete tree across partial events and removes deleted paths", () => {
+  const events = [
+    snapshot(1, { projectFiles: ["keep.py", "gone.py"] }),
+    snapshot(2, { projectTruncated: true, removedPaths: ["gone.py"] }),
+    snapshot(3, { projectTruncated: true, projectFiles: ["new.py"] }),
+  ];
+  const current = events.reduce(mergeProjectSnapshot, undefined);
+  assert.equal(current.id, "3");
+  assert.deepEqual(current.projectFiles.sort(), ["keep.py", "new.py"]);
+  assert.equal(current.projectFileOrigins["keep.py"], "1");
+});
+
+test("structure-free partial event retains project references and updates live data", () => {
+  const previous = mergeProjectSnapshot(undefined, snapshot(1, { projectFiles: ["a.py"], projectFolders: ["src"] }));
+  const next = mergeProjectSnapshot(previous, snapshot(2, { projectTruncated: true }));
+  assert.equal(next.id, "2");
+  assert.equal(next.projectFiles, previous.projectFiles);
+  assert.equal(next.projectFileOrigins, previous.projectFileOrigins);
+  assert.equal(next.projectFileObservedAt, previous.projectFileObservedAt);
+});
+
+test("acknowledged unchanged project retains paths and their origins", () => {
+  const first = mergeProjectSnapshot(undefined, snapshot(1, {
+    projectFiles: ["a.py"], projectFolders: ["folder"],
+  }));
+  const next = mergeProjectSnapshot(first, snapshot(2, { projectUnchanged: true }));
+  assert.deepEqual(next.projectFiles, ["a.py"]);
+  assert.deepEqual(next.projectFolders, ["folder"]);
+  assert.equal(next.projectFileOrigins["a.py"], "1");
+  assert.equal(next.id, "2");
+});

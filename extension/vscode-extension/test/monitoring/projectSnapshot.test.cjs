@@ -143,16 +143,16 @@ test("dashboard rejects closed source without reliable event timestamps", async 
   collector.dispose();
 });
 
-test("raw search limit remains partial after excluded paths are filtered and cached", async () => {
+test("dashboard search has no path count limit and excludes protected paths", async () => {
   const state = setup();
   state.vscode.workspace.createFileSystemWatcher = () => ({ dispose() {} });
   let searches = 0;
   state.vscode.workspace.findFiles = async (_include, _exclude, limit) => {
     searches++;
-    assert.equal(limit, 2001);
+    assert.equal(limit, undefined);
     return [
       state.doc.uri,
-      ...Array.from({ length: limit - 1 }, (_, index) =>
+      ...Array.from({ length: 2500 }, (_, index) =>
         state.uri(`/lab/token-${index}.txt`),
       ),
     ];
@@ -163,12 +163,14 @@ test("raw search limit remains partial after excluded paths are filtered and cac
     await waitFor(() => collector.pending().length);
     const first = collector.pending()[0];
     assert.deepEqual(Array.from(first.projectFiles), ["main.py"]);
-    assert.equal(first.projectTruncated, true);
+    assert.equal(first.projectTruncated, false);
     await collector.acknowledge([first.id]);
 
     state.events.save(state.doc);
     await waitFor(() => collector.pending().length);
-    assert.equal(collector.pending()[0].projectTruncated, true);
+    assert.equal(collector.pending()[0].projectTruncated, false);
+    assert.equal(collector.pending()[0].projectUnchanged, true);
+    assert.equal(collector.pending()[0].projectFiles.length, 0);
     assert.equal(searches, 1);
   } finally {
     await collector.dispose();

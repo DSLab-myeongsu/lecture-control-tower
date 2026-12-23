@@ -38,11 +38,25 @@ export type WorkFileCache = Record<string, WorkFileEntry> & {
   [projectMembership]?: ProjectMembership;
 };
 
-function latestRemovalAt(cache: WorkFileCache, file: string) {
+// 경로의 조상만 조회하여 삭제 이력 전체를 순회하지 않는다.
+export function latestPathRemovalAt(
+  removals: ReadonlyMap<string, string> | undefined,
+  file: string,
+) {
   let latest = "";
-  for (const [path, time] of cache[removalVersions] ?? [])
-    if (time > latest && isRemovedPath(file, [path])) latest = time;
+  let path = file;
+  while (path) {
+    const removedAt = removals?.get(path) ?? "";
+    if (removedAt > latest) latest = removedAt;
+    const separator = path.lastIndexOf("/");
+    if (separator < 0) break;
+    path = path.slice(0, separator);
+  }
   return latest;
+}
+
+function latestRemovalAt(cache: WorkFileCache, file: string) {
+  return latestPathRemovalAt(cache[removalVersions], file);
 }
 
 function findEntry(cache: WorkFileCache, file: string) {
@@ -78,7 +92,13 @@ export function mergeWorkFiles(
   let next = cache;
   if (scope !== previousScope) next = { ...next, [workspaceScope]: scope };
   const oldMembership = cache[projectMembership];
-  const members = new Map(oldMembership?.files);
+  // 구조 정보가 없는 이벤트에서는 기존 경로 인덱스를 재사용한다.
+  let members: ReadonlyMap<string, string> = oldMembership?.files ?? new Map<string, string>();
+  let mutableMembers: Map<string, string> | undefined;
+  function editMembers() {
+    if (!mutableMembers) members = mutableMembers = new Map(members);
+    return mutableMembers;
+  }
   let completeAt = oldMembership?.completeAt ?? "";
   let completeFiles = oldMembership?.completeFiles ?? new Set<string>();
   let membershipChanged = false;
@@ -93,7 +113,7 @@ export function mergeWorkFiles(
     );
     for (const file of members.keys())
       if (!sameWorkspacePath(file, previousScope.roots, scope.roots))
-        members.delete(file);
+        editMembers().delete(file);
     completeAt = "";
     completeFiles = new Set<string>();
     membershipChanged = true;
@@ -109,6 +129,7 @@ export function mergeWorkFiles(
   if (
     snapshot.projectFiles &&
     snapshot.projectTruncated !== true &&
+    !snapshot.projectUnchanged &&
     snapshot.capturedAt >= completeAt
   ) {
     const listed = new Set(snapshot.projectFiles);
@@ -126,26 +147,28 @@ export function mergeWorkFiles(
       membershipChanged = true;
     }
   }
-  for (const [file, at] of members)
-    if (
-      removals.some(
-        ({ path, removedAt }) => at <= removedAt && isRemovedPath(file, [path]),
-      )
-    ) {
-      members.delete(file);
-      membershipChanged = true;
+  // 삭제 경로 인덱스로 파일별 조상만 확인한다.
+  const removalIndex = new Map<string, string>();
+  for (const { path, removedAt } of removals)
+    if ((removalIndex.get(path) ?? "") < removedAt)
+      removalIndex.set(path, removedAt);
+  if (removalIndex.size) {
+    for (const [file, at] of members) {
+      const removedAt = latestPathRemovalAt(removalIndex, file);
+      if (removedAt && at <= removedAt) {
+        editMembers().delete(file);
+        membershipChanged = true;
+      }
     }
+  }
   if (snapshot.capturedAt >= completeAt) {
     for (const file of snapshot.projectFiles ?? [])
       if (
         (members.get(file) ?? "") < snapshot.capturedAt &&
         latestRemovalAt(next, file) <= snapshot.capturedAt &&
-        !removals.some(
-          ({ path, removedAt }) =>
-            removedAt > snapshot.capturedAt && isRemovedPath(file, [path]),
-        )
+        latestPathRemovalAt(removalIndex, file) <= snapshot.capturedAt
       ) {
-        members.set(file, snapshot.capturedAt);
+        editMembers().set(file, snapshot.capturedAt);
         membershipChanged = true;
       }
   }
@@ -161,18 +184,30 @@ export function mergeWorkFiles(
     next = { ...next, [removalVersions]: versions };
   }
   // 삭제 또는 이름 변경된 폴더의 하위 파일만 제거하고 나머지 조회 내용은 유지한다.
-  for (const [file, entry] of Object.entries(next)) {
+  if (removals.length) {
+    for (const [file, entry] of Object.entries(next)) {
     if (
-      removals.some(
-        ({ path, removedAt }) =>
-          entry.observedAt <= removedAt && isRemovedPath(file, [path]),
-      )
+      latestPathRemovalAt(removalIndex, file) >= entry.observedAt
     ) {
       if (next === cache) next = { ...cache };
       delete next[file];
     }
   }
 
+  }
+
+  // 한 스냅샷의 파일 변경은 하나의 복사본에 반영한다.
+  function writeEntry(file: string, entry: WorkFileEntry) {
+    if (next === cache) next = { ...cache };
+    Object.defineProperty(next, file, {
+      value: entry,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  const listedProjectFiles = new Set(snapshot.projectFiles);
   function put(file: string, source?: Source, notebook?: NotebookSnapshot) {
     // 최신 완전 탐색에 없던 경로는 뒤늦게 도착한 본문으로 복원하지 않는다.
     if (snapshot.capturedAt < completeAt && !completeFiles.has(file)) return;
@@ -180,28 +215,25 @@ export function mergeWorkFiles(
     if (
       removedAt > snapshot.capturedAt ||
       (removedAt === snapshot.capturedAt &&
-        !snapshot.projectFiles?.includes(file))
+        !listedProjectFiles.has(file))
     )
       return;
     const previous = findEntry(next, file);
     if (previous && previous.observedAt > snapshot.capturedAt) return;
     if (notebook && isIncompleteNotebook(notebook)) {
       // 읽기 실패는 실제 빈 셀이나 정상적인 수집량 제한과 구별한다.
-      next = {
-        ...next,
-        [file]: {
-          ...previous,
-          file,
-          snapshotId: snapshot.id,
-          observedAt: snapshot.capturedAt,
-          notebook:
-            previous?.notebook ?? (previous?.source ? undefined : notebook),
-          full: previous?.full ?? false,
-          requested: previous?.requested ?? false,
-          stale: true,
-          refresh: previous?.requested ?? false,
-        },
-      };
+      writeEntry(file, {
+        ...previous,
+        file,
+        snapshotId: snapshot.id,
+        observedAt: snapshot.capturedAt,
+        notebook:
+          previous?.notebook ?? (previous?.source ? undefined : notebook),
+        full: previous?.full ?? false,
+        requested: previous?.requested ?? false,
+        stale: true,
+        refresh: previous?.requested ?? false,
+      });
       return;
     }
 
@@ -231,15 +263,13 @@ export function mergeWorkFiles(
     ) {
       // 동일 내용은 재사용하되 뒤늦게 도착한 과거 이벤트를 구별할 수 있도록 시간을 기록한다.
       if (previous.observedAt < snapshot.capturedAt)
-        next = {
-          ...next,
-          [file]: {
-            ...previous,
-            observedAt: snapshot.capturedAt,
-            stale: false,
-            snapshotId: previous.refresh ? previous.snapshotId : snapshot.id,
-          },
-        };
+        writeEntry(file, {
+          ...previous,
+          observedAt: snapshot.capturedAt,
+          // 전체 조회가 완료되기 전에는 이전 본문의 갱신 상태를 유지한다.
+          stale: previous.refresh ? previous.stale : false,
+          snapshotId: previous.refresh ? previous.snapshotId : snapshot.id,
+        });
       return;
     }
 
@@ -259,7 +289,8 @@ export function mergeWorkFiles(
       notebook: retainFull ? previous.notebook : notebook,
       full: Boolean(previous?.full || (previous?.requested && completeSource)),
       requested: previous?.requested ?? false,
-      stale: false,
+      // 이전 전체 본문을 유지하는 동안 최신 내용으로 표시하지 않는다.
+      stale: Boolean(retainFull && (changed || explicitlyChanged)),
       refresh: Boolean(
         previous?.requested &&
         !completeSource &&
@@ -269,7 +300,7 @@ export function mergeWorkFiles(
       lastChangeCollectorId: previous?.lastChangeCollectorId,
       lastChangeRevision: previous?.lastChangeRevision,
     };
-    next = { ...next, [file]: entry };
+    writeEntry(file, entry);
   }
 
   for (const source of snapshot.sources) put(source.file, source);
@@ -293,22 +324,19 @@ export function mergeWorkFiles(
       previous.observedAt > snapshot.capturedAt
     )
       continue;
-    next = {
-      ...next,
-      [file]: {
-        ...previous,
-        lastChangeCollectorId: snapshot.collectorGenerationId,
-        lastChangeRevision: revision,
-        ...(!provided.has(file)
-          ? {
-              snapshotId: snapshot.id,
-              observedAt: snapshot.capturedAt,
-              stale: true,
-              refresh: previous.requested,
-            }
-          : {}),
-      },
-    };
+    writeEntry(file, {
+      ...previous,
+      lastChangeCollectorId: snapshot.collectorGenerationId,
+      lastChangeRevision: revision,
+      ...(!provided.has(file)
+        ? {
+            snapshotId: snapshot.id,
+            observedAt: snapshot.capturedAt,
+            stale: true,
+            refresh: previous.requested,
+          }
+        : {}),
+    });
   }
 
   // 구버전 확장 또는 변경 경로 정보가 없는 저장 이벤트에도 대응한다.
@@ -321,25 +349,23 @@ export function mergeWorkFiles(
   ) {
     const previous = findEntry(next, triggerFile);
     if (previous && previous.observedAt <= snapshot.capturedAt)
-      next = {
-        ...next,
-        [triggerFile]: {
-          ...previous,
-          snapshotId: snapshot.id,
-          observedAt: snapshot.capturedAt,
-          stale: true,
-          refresh: previous.requested,
-        },
-      };
+      writeEntry(triggerFile, {
+        ...previous,
+        snapshotId: snapshot.id,
+        observedAt: snapshot.capturedAt,
+        stale: true,
+        refresh: previous.requested,
+      });
   }
   return next;
 }
 
-export function requestWorkFile(
+function prepareWorkFile(
   cache: WorkFileCache,
   file: string,
   snapshot: WorkSnapshot,
-): WorkFileCache {
+  hasProjectFile: (file: string) => boolean,
+): WorkFileEntry | undefined {
   const previous = findEntry(cache, file);
   const listedInCurrentEvidence =
     snapshot.sources.some((source) => source.file === file) ||
@@ -363,65 +389,106 @@ export function requestWorkFile(
     observedAt < membership.completeAt &&
     !membership.completeFiles.has(file)
   )
-    return cache;
+    return undefined;
   const removedAt = latestRemovalAt(cache, file);
   if (
     removedAt > observedAt ||
-    (removedAt === observedAt && !snapshot.projectFiles?.includes(file))
+    (removedAt === observedAt && !hasProjectFile(file))
   )
-    return cache;
-  if (previous?.full && !previous.refresh && !previous.stale) return cache;
+    return undefined;
+  if (previous?.full && !previous.refresh && !previous.stale) return undefined;
+  // 이미 완전한 미리보기는 최초 전체 조회에 포함하되 다시 전송하지 않는다.
+  if (previous?.source && !previous.source.truncated && previous.source.startLine === 1 && !previous.stale && !previous.refresh && !/\.ipynb$/i.test(file))
+    return { ...previous, requested: true, full: true, refresh: false };
   const origin = snapshot.projectFileOrigins;
   const authorizationSnapshotId = listedInCurrentEvidence
     ? snapshot.id
     : origin && Object.hasOwn(origin, file)
       ? origin[file]
-      : snapshot.projectFiles?.includes(file)
+      : hasProjectFile(file)
         ? snapshot.id
         : (previous?.snapshotId ?? snapshot.id);
 
   return {
-    ...cache,
-    [file]: {
-      ...previous,
-      file,
-      snapshotId: authorizationSnapshotId,
-      observedAt:
-        previous && previous.observedAt > observedAt
-          ? previous.observedAt
-          : observedAt,
-      full: previous?.full ?? false,
-      requested: true,
-      refresh: true,
-    },
+    ...previous,
+    file,
+    snapshotId: authorizationSnapshotId,
+    observedAt:
+      previous && previous.observedAt > observedAt
+        ? previous.observedAt
+        : observedAt,
+    full: previous?.full ?? false,
+    requested: true,
+    refresh: true,
   };
+}
+
+export function requestWorkFile(
+  cache: WorkFileCache,
+  file: string,
+  snapshot: WorkSnapshot,
+): WorkFileCache {
+  const entry = prepareWorkFile(cache, file, snapshot, (path) =>
+    snapshot.projectFiles?.includes(path) ?? false,
+  );
+  return entry ? { ...cache, [file]: entry } : cache;
+}
+
+// 최초 조회 및 신규 경로를 예약할 때 캐시는 한 번만 복사한다.
+export function requestProjectFiles(
+  cache: WorkFileCache,
+  snapshot: WorkSnapshot,
+): WorkFileCache {
+  const projectFiles = new Set(snapshot.projectFiles);
+  let next = cache;
+  for (const file of projectFiles) {
+    if (findEntry(next, file)?.requested) continue;
+    const entry = prepareWorkFile(next, file, snapshot, (path) => projectFiles.has(path));
+    if (!entry) continue;
+    if (next === cache) next = { ...cache };
+    Object.defineProperty(next, file, {
+      value: entry,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return next;
+}
+
+export type WorkFileCompletion = {
+  request: WorkFileEntry;
+  result: { source?: Source; notebook?: NotebookSnapshot };
+};
+
+// 동시에 완료된 파일은 캐시 복사 한 번으로 반영한다.
+export function completeWorkFiles(
+  cache: WorkFileCache,
+  completions: readonly WorkFileCompletion[],
+): WorkFileCache {
+  let next = cache;
+  for (const { request, result } of completions) {
+    const current = findEntry(next, request.file);
+    // 이전 버전의 응답은 현재 파일을 덮어쓰지 않는다.
+    if (!current?.refresh || current.snapshotId !== request.snapshotId ||
+        current.previewVersion !== request.previewVersion) continue;
+    if (next === cache) next = { ...cache };
+    Object.defineProperty(next, request.file, {
+      value: {
+        ...current, ...result, full: true, stale: false, refresh: false,
+        previewVersion: result.source?.contentVersion ??
+          result.notebook?.contentVersion ?? request.previewVersion,
+      },
+      enumerable: true, configurable: true, writable: true,
+    });
+  }
+  return next;
 }
 
 export function completeWorkFile(
   cache: WorkFileCache,
   request: WorkFileEntry,
-  result: { source?: Source; notebook?: NotebookSnapshot },
+  result: WorkFileCompletion["result"],
 ): WorkFileCache {
-  // 늦게 도착한 이전 이벤트의 응답은 새 파일 버전을 덮어쓰지 않는다.
-  const current = findEntry(cache, request.file);
-  if (
-    !current?.refresh ||
-    current.snapshotId !== request.snapshotId ||
-    current.previewVersion !== request.previewVersion
-  )
-    return cache;
-  return {
-    ...cache,
-    [request.file]: {
-      ...current,
-      ...result,
-      full: true,
-      stale: false,
-      refresh: false,
-      previewVersion:
-        result.source?.contentVersion ??
-        result.notebook?.contentVersion ??
-        request.previewVersion,
-    },
-  };
+  return completeWorkFiles(cache, [{ request, result }]);
 }

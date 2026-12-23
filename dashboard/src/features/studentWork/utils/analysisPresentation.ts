@@ -38,7 +38,7 @@ export function getAnalysisPresentation(
 
   return {
     kind: "unavailable",
-    cause: "원인 추정 불가",
+    cause: result.reasoning === "현재 수강생의 실습 상황을 다시 확인해 주세요." ? result.reasoning : "원인 추정 불가",
     additionalData,
     emptyMessage,
   };

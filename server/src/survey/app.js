@@ -135,8 +135,8 @@ function seatsCsv(course, groups, surveyQuestions, day) {
   ];
   for (const group of groups) {
     const sources = [
-      ["사전 설문", group.survey, surveyQuestions],
-      ["강의평가", group.evaluation, evaluationQuestions(course)],
+      ["강의 전 설문", group.survey, surveyQuestions],
+      ["강의 후 설문", group.evaluation, evaluationQuestions(course)],
     ];
     for (const [label, rows, questions] of sources) {
       for (const [index, [timestamp, answers]] of rows.entries()) {
@@ -206,7 +206,7 @@ export function handleSurvey({
     );
   const closedEvaluation = () =>
     message(
-      "강의평가 접수가 마감되었습니다",
+      "강의 후 설문 접수가 마감되었습니다",
       "강의에 참여해 주셔서 감사합니다.",
       403,
     );
@@ -251,7 +251,7 @@ export function handleSurvey({
     if (validSeat(seat)) answers.seat = seat;
     else if (evaluation)
       return send(
-        views.evaluationEntry(course, seat.slice(0, SEAT_LIMIT), true),
+        views.evaluationEntry(course, seat.slice(0, SEAT_LIMIT), true, submissionId),
         400,
       );
     else {
@@ -300,7 +300,7 @@ export function handleSurvey({
       if (!evaluation && surveyRound !== currentSurveyRound(db, course.slug))
         return message(
           "설문이 초기화되었습니다",
-          "강의 안내에서 사전 설문을 다시 열어 주세요.",
+          "강의 안내에서 강의 전 설문을 다시 열어 주세요.",
           409,
         );
       const timestamp = kstNow();
@@ -323,17 +323,25 @@ export function handleSurvey({
   }
 
   function publicRoute() {
+    const validSubmissionId = (value) => /^[A-Za-z0-9_-]{32}$/.test(value ?? "");
+    const requestedId = params.get("submission_id");
+    if (method !== "POST" && ["survey/status", "evaluation/status"].includes(route)) {
+      if (!validSubmissionId(requestedId)) return send("{}", 400, "application/json");
+      const table = route === "survey/status" ? "responses" : "evaluations";
+      const completed = Boolean(db.prepare(`SELECT 1 FROM ${table} WHERE submission_id = ? AND course = ?`).get(requestedId, course.slug));
+      return send(JSON.stringify({ completed }), 200, "application/json");
+    }
     if (method === "POST") {
       if (route === "evaluation/start") {
         const seat = (form.seat ?? "").trim();
         if (!evaluationIsOpen(db, course.slug)) return closedEvaluation();
         if (!validSeat(seat))
           return send(
-            views.evaluationEntry(course, seat.slice(0, SEAT_LIMIT), true),
+            views.evaluationEntry(course, seat.slice(0, SEAT_LIMIT), true, validSubmissionId(form.submission_id) ? form.submission_id : ""),
             400,
           );
         return send(
-          views.surveyPage(course, newSubmissionId(), { seat }, [], {
+          views.surveyPage(course, validSubmissionId(form.submission_id) ? form.submission_id : newSubmissionId(), { seat }, [], {
             evaluation: true,
           }),
         );
@@ -350,7 +358,7 @@ export function handleSurvey({
       return send(
         views.surveyPage(
           course,
-          newSubmissionId(),
+          validSubmissionId(requestedId) ? requestedId : newSubmissionId(),
           validSeat(seat) ? { seat } : {},
           [],
           { surveyRound: currentSurveyRound(db, course.slug) },
@@ -359,7 +367,7 @@ export function handleSurvey({
     }
     if (route === "evaluation")
       return evaluationIsOpen(db, course.slug)
-        ? send(views.evaluationEntry(course))
+        ? send(views.evaluationEntry(course, validSeat(params.get("seat") ?? "") ? params.get("seat") : "", false, validSubmissionId(requestedId) ? requestedId : ""))
         : closedEvaluation();
     if (route === "thanks" || route === "evaluation/thanks")
       return send(views.thanks(course, route === "evaluation/thanks"));
@@ -390,7 +398,7 @@ export function handleSurvey({
         if (form.reset_version !== String(activeRound))
           return message(
             "초기화 요청을 다시 확인해 주세요",
-            "사전 설문 응답 현황에서 다시 시도해 주세요.",
+            "강의 전 설문 응답 현황에서 다시 시도해 주세요.",
             409,
           );
         db.prepare(

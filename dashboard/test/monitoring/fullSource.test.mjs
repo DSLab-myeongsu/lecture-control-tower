@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fetchFullSource } from "../../src/features/studentWork/utils/fullSource.ts";
+import { fetchFullSource, SourceReadError } from "../../src/features/studentWork/utils/fullSource.ts";
 
 const version = "a".repeat(64);
 const scope = { seatId: "seat-1", sessionId: "session" };
@@ -86,6 +86,15 @@ test("malformed notebook refresh rejects instead of replacing existing notebook 
       fetchFullSource(scope, notebookEntry, new AbortController().signal),
       /Notebook/,
     );
+    t.mock.restoreAll();
+  }
+});
+
+test("HTTP failures distinguish invalid requests from temporary unavailability", async (t) => {
+  for (const status of [400, 404, 409, 429, 503]) {
+    t.mock.method(globalThis, "fetch", async () => new Response(null, { status }));
+    await assert.rejects(fetchFullSource(scope, entry, new AbortController().signal),
+      error => error instanceof SourceReadError && error.permanent === (status === 400));
     t.mock.restoreAll();
   }
 });

@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Lecture Control Tower</title>
+    <title>Application Name</title>
     <link rel="stylesheet" href="./src/popup.css" />
   </head>
   <body>
     <header>
       <div class="brand">
         <img src="/assistant.webp" alt="" width="36" height="36" />
-        <strong>Lecture Control Tower</strong>
+        <strong>Application Name</strong>
       </div>
       <span id="connection" role="status">미접속</span>
     </header>
@@ -51,7 +51,7 @@
         </form>
       </section>
       <section id="survey" class="feature-card" hidden>
-        <h2>강의 사전 설문조사</h2>
+        <h2>강의 전 설문조사</h2>
         <p>강의 시작 전 설문조사에 참여해 주세요.</p>
         <button id="survey-open" type="button">설문조사 참여</button>
         <button id="survey-skip" class="secondary" type="button">
@@ -139,8 +139,17 @@
             <p id="screen-status" role="status"></p>
           </div>
           <form id="question">
-            <label for="text">조교에게 질문</label
-            ><textarea
+            <div class="field-heading">
+              <label for="text">조교에게 질문</label>
+              <button
+                id="expand-question"
+                type="button"
+                class="secondary expand-btn"
+              >
+                크게 작성
+              </button>
+            </div>
+            <textarea
               id="text"
               rows="4"
               maxlength="1000"
@@ -155,7 +164,16 @@
           </form>
         </div>
         <section class="feature-card">
-          <h2>교수님에게 질문</h2>
+          <div class="card-heading">
+            <h2>강사에게 질문</h2>
+            <button
+              id="expand-professor-question"
+              type="button"
+              class="secondary expand-btn"
+            >
+              크게 작성
+            </button>
+          </div>
           <form id="professor-question">
             <label for="professor-text">질문 내용</label>
             <textarea
@@ -165,12 +183,23 @@
               required
               placeholder="질문 내용을 입력하세요."
             ></textarea>
-            <button type="submit">교수님에게 질문 보내기</button>
+            <button type="submit">강사에게 질문 보내기</button>
           </form>
         </section>
+        <section id="survey-panel" class="feature-card" hidden>
+          <h2>설문조사</h2>
+          <p id="survey-status" class="survey-status" role="status"></p>
+          <div class="survey-actions">
+            <button id="pre-survey-open" type="button" class="secondary">
+              강의 전 설문조사 참여
+            </button>
+            <button id="post-survey-open" type="button" class="secondary">
+              강의 후 설문조사 참여
+            </button>
+          </div>
+        </section>
         <section class="feature-card">
-          <h2>내 질문 및 답변</h2>
-          <div id="questions"></div>
+          <button id="open-questions" type="button" class="secondary">질의응답</button>
         </section>
       </section>
       <section id="instructor" class="feature-card" hidden>
@@ -184,6 +213,32 @@
         <button id="disconnect" class="secondary">연결 해제</button>
       </div>
       <p id="message" role="status" aria-live="polite"></p>
+      <dialog id="questions-dialog" aria-labelledby="questions-title">
+        <div class="questions-heading">
+          <h2 id="questions-title">내 질문 및 답변</h2>
+          <button id="close-questions" type="button" class="secondary">닫기</button>
+        </div>
+        <div id="questions"></div>
+      </dialog>
+      <dialog id="compose-dialog" aria-labelledby="compose-title">
+        <div class="questions-heading">
+          <h2 id="compose-title">질문 작성</h2>
+          <button id="close-compose" type="button" class="secondary">닫기</button>
+        </div>
+        <form id="compose-form">
+          <textarea
+            id="compose-text"
+            rows="10"
+            maxlength="1000"
+            placeholder="질문 내용을 입력하세요."
+          ></textarea>
+          <p id="compose-count" class="compose-count" aria-live="polite">
+            0 / 1000
+          </p>
+          <img id="compose-capture-preview" alt="첨부 화면" hidden />
+          <button id="compose-submit" type="submit">질문 보내기</button>
+        </form>
+      </dialog>
     </main>
     <script type="module" src="./src/popup.js"></script>
   </body>

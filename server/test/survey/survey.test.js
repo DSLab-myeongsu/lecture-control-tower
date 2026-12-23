@@ -173,3 +173,19 @@ test("evaluation intake, report, seat results and CSV retain validation and esca
   );
   assert.equal(request("/evaluation").status, 200);
 });
+
+test("extension survey completion requires a stored submission for each phase", (context) => {
+  const { request, course } = fixture(context);
+  const preId = "a".repeat(32);
+  const postId = "b".repeat(32);
+  const status = (phase, id) => JSON.parse(request(`/${phase}/status?submission_id=${id}`).body.toString()).completed;
+  const prePage = request(`/survey?seat=12&submission_id=${preId}`);
+  assert.equal(status("survey", preId), false);
+  assert.equal(request("/survey", { form: answersFrom(prePage, course.questions) }).status, 303);
+  assert.equal(status("survey", preId), true);
+  assert.equal(status("evaluation", postId), false);
+  const postPage = request("/evaluation/start", { form: { seat: "12", submission_id: postId } });
+  assert.equal(request("/evaluation", { form: answersFrom(postPage, evaluationQuestions(course)) }).status, 303);
+  assert.equal(status("evaluation", postId), true);
+  assert.equal(status("evaluation", preId), false);
+});

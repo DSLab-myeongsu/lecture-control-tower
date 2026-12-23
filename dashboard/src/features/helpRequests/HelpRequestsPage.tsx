@@ -330,7 +330,7 @@ export default function HelpRequestsPage({
                       request.captureSnapshotId) && (
                       <button
                         type="button"
-                        className="help-snapshot-button"
+                        className="lct-help-work-button"
                         onClick={() =>
                           onShowWork(
                             request.seatId,
@@ -338,7 +338,7 @@ export default function HelpRequestsPage({
                           )
                         }
                       >
-                        실습 보기
+                        <Monitor size={16} aria-hidden="true" /> 실습 보기
                       </button>
                     )}
                   {!isArchive && (

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { GraduationCap, MessageSquare, Send } from "lucide-react";
+import { Presentation, MessageSquare, Send } from "lucide-react";
 import { dashboardMutation } from "../../shared/dashboardEvents";
 import type { OnlineQuestion } from "../../shared/types/dashboard";
 import "./onlineQuestions.css";
@@ -36,11 +36,9 @@ function QuestionCard({
     <article className="lct-card lct-question-card">
       <div className="lct-question-meta">
         <strong>
-          {question.anonymous
-            ? "익명"
-            : (question.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
-              question.seatNumber +
-              "번"}
+          {(question.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
+            question.seatNumber +
+            "번"}
         </strong>
         <time dateTime={question.askedAt}>
           {new Date(question.askedAt).toLocaleString("ko-KR")}
@@ -58,7 +56,7 @@ function QuestionCard({
       {question.answeredAt ? (
         <div className="lct-question-answer">
           <strong>
-            {question.kind === "professor" ? "교수님 답변" : "조교 답변"}
+            {question.kind === "professor" ? "강사 답변" : "조교 답변"}
           </strong>
           <p>{question.answer}</p>
           <time dateTime={question.answeredAt}>
@@ -122,7 +120,7 @@ export default function OnlineQuestionsPage({
   connected: boolean;
 }) {
   const [filter, setFilter] = useState<"all" | "pending" | "answered">("all");
-  const Icon = professor ? GraduationCap : MessageSquare;
+  const Icon = professor ? Presentation : MessageSquare;
   const pendingCount = questions.filter(
     (question) => !question.answeredAt,
   ).length;
@@ -141,10 +139,10 @@ export default function OnlineQuestionsPage({
             <Icon size={23} />
           </span>
           <div>
-            <h2>{professor ? "교수님 질문" : "실습 질문"}</h2>
+            <h2>{professor ? "강사 질문" : "실습 질문"}</h2>
             <p>
               {professor
-                ? "강의 내용과 업무 적용에 관한 질문이에요. 익명 질문은 좌석을 표시하지 않아요."
+                ? "수강생이 강사에게 보낸 질문을 확인하고 답변할 수 있습니다."
                 : "온라인 수강생의 실습 질문에 답변해 주세요."}
             </p>
           </div>
@@ -186,7 +184,7 @@ export default function OnlineQuestionsPage({
           <span>
             {filter === "all"
               ? professor
-                ? "교수님께 보낸 질문은 여기에 모여요."
+                ? "강사에게 보낸 질문은 여기에 모여요."
                 : "현장과 온라인 수강생의 실습 질문이 여기에 모여요."
               : "전체 탭에서 다른 질문을 확인해 보세요."}
           </span>

@@ -9,6 +9,22 @@ import {
 import { parseSavedNotebook } from "./savedNotebook.ts";
 import type { WorkFileEntry } from "./workFileCache";
 
+export class SourceReadError extends Error {
+  readonly permanent: boolean;
+  constructor(status: number) {
+    super("파일을 조회할 수 없습니다.");
+    this.permanent = status === 400 || status === 422;
+  }
+}
+
+// 전체 줄 배열을 추가로 생성하지 않고 줄 수를 계산한다.
+function countLines(content: string) {
+  let lines = 1;
+  for (let index = 0; index < content.length; index++)
+    if (content.charCodeAt(index) === 10) lines++;
+  return lines;
+}
+
 interface SourceChunk {
   file: string;
   format: "text" | "notebook";
@@ -45,7 +61,7 @@ export async function fetchFullSource(
       cache: "no-store",
       signal: dashboardReadSignal(signal, LIVE_SOURCE_TIMEOUT_MS),
     });
-    if (!response.ok) throw Error("파일을 조회할 수 없습니다.");
+    if (!response.ok) throw new SourceReadError(response.status);
     const chunk: SourceChunk = await response.json();
     if (
       chunk.file !== entry.file ||
@@ -88,7 +104,7 @@ export async function fetchFullSource(
           file: entry.file,
           content,
           startLine: 1,
-          totalLines: content.split("\n").length,
+          totalLines: countLines(content),
           truncated: false,
           contentVersion,
         },

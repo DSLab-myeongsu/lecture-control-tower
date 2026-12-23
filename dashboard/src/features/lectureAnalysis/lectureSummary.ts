@@ -48,7 +48,7 @@ export function summarizeLecture(
         : Math.floor(seconds / 60) + "분 " + (seconds % 60) + "초",
     ],
     ["실습 질문", practiceCount + "건"],
-    ["교수님 질문", professorCount + "건"],
+    ["강사 질문", professorCount + "건"],
   ];
   const topics = new Map<string, number>();
   for (const question of onlineQuestions) {
@@ -64,7 +64,7 @@ export function summarizeLecture(
     .slice(0, 10);
   const pending = waiting.map(
     (question) =>
-      (question.kind === "professor" ? "교수님" : "실습") +
+      (question.kind === "professor" ? "강사" : "실습") +
       " · " +
       question.text,
   );

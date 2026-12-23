@@ -392,3 +392,12 @@ test("snapshot normalization preserves a valid collector generation and remains 
     undefined,
   );
 });
+
+ test("project paths and change records are not capped at 2000", async () => {
+  const { normalizeWorkSnapshot } = await import("../../src/repositories/studentTelemetry.js");
+  const { randomUUID } = await import("node:crypto");
+  const projectFiles = Array.from({ length: 2500 }, (_, index) => `file-${index}.py`);
+  const result = normalizeWorkSnapshot({ dashboardVersion: 1, id: randomUUID(), capturedAt: new Date().toISOString(), trigger: "file_saved", projectFiles, changedFiles: projectFiles.map((file, index) => ({ file, revision: index + 1 })) });
+  assert.deepEqual(result.projectFiles, projectFiles);
+  assert.equal(result.changedFiles.length, 2500);
+});

@@ -8,7 +8,7 @@ test("empty run has no wait-time or recurring topics", () => {
     ["지원 완료", "0 / 0건"],
     ["평균 대기 시간", "—"],
     ["실습 질문", "0건"],
-    ["교수님 질문", "0건"],
+    ["강사 질문", "0건"],
   ]);
   assert.deepEqual(summary.frequent, []);
   assert.deepEqual(summary.pending, []);
@@ -38,7 +38,7 @@ test("summary excludes cancelled calls, counts only started calls for wait time,
     ["지원 완료", "1 / 3건"],
     ["평균 대기 시간", "0분 40초"],
     ["실습 질문", "2건"],
-    ["교수님 질문", "1건"],
+    ["강사 질문", "1건"],
   ]);
   assert.equal(summary.errorRelatedCount, 1);
   assert.equal(summary.startedCount, 2);

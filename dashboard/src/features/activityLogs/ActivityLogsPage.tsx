@@ -287,7 +287,11 @@ export default function ActivityLogsPage({
                     {log.seatId.startsWith("online-") ? "온라인 " : ""}
                     {log.seatNumber}번
                   </td>
-                  <td className="lct-log-detail">{log.detail || "—"}</td>
+                  <td className="lct-log-detail">
+                    <div className="lct-log-detail-scroll">
+                      {log.detail || "—"}
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>

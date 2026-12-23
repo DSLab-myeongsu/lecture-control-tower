@@ -655,13 +655,6 @@ function normalizeDashboardSnapshot(input) {
       ? {
           environment: {
             version: input.environment.version.slice(0, 32),
-            interpreter:
-              typeof input.environment.interpreter === "string"
-                ? input.environment.interpreter
-                    .split(/[\\/]/)
-                    .pop()
-                    .slice(0, 80)
-                : "확인 불가",
           },
         }
       : {}),
@@ -682,12 +675,12 @@ function normalizeDashboardSnapshot(input) {
     triggerFile: safePath(input.triggerFile),
     activeFile: safePath(input.activeFile),
     openEditorFiles: paths(input.openEditorFiles, 100),
-    projectFiles: paths(input.projectFiles, 2001, safePath),
-    projectFolders: paths(input.projectFolders, 2000, safePath),
-    removedPaths: paths(input.removedPaths, 2000, safePath),
+    projectFiles: paths(input.projectFiles, Infinity, safePath),
+    projectFolders: paths(input.projectFolders, Infinity, safePath),
+    removedPaths: paths(input.removedPaths, Infinity, safePath),
     ...(Array.isArray(input.pathRemovals)
       ? {
-          pathRemovals: limited(input.pathRemovals, 2000).flatMap((item) => {
+          pathRemovals: limited(input.pathRemovals, Infinity).flatMap((item) => {
             const path = safePath(item.path),
               removedAt = time(item.removedAt);
             return path && removedAt && removedAt <= time(input.capturedAt)
@@ -699,13 +692,14 @@ function normalizeDashboardSnapshot(input) {
     ...(occurrenceId(input.collectorGenerationId)
       ? { collectorGenerationId: input.collectorGenerationId }
       : {}),
-    changedFiles: limited(input.changedFiles, 2000).flatMap((item) => {
+    changedFiles: limited(input.changedFiles, Infinity).flatMap((item) => {
       const file = safePath(item.file);
       return file && Number.isSafeInteger(item.revision) && item.revision > 0
         ? [{ file, revision: item.revision }]
         : [];
     }),
     projectTruncated: input.projectTruncated === true,
+    ...(input.projectUnchanged === true ? { projectUnchanged: true } : {}),
     projectScanStartedAt: time(input.projectScanStartedAt),
     projectScanCompletedAt: time(input.projectScanCompletedAt),
     ...(Array.isArray(input.workspaceRoots) &&

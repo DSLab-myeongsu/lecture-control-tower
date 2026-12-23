@@ -292,6 +292,50 @@ test("workspace changes bind pending captures to the original queue without mixi
   );
   assert.equal((await oldQueue.pending())[0].id, first.id);
   assert.equal((await newQueue.pending())[0].id, second.id);
-  await queue.acknowledge([first.id]);
   assert.equal((await queue.pending())[0].id, second.id);
+  await queue.acknowledge([second.id]);
+  assert.deepEqual(await queue.pending(), []);
+  folders = ["file:///first"];
+  assert.equal((await queue.pending())[0].id, first.id);
+  await queue.acknowledge([first.id]);
+});
+
+ test("concurrent queue handles preserve both writes and refresh acknowledgements", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "lct-concurrent-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const [firstQueue, secondQueue] = await Promise.all([createSnapshotQueue(root), createSnapshotQueue(root)]);
+  const first = { id: randomUUID() }, second = { id: randomUUID() };
+  await Promise.all([firstQueue.enqueue(first), secondQueue.enqueue(second)]);
+  await firstQueue.acknowledge([first.id]);
+  assert.deepEqual(await secondQueue.pending(), [second]);
+});
+
+test("stale lock owned by a dead process is recovered automatically", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "lct-stale-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await require("node:fs/promises").writeFile(
+    join(root, ".queue.lock"),
+    "99999999",
+    { mode: 0o600 },
+  );
+  const queue = await createSnapshotQueue(root);
+  const item = { id: randomUUID(), trigger: "connected" };
+  await queue.enqueue(item);
+  assert.equal((await queue.pending())[0].id, item.id);
+});
+
+test("canRecover reflects queue capacity after a transaction until cooldown elapses", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "lct-can-recover-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const queue = await createSnapshotQueue(root, { maxBytes: 400 });
+  assert.equal(queue.canRecover(), true);
+  const save = {
+    id: randomUUID(),
+    trigger: "help_requested",
+    source: "x".repeat(150),
+  };
+  await queue.enqueue(save);
+  assert.equal(queue.canRecover(), false);
+  await queue.acknowledge([save.id]);
+  assert.equal(queue.canRecover(), true);
 });

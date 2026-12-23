@@ -42,14 +42,14 @@ export default function SeminarAdminPage() {
               target="_blank"
               rel="noopener noreferrer"
             >
-              사전 설문
+              강의 전 설문
             </a>
             <a
               href={`/surveys/${slug}/evaluation`}
               target="_blank"
               rel="noopener noreferrer"
             >
-              강의평가
+              강의 후 설문
             </a>
           </span>
         ))}

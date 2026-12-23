@@ -430,6 +430,7 @@ export function createLectureServer({
     notify,
   });
   const handleAction = createSessionActions({
+    analyzeHelp: requestHandler.analyzeHelp,
     attachments,
     stunUrls,
     onlineQuestions,
@@ -506,6 +507,10 @@ export function createLectureServer({
     surveyPath:
       surveyEnabled && surveyCourse
         ? `/surveys/${surveyCourse}/survey`
+        : undefined,
+    postSurveyPath:
+      surveyEnabled && surveyCourse
+        ? `/surveys/${surveyCourse}/evaluation`
         : undefined,
   });
   const serveDashboard = createRemoteDashboardSite(dashboardDistDirectory);

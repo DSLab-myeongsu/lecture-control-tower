@@ -25,6 +25,7 @@ import {
   advertiseCapture,
   ticketFor,
   pair as pairEditor,
+  resumeEditor,
   editorBound,
   captureCommand,
   editorMatches,
@@ -37,6 +38,7 @@ const studentActions = new Set([
   "chrome/pair",
   "chrome/editor-ticket",
   "editor/pair",
+  "editor/resume",
   "chrome/state",
   "chrome/screen-share/request",
   "chrome/screen-share/dismiss",
@@ -82,6 +84,7 @@ const isUuid = (value) => typeof value === "string" && uuid.test(value);
 export function createActionRoutes({
   lectureSettings,
   surveyPath,
+  postSurveyPath,
   studentAccessCode,
   revokedClients = new Set(),
   agentTools,
@@ -311,6 +314,25 @@ export function createActionRoutes({
           broadcastStudents();
           sendJson(response, 200, {
             sessionToken: editorToken,
+            seatNumber: requestStudent.seatNumber,
+            workSharingAllowed: true,
+            aiAnalysisAllowed: requestStudent.floatingAi === true,
+            layoutGeneration: seatLayout.snapshot().generation,
+          });
+          return true;
+        }
+        if (action === "editor/resume") {
+          if (
+            chromeOrigin || !requestStudent.chromeOwner ||
+            requestStudent.floatingShare !== true ||
+            requestStudent.clientId !== headerClient || !isUuid(headerHost) ||
+            !resumeEditor(requestStudent, token, headerHost)
+          ) return fail(403, "편집기 세션이 만료되었습니다.", "SESSION_AUTH_FAILED");
+          agentTools?.cancel(requestStudent);
+          events.emit("work:changed", { seatId: requestStudent.seatId });
+          broadcastStudents();
+          sendJson(response, 200, {
+            sessionToken: token,
             seatNumber: requestStudent.seatNumber,
             workSharingAllowed: true,
             aiAnalysisAllowed: requestStudent.floatingAi === true,
@@ -911,6 +933,7 @@ export function createActionRoutes({
               ...result.data,
               ...lectureSettings?.get(),
               ...(surveyPath ? { surveyPath } : {}),
+              ...(postSurveyPath ? { postSurveyPath } : {}),
             }
           : result.data,
       );

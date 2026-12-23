@@ -77,6 +77,8 @@ export function buildFileTree(
   folders: string[] = [],
 ): FileTreeNode[] {
   const roots: FileTreeNode[] = [];
+  // 형제 노드의 선형 탐색 대신 경로별 인덱스를 사용한다.
+  const nodesByPath = new Map<string, FileTreeNode>();
   for (const file of [...folders.map((folder) => folder + "/"), ...files]) {
     let children = roots;
     let path = "";
@@ -85,12 +87,12 @@ export function buildFileTree(
     segments.forEach((name, index) => {
       path = path ? `${path}/${name}` : name;
       const isFolder = folderPath || index < segments.length - 1;
-      let node = children.find(
-        (item) => item.name === name && item.isFolder === isFolder,
-      );
+      const nodeKey = `${isFolder ? "folder" : "file"}:${path}`;
+      let node = nodesByPath.get(nodeKey);
       if (!node) {
         node = { name, path, children: [], isFolder };
         children.push(node);
+        nodesByPath.set(nodeKey, node);
       }
       children = node.children;
     });

@@ -19,6 +19,7 @@ function createHarness({
   developmentIdentity,
   pairing = {},
   trusted = false,
+  secrets,
 } = {}) {
   const requests = [];
   const errors = [];
@@ -93,7 +94,7 @@ function createHarness({
               headers: options.headers,
               packet: JSON.parse(options.body),
             });
-            const data = url.endsWith("/editor/pair")
+            const data = (url.endsWith("/editor/pair") || url.endsWith("/editor/resume"))
               ? {
                   workSharingAllowed: true,
                   sessionToken: TOKEN,
@@ -110,6 +111,7 @@ function createHarness({
   module.exports.activate({
     extensionMode: development ? 2 : 1,
     subscriptions: [],
+    secrets,
   });
   return {
     requests,
@@ -279,4 +281,26 @@ test("Ctrl+F5 uses the normal extension entrypoint without a fixed workspace", (
   assert.deepEqual(launch.configurations[0].args, [
     "--extensionDevelopmentPath=${workspaceFolder}",
   ]);
+});
+
+test("workspace host restart restores the editor token and explicit disconnect removes it", async () => {
+  const values = new Map();
+  const secrets = {
+    get: async (key) => values.get(key),
+    store: async (key, value) => values.set(key, value),
+    delete: async (key) => values.delete(key),
+  };
+  const original = createHarness({ secrets });
+  await new Promise(setImmediate);
+  await original.pair();
+  await original.deactivate();
+  assert.equal(original.requests.length, 1);
+  const restored = createHarness({ secrets });
+  await new Promise(setImmediate);
+  assert.equal(restored.requests[0].url, SERVER + "/api/student/editor/resume");
+  assert.equal(restored.requests[0].headers.Authorization, "Bearer " + TOKEN);
+  assert.notEqual(restored.requests[0].headers["X-LCT-Host-Id"], original.requests[0].headers["X-LCT-Host-Id"]);
+  await restored.commands.get("lectureControl.disconnect")();
+  assert.equal(values.size, 0);
+  await restored.deactivate();
 });

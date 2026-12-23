@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, Eye, Info, Loader2, Sparkles } from "lucide-react";
+import {
+  AlertCircle,
+  Eye,
+  Info,
+  Loader2,
+  Sparkles,
+  Wrench,
+  Search,
+  Clock,
+} from "lucide-react";
 import type { WorkSnapshot } from "../../../shared/types/dashboard";
 import { runAnalysisJob } from "../utils/analysisJobTransport";
 import { getAnalysisPresentation } from "../utils/analysisPresentation";
@@ -8,8 +17,10 @@ interface AnalysisResult {
   snapshotId: string;
   analysisId?: string;
   analyzedAt?: string;
+  errorType?: string;
   estimatedCause: string | null;
   reasoning: string;
+  solution?: string;
   additionalData: string[];
   truncated: boolean;
   validationStatus?: string;
@@ -243,7 +254,7 @@ export default function ErrorAnalysisPanel({
   const unavailableMessage = !allowed
     ? "이 작업 상태는 외부 AI 분석 공유에 동의하지 않았습니다."
     : !canDiagnose && !hasExistingResult
-      ? "현재 오류가 발생한 최신 작업 상태에서만 진단할 수 있습니다."
+      ? "현재 실습 상태에 오류가 있을 때만 진단할 수 있습니다."
       : !configured && !hasExistingResult
         ? "서버에 OpenRouter API 키와 모델을 설정하세요."
         : "";
@@ -445,8 +456,8 @@ export default function ErrorAnalysisPanel({
                     <>
                       <strong>오류 원인 분석 중</strong>
                       <p>
-                        오류 이벤트 관련 정보와 동적으로 선택한 Tool의 현재 조회
-                        결과를 분석하고 있습니다.
+                        진단 시작 시 확보한 작업 정보와 동적으로 선택한 Tool의
+                        현재 조회 결과를 분석하고 있습니다.
                       </p>
                     </>
                   )}
@@ -464,19 +475,59 @@ export default function ErrorAnalysisPanel({
                 className={`lct-ai-result lct-ai-result--${presentation.kind}`}
                 aria-live="polite"
               >
+                <div className="lct-ai-result-header">
+                  <span className="lct-ai-result-type">
+                    <AlertCircle size={15} aria-hidden="true" />
+                    {presentation.kind === "estimated"
+                      ? ((
+                          {
+                            syntax: "문법 오류",
+                            type: "타입 오류",
+                            reference: "참조 오류",
+                            dependency: "의존성 오류",
+                            configuration: "설정 오류",
+                            io: "입출력 오류",
+                            permission: "권한 오류",
+                            network: "네트워크 오류",
+                            resource: "자원 오류",
+                            logic: "논리 오류",
+                            runtime: "실행 오류",
+                            unknown: "미분류",
+                          } as Record<string, string>
+                        )[visibleResult?.errorType ?? "unknown"] ?? "미분류")
+                      : "원인 추정 불가"}
+                  </span>
+                  {visibleResult?.analyzedAt &&
+                    Number.isFinite(Date.parse(visibleResult.analyzedAt)) && (
+                      <time dateTime={visibleResult.analyzedAt}>
+                        <Clock size={14} aria-hidden="true" />
+                        {new Date(visibleResult.analyzedAt).toLocaleString(
+                          "ko-KR",
+                        )}
+                      </time>
+                    )}
+                </div>
                 <dl className="lct-ai-summary">
                   <div className="lct-ai-cause">
-                    <dt>추정 오류 원인</dt>
+                    <dt>
+                      <Search size={16} aria-hidden="true" /> 추정 오류 원인
+                    </dt>
                     <dd>{presentation.cause}</dd>
                   </div>
                   {presentation.kind === "estimated" ? (
                     <div className="lct-ai-detail">
-                      <dt>추정 근거</dt>
-                      <dd>{presentation.reasoning}</dd>
+                      <dt>
+                        <Wrench size={16} aria-hidden="true" /> 해결 방법
+                      </dt>
+                      <dd>
+                        {visibleResult?.solution || presentation.reasoning}
+                      </dd>
                     </div>
                   ) : (
                     <div className="lct-ai-detail">
-                      <dt>추가 필요 데이터</dt>
+                      <dt>
+                        <Info size={16} aria-hidden="true" /> 추가 필요 데이터
+                      </dt>
                       <dd>
                         {presentation.additionalData.length > 0 ? (
                           <ul>

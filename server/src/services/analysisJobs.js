@@ -16,8 +16,7 @@ export function createAnalysisJobs({ now = Date.now } = {}) {
       if (job.result && now() - job.completedAt >= RETENTION_MS) {
         job.discard();
         jobs.delete(id);
-      } else if (!job.result && now() - job.lastSeen >= LEASE_MS) {
-        job.controller.abort();
+
       }
     }
   }
@@ -51,7 +50,7 @@ export function createAnalysisJobs({ now = Date.now } = {}) {
   function cancel(id) {
     const job = get(id, { touch: false });
     if (!job) return false;
-    job.controller.abort();
+    if (!job.result) return true;
     job.discard();
     // 완료 후 취소하더라도 승인 토큰과 결과를 다시 제공하지 않는다.
     job.result = { status: 409, body: { error: "AI 분석이 취소되었습니다." } };

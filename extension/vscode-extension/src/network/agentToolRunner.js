@@ -63,9 +63,14 @@ async function runAgentTool(
             ok: false,
             error: "Tool result exceeds size limit; request a narrower range.",
           };
-  } catch {
+  } catch (error) {
+    const permanent =
+      !executionSignal.aborted &&
+      error?.permanent === true &&
+      error.code === "UNSUPPORTED_FILE";
     result = {
       ok: false,
+      ...(permanent ? { permanent: true, code: "UNSUPPORTED_FILE" } : {}),
       error: executionSignal.aborted
         ? "Student tool execution timed out or was cancelled."
         : "Tool unavailable, invalid arguments, or workspace access denied.",

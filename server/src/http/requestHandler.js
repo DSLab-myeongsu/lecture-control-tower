@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { findAnalysisEvent } from "../repositories/studentTelemetry.js";
+
 import { validTokenLimit } from "../repositories/analysisSettings.js";
 import { createHash } from "node:crypto";
 import { readJson, sendJson, RequestBodyError } from "./json.js";
@@ -80,7 +80,64 @@ export function createRequestHandler({
   notify = () => {},
 }) {
   let activeAnalyses = 0;
-  let activeDetailReads = 0;
+  // 스냅샷 동기화와 전체 파일 조회의 동시 조회 슬롯을 분리하여 경합(HTTP 429)을 방지한다.
+  function createReadLimiter(globalLimit = 4, seatLimit = 2) {
+    let active = 0;
+    const bySeat = new Map();
+    return {
+      acquire(seatId) {
+        const seatReads = bySeat.get(seatId) ?? 0;
+        if (active >= globalLimit || seatReads >= seatLimit) return false;
+        active++;
+        bySeat.set(seatId, seatReads + 1);
+        return true;
+      },
+      release(seatId) {
+        active--;
+        const remaining = (bySeat.get(seatId) ?? 1) - 1;
+        if (remaining) bySeat.set(seatId, remaining);
+        else bySeat.delete(seatId);
+      },
+    };
+  }
+  const detailReadLimiter = createReadLimiter(4, 2);
+  const liveSourceReadLimiter = createReadLimiter(4, 2);
+  // 불변 스냅샷별 허용 파일 경로를 캐시해 전체 파일·청크 조회 시 반복 디스크 파싱을 줄인다.
+  const MAX_ALLOWED_FILE_CACHE = 64;
+  const allowedFilesCache = new Map();
+  async function getAllowedFilesForSnapshot(student, snapshotId) {
+    const key = `${student.seatId}:${student.telemetrySessionId}:${snapshotId}`;
+    const cached = allowedFilesCache.get(key);
+    if (cached) {
+      allowedFilesCache.delete(key);
+      allowedFilesCache.set(key, cached);
+      return cached;
+    }
+    const snapshot = JSON.parse(
+      (await telemetryStore.loadDashboardWork(student, snapshotId)).toString(
+        "utf8",
+      ),
+    );
+    const allowed = new Set();
+    for (const file of snapshot.projectFiles ?? []) allowed.add(file);
+    for (const source of snapshot.sources ?? [])
+      if (source?.file) allowed.add(source.file);
+    for (const notebook of snapshot.notebooks ?? [])
+      if (notebook?.file) allowed.add(notebook.file);
+    if (snapshot.triggerFile) allowed.add(snapshot.triggerFile);
+    if (snapshot.activeFile) allowed.add(snapshot.activeFile);
+    for (const file of snapshot.openEditorFiles ?? []) allowed.add(file);
+    for (const item of snapshot.changedFiles ?? [])
+      if (item?.file) allowed.add(item.file);
+    for (const item of snapshot.diagnostics ?? [])
+      if (item?.file) allowed.add(item.file);
+    if (allowedFilesCache.size >= MAX_ALLOWED_FILE_CACHE) {
+      const oldestKey = allowedFilesCache.keys().next().value;
+      allowedFilesCache.delete(oldestKey);
+    }
+    allowedFilesCache.set(key, allowed);
+    return allowed;
+  }
   const analysisJobs = createAnalysisJobs();
   const handler = async (
     request,
@@ -148,13 +205,12 @@ export function createRequestHandler({
               : workSnapshots.some((item) => item.id === snapshotId))
           )
             return sendJson(response, 404, { error: "Snapshot not found" });
-          if (activeDetailReads >= 2) {
+          if (!detailReadLimiter.acquire(student.seatId)) {
             response.setHeader("Retry-After", "2");
             return sendJson(response, 429, {
               error: "Snapshot read capacity busy",
             });
           }
-          activeDetailReads++;
           try {
             const bytes = await telemetryStore.loadDashboardWork(
               student,
@@ -175,7 +231,7 @@ export function createRequestHandler({
             });
             return;
           } finally {
-            activeDetailReads--;
+            detailReadLimiter.release(student.seatId);
           }
         }
         const aiAccess = {
@@ -197,6 +253,17 @@ export function createRequestHandler({
               snapshotId: liveWorkspaceSnapshotId(student),
             }
           : undefined;
+        let syncStartCursor = 0;
+        for (let index = syncEvents.length - 1; index >= 0; index--) {
+          const event = syncEvents[index];
+          if (
+            event?.hasCompleteProject === true &&
+            (!student?.floating || isLiveWorkspaceSnapshot(student, event))
+          ) {
+            syncStartCursor = index;
+            break;
+          }
+        }
         // 스냅샷은 ID 단위로 불변이며 AI 상태도 버전에 포함한다.
         const etag =
           '"' +
@@ -221,6 +288,7 @@ export function createRequestHandler({
           sessionId: student?.telemetrySessionId ?? null,
           items: workSnapshots,
           syncCursor: syncEvents.length,
+          syncStartCursor,
           liveWorkspace,
           ...aiAccess,
         });
@@ -274,7 +342,7 @@ export function createRequestHandler({
           });
         if (
           !file ||
-          file.length > 1024 ||
+          file.length > 512 ||
           !Number.isSafeInteger(startLine) ||
           startLine < 1 ||
           (full &&
@@ -283,33 +351,21 @@ export function createRequestHandler({
               (offset > 0 && !/^[a-f0-9]{64}$/.test(version ?? ""))))
         )
           return sendJson(response, 400, { error: "Invalid source request" });
-        if (activeDetailReads >= 2)
+        if (!liveSourceReadLimiter.acquire(seatId)) {
+          response.setHeader("Retry-After", "2");
           return sendJson(response, 429, {
             error: "Snapshot read capacity busy",
           });
-        activeDetailReads++;
+        }
         const controller = new AbortController();
         const abort = () => controller.abort();
         response.once("close", abort);
         try {
-          const snapshot = JSON.parse(
-            (
-              await telemetryStore.loadDashboardWork(student, snapshotId)
-            ).toString("utf8"),
+          const allowedFiles = await getAllowedFilesForSnapshot(
+            student,
+            snapshotId,
           );
-          if (
-            !(
-              snapshot.projectFiles?.includes(file) ||
-              snapshot.sources?.some((source) => source.file === file) ||
-              snapshot.notebooks?.some((notebook) => notebook.file === file) ||
-              snapshot.triggerFile === file ||
-              snapshot.activeFile === file ||
-              snapshot.openEditorFiles?.includes(file) ||
-              snapshot.changedFiles?.some((item) => item.file === file) ||
-              snapshot.diagnostics?.some((item) => item.file === file)
-            ) ||
-            !canSend()
-          )
+          if (!allowedFiles.has(file) || !canSend())
             return sendJson(response, 404, { error: "File not available" });
           const result = await agentTools.invoke(
             student,
@@ -328,10 +384,20 @@ export function createRequestHandler({
             { purpose: "dashboard", signal: controller.signal },
           );
           if (response.destroyed) return;
-          if (!result?.ok || !canSend())
+          if (!canSend())
             return sendJson(response, 409, {
               error: "파일을 조회할 수 없습니다.",
             });
+          if (!result?.ok) {
+            if (result?.permanent === true && result.code === "UNSUPPORTED_FILE")
+              return sendJson(response, 422, {
+                error: "읽을 수 없는 파일입니다.",
+                code: result.code,
+              });
+            return sendJson(response, 409, {
+              error: "파일을 조회할 수 없습니다.",
+            });
+          }
           return sendJson(response, 200, result.data);
         } catch {
           if (!response.destroyed)
@@ -341,7 +407,7 @@ export function createRequestHandler({
         } finally {
           response.removeListener("close", abort);
           controller.abort();
-          activeDetailReads--;
+          liveSourceReadLimiter.release(seatId);
         }
       }
       if (request.method === "GET" && path === "/api/health") {
@@ -550,8 +616,7 @@ export function createRequestHandler({
         if (diagnosableSnapshotId(student) !== snapshotId)
           return sendJson(response, 409, {
             code: "NO_CURRENT_ERROR",
-            error:
-              "현재 오류가 발생한 최신 작업 상태에서만 진단할 수 있습니다.",
+            error: "현재 실습 상태를 다시 확인해 주세요.",
           });
         if (!errorAnalyzer.configured)
           return sendJson(response, 503, {
@@ -570,32 +635,16 @@ export function createRequestHandler({
             error: "AI 분석이 진행 중입니다. 잠시 후 다시 시도하세요.",
           });
         const sessionId = student.telemetrySessionId;
-        // 같은 오류가 미해결이면 이후 저장본 대신 해당 오류 이벤트의 근거를 사용한다.
-
+        // 진단 요청 시점에 서버가 확보한 현재 작업 상태를 기준으로 고정한다.
         const errorEvidenceAt = student.telemetry?.errorEvidenceAt;
         const analysisTargetId = student.telemetry?.analysisTargetId;
-        const legacyRecovery =
-          analysisTargetId === undefined &&
-          student.workSnapshots.some(
-            (item) =>
-              item.trigger === "error_resolved" &&
-              (!errorEvidenceAt || item.capturedAt >= errorEvidenceAt),
-          );
-        const eventMetadata =
-          (legacyRecovery
-            ? null
-            : findAnalysisEvent(student, errorEvidenceAt, analysisTargetId)) ??
-          snapshotMetadata;
+        const eventMetadata = snapshotMetadata;
         const hasConsent = () =>
           students.get(seatId) === student &&
           student.telemetrySessionId === sessionId &&
           hasSnapshotConsent(student, snapshotId) &&
           eventMetadata.aiAllowedAtCapture === true;
-        const isScopeValid = () =>
-          hasConsent() &&
-          diagnosableSnapshotId(student) === snapshotId &&
-          student.telemetry?.errorEvidenceAt === errorEvidenceAt &&
-          student.telemetry?.analysisTargetId === analysisTargetId;
+        const isScopeValid = hasConsent;
         const job =
           jobId === undefined
             ? null
@@ -625,8 +674,7 @@ export function createRequestHandler({
         const disconnected = () => !job && response.destroyed;
         // 동기 구버전만 HTTP 연결 종료에 묶고, 새 작업은 조회 lease로 관리한다.
         if (!job) {
-          response.once("close", cancelAnalysis);
-          if (response.destroyed) cancelAnalysis();
+          // HTTP 연결 종료와 분석 작업의 수명을 분리한다.
         }
         const scopeMonitor = setInterval(() => {
           analysisJobs.prune();
@@ -643,11 +691,11 @@ export function createRequestHandler({
                 hasConsent()
                   ? {
                       code: "ANALYSIS_SCOPE_CHANGED",
-                      error: "오류 상태가 변경되어 진단을 종료했습니다.",
+                      error: "현재 실습 상태를 다시 확인해 주세요.",
                     }
                   : { error: "수강생 연결 또는 공유 상태가 변경되었습니다." },
               );
-            // 전체 작업 이력 대신 오류 이벤트의 불변 스냅샷만 읽는다.
+            // 진단 시작 시 선택된 불변 스냅샷을 읽는다.
 
             let eventSnapshot;
             if (confirmationToken == null) {
@@ -677,7 +725,7 @@ export function createRequestHandler({
                 return agentTools.invoke(student, name, args, canSend, options);
               },
             });
-            if (disconnected() || !canSend()) {
+            if (!canSend()) {
               if (result.budgetWarning)
                 errorAnalyzer.cancelApproval?.(
                   result.budgetWarning.confirmationToken,
@@ -713,8 +761,6 @@ export function createRequestHandler({
               capturedAt: snapshotMetadata.capturedAt,
               analyzedAt: new Date().toISOString(),
             };
-            activityLogs.recordAnalysis(student, analysis);
-            notify("activity-logs-changed", {});
             student.aiResults.set(snapshotId, analysis);
             notify("work:changed", { seatId });
             log("info", "ai_analysis_completed", {
@@ -732,7 +778,7 @@ export function createRequestHandler({
             if (!isScopeValid())
               return reply(409, {
                 code: "ANALYSIS_SCOPE_CHANGED",
-                error: "오류 상태가 변경되어 진단을 종료했습니다.",
+                error: "현재 실습 상태를 다시 확인해 주세요.",
               });
             log("warn", "ai_analysis_failed", {
               seatId,
@@ -780,6 +826,40 @@ export function createRequestHandler({
           code: clientError ? error.code : "REQUEST_PROCESSING_FAILED",
         });
       } else response.end();
+    }
+  };
+  // 조교 호출 시 현재 오류를 읽기 전용 Agent로 자동 분석한다.
+  handler.analyzeHelp = async (student) => {
+    const snapshotId = diagnosableSnapshotId(student);
+    if (!snapshotId || !errorAnalyzer.configured) return;
+    student.aiInFlight ??= new Set();
+    if (student.aiInFlight.size || activeAnalyses >= 2) return;
+    const snapshot = student.workSnapshots.find((item) => item.id === snapshotId);
+    const sessionId = student.telemetrySessionId;
+    const canSend = () => students.get(student.seatId) === student &&
+      student.telemetrySessionId === sessionId && hasSnapshotConsent(student, snapshotId);
+    student.aiInFlight.add(snapshotId);
+    activeAnalyses++;
+    try {
+      const result = await errorAnalyzer.analyze(snapshot, {
+        seatId: student.seatId, sessionId, runId: activityLogs.run.id,
+        canSend, isScopeValid: canSend,
+        getMaxInputTokens: () => analysisSettings.get().maxInputTokens,
+        getMaxTotalInputTokens: () => analysisSettings.get().maxTotalInputTokens,
+        invokeTool: (name, args, options) => agentTools.invoke(student, name, args, canSend, options),
+      });
+      if (!canSend() || result.budgetWarning || result.verificationFailureReason === "model_preflight_failed") return;
+      const analysis = { ...result, snapshotId, capturedAt: snapshot.capturedAt, analyzedAt: new Date().toISOString() };
+      activityLogs.recordAnalysis(student, analysis);
+      student.aiResults ??= new Map();
+      student.aiResults.set(snapshotId, analysis);
+      notify("activity-logs-changed", {});
+      notify("work:changed", { seatId: student.seatId });
+    } catch (error) {
+      log("warn", "automatic_analysis_failed", { seatId: student.seatId, code: error.code ?? "unknown" });
+    } finally {
+      student.aiInFlight.delete(snapshotId);
+      activeAnalyses--;
     }
   };
   handler.prune = () => analysisJobs.prune();

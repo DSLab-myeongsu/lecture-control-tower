@@ -306,58 +306,6 @@
   outline-offset: 2px;
 }
 
-.lct-edit-guide {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
-  gap: 8px;
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.lct-edit-guide li {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 12px;
-  min-width: 0;
-  background: white;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-}
-.lct-guide-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 32px;
-  height: 32px;
-  border-radius: var(--radius-control);
-  color: var(--color-primary);
-  background: #eff6ff;
-}
-.lct-edit-guide strong {
-  display: block;
-  font-size: 13px;
-  font-weight: 650;
-  margin-bottom: 4px;
-}
-.lct-guide-gesture {
-  display: block;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  line-height: 1.7;
-}
-.lct-guide-gesture kbd {
-  display: inline-block;
-  padding: 0 4px;
-  border: 1px solid #cbd5e1;
-  border-bottom-width: 2px;
-  border-radius: 4px;
-  color: var(--color-text);
-  background: #f8fafc;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.5;
-}
 .lct-seat-grid {
   position: relative;
 }

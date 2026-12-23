@@ -797,7 +797,8 @@ test("urgent error can persist while a normal snapshot disk write is stalled", a
     await waitFor(() =>
       snapshots.some((snapshot) => snapshot.trigger === "diagnostic_error"),
     );
-    assert.equal(snapshots[0].projectTruncated, true);
+    assert.equal(snapshots[0].projectTruncated, false);
+    assert.ok(snapshots[0].projectFiles.includes("main.py"));
   } finally {
     releaseSave();
     await collector.dispose();
@@ -1056,7 +1057,7 @@ test("resolving a nonselected terminal error captures the remaining errors", asy
   }
 });
 
-test("project timeout retains verified files and folders collected before a stalled directory read", async () => {
+test("project scan waits for a slow directory without truncating the listing", async () => {
   const state = setup();
   const ordinaryStat = state.vscode.workspace.fs.stat;
   state.vscode.workspace.fs.stat = async (uri) =>
@@ -1065,16 +1066,13 @@ test("project timeout retains verified files and folders collected before a stal
       : ordinaryStat(uri);
   const collector = state.load("workSnapshots.js").createWorkSnapshots();
   try {
-    await collector.initialize();
-    await waitFor(() => collector.pending().length);
-    await collector.acknowledge([collector.pending()[0].id]);
     state.vscode.workspace.fs.readDirectory = async (uri) =>
-      uri.path === "/lab" ? [["slow", 2]] : new Promise(() => {});
-    collector.captureHelpRequest();
+      uri.path === "/lab" ? [["slow", 2]] : new Promise((resolve) => setTimeout(() => resolve([]), 1200));
+    await collector.initialize();
     await waitFor(() => collector.pending().length, 3000);
     const snapshot = collector.pending()[0];
-    assert.equal(snapshot.trigger, "help_requested");
-    assert.equal(snapshot.projectTruncated, true);
+    assert.equal(snapshot.trigger, "connected");
+    assert.equal(snapshot.projectTruncated, false);
     assert.ok(snapshot.projectFiles.includes("main.py"));
     assert.ok(snapshot.projectFolders.includes("slow"));
   } finally {
@@ -1312,4 +1310,51 @@ test("Python and notebook cell diagnostics are collected together", () => {
   assert.equal(rows.length, 2);
   assert.equal(rows[1].file, "test.ipynb");
   assert.equal(rows[1].cellIndex, 0);
+});
+
+test("exhausted disk retries recover current monitoring state without a new editor event", async () => {
+  const state = setup();
+  let attempts = 0;
+  const snapshots = [];
+  const collector = state.load("workSnapshots.js").createWorkSnapshots({
+    deliveryQueue: {
+      enqueue: async (snapshot) => {
+        if (++attempts <= 6) throw Error("disk unavailable");
+        snapshots.push(snapshot);
+      },
+      size: () => snapshots.length,
+      acknowledge: async () => {},
+    },
+  });
+  try {
+    await collector.initialize();
+    const deadline = Date.now() + 20000;
+    while (!snapshots.length && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].trigger, "connected");
+    assert.equal(collector.pendingSummary().monitoring.deliveryFailed, true);
+    await collector.acknowledge([snapshots[0].id]);
+    assert.equal(collector.pendingSummary().monitoring.deliveryFailed, false);
+    assert.equal(collector.pendingSummary().monitoring.deliveryLossCount, 1);
+  } finally {
+    await collector.dispose();
+  }
+});
+
+test("rejected initial snapshot without file mutations schedules recovery", async () => {
+  const state = setup();
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  try {
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    const initial = collector.pending()[0];
+    await collector.reject([initial.id]);
+    await new Promise(resolve => setTimeout(resolve, 5300));
+    await waitFor(() => collector.pending().length);
+    assert.equal(collector.pending()[0].trigger, "connected");
+    assert.notEqual(collector.pending()[0].id, initial.id);
+  } finally {
+    await collector.dispose();
+  }
 });

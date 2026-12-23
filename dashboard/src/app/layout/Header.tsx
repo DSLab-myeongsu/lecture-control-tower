@@ -50,11 +50,11 @@ export default function Header({
         <img
           className="brand-logo"
           src={brandLogo}
-          width="36"
-          height="36"
+          width="48"
+          height="48"
           alt=""
         />
-        <h1 className="brand-name">Lecture Control Tower</h1>
+        <h1 className="brand-name">Application Name</h1>
       </div>
       <nav className="header-location" aria-label="현재 위치">
         <GraduationCap size={17} aria-hidden="true" />

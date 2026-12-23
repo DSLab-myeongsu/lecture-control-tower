@@ -39,7 +39,7 @@ export function createQuestionList(document, list) {
       // 사용자 입력은 HTML로 해석하지 않으며 변경된 텍스트만 갱신한다.
       setText(
         record.recipient,
-        question.kind === "professor" ? "교수님 질문" : "실습 질문",
+        question.kind === "professor" ? "강사 질문" : "실습 질문",
       );
       setText(record.title, question.text);
       setText(record.state, question.answeredAt ? "답변 완료" : "답변 대기");

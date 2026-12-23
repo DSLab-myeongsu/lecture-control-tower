@@ -508,3 +508,40 @@
 .lct-help-form :is(input, textarea, select):focus {
   border-color: var(--color-focus);
 }
+
+/* 실습 조회는 지원 시작과 구분되는 보조 동작으로 표시한다. */
+.lct-help-work-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 8px 13px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lct-help-work-button:hover {
+  background: var(--brand-soft);
+  border-color: var(--brand-line);
+}
+.lct-help-work-button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.lct-help-record-title .lct-help-work-button {
+  margin-top: 8px;
+}
+.lct-notification-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-left: auto;
+  min-width: 0;
+}

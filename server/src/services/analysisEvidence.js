@@ -875,12 +875,6 @@ export function registerEvidence(
           ["scope", "file", "tabSize", "insertSpaces", "wordWrap"],
           "configuration",
         );
-      if (data?.python)
-        addContextFields(
-          { ...data.python, ...scopeFields },
-          ["scope", "file", "defaultInterpreterPath"],
-          "configuration",
-        );
       break;
     }
     case "get_extension_info":

@@ -150,7 +150,7 @@ export interface DiagnosticCounts {
 }
 
 export interface WorkSnapshot {
-  environment?: { version: string; interpreter: string };
+  environment?: { version: string };
   id: string;
   capturedAt: string;
   trigger:
@@ -183,6 +183,7 @@ export interface WorkSnapshot {
   projectScanStartedAt?: string | null;
   projectScanCompletedAt?: string | null;
   projectTruncated?: boolean | null;
+  projectUnchanged?: boolean;
   sources: {
     file: string;
     startLine: number | null;

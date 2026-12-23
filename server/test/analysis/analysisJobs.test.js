@@ -50,10 +50,11 @@ test("analysis job survives the original HTTP response and retries do not duplic
   };
   let complete;
   let calls = 0;
+  let recorded = 0;
   const handler = createRequestHandler({
     students: new Map([[student.seatId, student]]),
     telemetryStore: { loadDashboardWork: async () => Buffer.from("{}") },
-    activityLogs: { run: { id: "run" }, recordAnalysis() {} },
+    activityLogs: { run: { id: "run" }, recordAnalysis() { recorded++; } },
     errorAnalyzer: {
       configured: true,
       async analyze() {
@@ -87,6 +88,7 @@ test("analysis job survives the original HTTP response and retries do not duplic
   assert.equal(finished.status, 200);
   assert.equal(finished.headers["X-LCT-Analysis-State"], "completed");
   assert.equal(finished.body.snapshotId, snapshot.id);
+  assert.equal(recorded, 0);
   student.aiAllowed = false;
   const revoked = createResponse();
   await handler(createRequest("GET", statusPath), revoked);
@@ -117,4 +119,25 @@ test("abandoned jobs abort and cancellation invalidates approval tokens", () => 
   assert.equal(jobs.get(secondId).result.status, 409);
   assert.equal(jobs.get(secondId).result.body.confirmationToken, undefined);
   jobs.close();
+});
+
+
+test("only automatic help analysis records the error result", async () => {
+  const snapshot = { id: "snapshot", capturedAt: "2026-12-19T00:00:00Z", aiAllowedAtCapture: true, hasError: true };
+  const student = { seatId: "seat-1", telemetrySessionId: "session", aiAllowed: true, workSnapshots: [snapshot], telemetry: { diagnostics: { counts: { errors: 1 } } } };
+  const records = [];
+  const result = { analysisId: "auto", errorType: "type", estimatedCause: "None", solution: "Check input" };
+  const handler = createRequestHandler({
+    students: new Map([[student.seatId, student]]),
+    activityLogs: { run: { id: "run" }, recordAnalysis: (_student, analysis) => records.push(analysis) },
+    errorAnalyzer: { configured: true, analyze: async () => result },
+    log() {},
+  });
+  await handler.analyzeHelp(student);
+  assert.equal(records.length, 1);
+  for (const field of ["errorType", "estimatedCause", "solution"]) assert.equal(records[0][field], result[field]);
+  student.telemetry.diagnostics.counts.errors = 0;
+  await handler.analyzeHelp(student);
+  assert.equal(records.length, 1);
+  handler.close();
 });

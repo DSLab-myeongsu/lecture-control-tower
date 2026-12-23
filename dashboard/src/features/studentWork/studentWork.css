@@ -2,6 +2,9 @@
   margin-top: 24px;
   min-width: 0;
 }
+.lct-ai-analysis-slot:not([hidden]) {
+  margin-top: 24px;
+}
 .lct-work-panel > .lct-section-heading {
   margin-bottom: 16px;
 }
@@ -676,23 +679,6 @@
     "Malgun Gothic",
     sans-serif;
 }
-.lct-notebook-kernel {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px 12px;
-  min-height: 39px;
-  padding: 8px 14px;
-  background: #f6f6f6;
-  border-bottom: 1px solid #d4d4d4;
-  color: #424242;
-  font-size: 12px;
-}
-.lct-notebook-kernel > span,
 .lct-notebook-status {
   display: inline-flex;
   align-items: center;
@@ -1013,7 +999,6 @@
   background: #1e1e1e;
   color: #cccccc;
 }
-.lct-workbench .lct-notebook-kernel,
 .lct-workbench .lct-notebook-input,
 .lct-workbench .lct-notebook-cell-footer {
   background: #252526;
@@ -1090,26 +1075,58 @@
   outline-offset: -2px;
 }
 
-/* 분석 결과는 원인과 근거 또는 추가 데이터의 두 영역으로 구성한다. */
+/* 분석 결과의 유형과 시각을 상단에 배치하고 원인과 해결 방법을 분리한다. */
 .lct-ai-result {
   min-width: 0;
   border: 1px solid var(--color-border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--color-surface);
   overflow: hidden;
 }
+.lct-ai-result-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border);
+}
+.lct-ai-result-type,
+.lct-ai-result-header time,
+.lct-ai-summary dt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.lct-ai-result-type {
+  color: #9a3412;
+  background: #fff7ed;
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.lct-ai-result-header time {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
 .lct-ai-summary {
   display: grid;
+  gap: 12px;
+  padding: 16px;
   margin: 0;
   min-width: 0;
 }
 .lct-ai-summary > div {
-  padding: 16px 18px;
+  padding: 14px 16px;
   min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
 }
 .lct-ai-summary dt {
-  margin: 0 0 8px;
-  font-size: 12px;
+  margin: 0 0 9px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--color-text-secondary);
 }
@@ -1122,23 +1139,14 @@
   overflow-wrap: anywhere;
 }
 .lct-ai-summary .lct-ai-cause {
-  background: #f3f7fd;
-  border-left: 3px solid var(--color-primary);
+  background: #f8fafc;
 }
 .lct-ai-cause dd {
-  color: #213c68;
-  font-size: 16px;
-  font-weight: 650;
+  font-weight: 550;
 }
-.lct-ai-result--unavailable .lct-ai-cause {
-  background: #fffbeb;
-  border-left-color: #ca8a04;
-}
-.lct-ai-result--unavailable .lct-ai-cause dd {
+.lct-ai-result--unavailable .lct-ai-result-type {
   color: #854d0e;
-}
-.lct-ai-detail {
-  border-top: 1px solid var(--color-border);
+  background: #fffbeb;
 }
 .lct-ai-detail ul {
   margin: 0;
@@ -1147,18 +1155,15 @@
 .lct-ai-detail li + li {
   margin-top: 6px;
 }
-.lct-ai-detail li::marker {
-  color: var(--color-text-secondary);
-}
 .lct-ai-data-empty {
   color: var(--color-text-secondary);
 }
 @media (max-width: 600px) {
-  .lct-ai-summary > div {
-    padding: 12px 14px;
+  .lct-ai-summary {
+    padding: 10px;
   }
-  .lct-ai-cause dd {
-    font-size: 15px;
+  .lct-ai-summary > div {
+    padding: 12px;
   }
 }
 

@@ -103,7 +103,7 @@ const definitions = [
   [
     "get_workspace_configuration",
     "workspace.getConfiguration / WorkspaceConfiguration.get",
-    "Read allowlisted non-secret editor and language settings for an explicit workspace file, or unscoped settings when file is omitted. Returns the observed scope and file.",
+    "Read allowlisted non-secret editor settings for an explicit workspace file, or unscoped settings when file is omitted. Returns the observed scope and file.",
     { file },
   ],
   [

@@ -35,6 +35,17 @@ export function pair(student, ticket, host) {
   resetLiveWorkspace(student);
   return state.editor.token;
 }
+// 기존 편집기 토큰으로 새 확장 호스트를 연결하고 이전 작업 공간을 무효화한다.
+export function resumeEditor(student, token, host) {
+  const state = credentials.get(student);
+  const editor = state?.editor;
+  if (!editor || editorExpired(student) || !matchesSecret(token, editor.token))
+    return false;
+  state.editor = { host, token: editor.token, lastSeen: Date.now() };
+  student.workSharingAllowed = false;
+  resetLiveWorkspace(student);
+  return true;
+}
 export function resetLiveWorkspace(student) {
   // 편집기 연결 종료 후에도 기존 스냅샷 이력은 보존한다.
   student.liveWorkspaceRevision = (student.liveWorkspaceRevision ?? 0) + 1;

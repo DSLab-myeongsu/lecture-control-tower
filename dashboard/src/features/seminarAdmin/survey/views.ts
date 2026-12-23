@@ -45,7 +45,7 @@ const ratingLabels: Record<string, string> = {
 function page(title: string, content: string, admin = false) {
   const brand = admin ? "AI 세미나 관리자" : "AI 세미나";
   const footer = admin
-    ? "교수자용 응답 관리"
+    ? "강사용 응답 관리"
     : "응답은 강의 준비와 개선에 활용됩니다.";
   return `<!doctype html>
 <html lang="ko">
@@ -63,18 +63,18 @@ function page(title: string, content: string, admin = false) {
 export function landingPage(course: Course, evaluationOpen: boolean) {
   const evaluationNote = evaluationOpen
     ? `${evaluationQuestions(course).length}문항 · 약 2~3분`
-    : "강의평가 접수가 마감되었습니다.";
+    : "강의 후 설문 접수가 마감되었습니다.";
   const evaluationLink = evaluationOpen
-    ? '<a class="button primary" href="/evaluation">강의평가 시작하기 <span aria-hidden="true">→</span></a>'
+    ? '<a class="button primary" href="/evaluation">강의 후 설문 시작하기 <span aria-hidden="true">→</span></a>'
     : "";
   return page(
     course.title,
     `<section class="landing-hero">
-<div class="landing-copy"><p class="landing-label">사전 설문</p><h1>${esc(course.title)}</h1>
-<p class="landing-description">${esc(course.description)}</p><p class="landing-purpose">응답을 바탕으로 교수님이 강의 난이도와 실습 내용을 조정합니다.</p>
+<div class="landing-copy"><p class="landing-label">강의 전 설문</p><h1>${esc(course.title)}</h1>
+<p class="landing-description">${esc(course.description)}</p><p class="landing-purpose">응답을 바탕으로 강사가 강의 난이도와 실습 내용을 조정합니다.</p>
 <div class="landing-actions"><a class="button landing-start" href="/survey">설문 시작하기 <span aria-hidden="true">→</span></a><span>${course.questions.length}문항 · 약 1~2분</span></div></div>
 <div class="hero-art" aria-hidden="true"><span class="art-orbit"></span><span class="art-sheet art-sheet-back"></span><span class="art-sheet art-sheet-front"><i></i><i></i><i></i></span><span class="art-star">✦</span></div>
-</section><section class="evaluation-entry" aria-labelledby="evaluation-title"><div><h2 id="evaluation-title">강의평가</h2><p>강의를 들으신 뒤 도움이 된 점과 다음 강의에 바라는 점을 남겨주세요.</p><p class="evaluation-duration">${evaluationNote}</p></div>${evaluationLink}</section>`,
+</section><section class="evaluation-entry" aria-labelledby="evaluation-title"><div><h2 id="evaluation-title">강의 후 설문</h2><p>강의를 들으신 뒤 도움이 된 점과 다음 강의에 바라는 점을 남겨주세요.</p><p class="evaluation-duration">${evaluationNote}</p></div>${evaluationLink}</section>`,
   );
 }
 
@@ -125,10 +125,10 @@ function questionBlock(
   return `<fieldset class="question"${describedBy}>${legend}${hint}${warning}<div class="choices">${join(options)}</div></fieldset>`;
 }
 
-export function evaluationEntry(course: Course, seat = "", error = false) {
+export function evaluationEntry(course: Course, seat = "", error = false, submissionId = "") {
   return page(
-    "강의평가 시작",
-    `<section class="message-panel narrow-panel seat-panel"><p class="tag">${esc(course.title)}</p><h1>강의평가 시작</h1><p>본인의 좌석 번호를 입력하면 평가 문항이 열립니다.</p><form action="/evaluation/start" method="post">${questionBlock(SEAT, null, seat, error)}<button class="button primary" type="submit">평가 문항 열기</button></form></section>`,
+    "강의 후 설문 시작",
+    `<section class="message-panel narrow-panel seat-panel"><p class="tag">${esc(course.title)}</p><h1>강의 후 설문 시작</h1><p>본인의 좌석 번호를 입력하면 평가 문항이 열립니다.</p><form action="/evaluation/start" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}">${questionBlock(SEAT, null, seat, error)}<button class="button primary" type="submit">평가 문항 열기</button></form></section>`,
   );
 }
 
@@ -143,7 +143,7 @@ export function surveyPage(
   }: { evaluation?: boolean; surveyRound?: bigint } = {},
 ) {
   const questions = evaluation ? evaluationQuestions(course) : course.questions;
-  const formName = evaluation ? "강의평가" : "사전 설문";
+  const formName = evaluation ? "강의 후 설문" : "강의 전 설문";
   const formPath = evaluation ? "/evaluation" : "/survey";
   const seat = esc(answers.seat);
   const seatNote = evaluation
@@ -153,7 +153,7 @@ export function surveyPage(
     ? `<input type="hidden" name="seat" value="${seat}">`
     : `<input type="hidden" name="survey_round" value="${esc(surveyRound)}">`;
   const purpose = evaluation
-    ? "답변은 강의 개선과 교수님께 전달할 결과 보고서에 활용합니다."
+    ? "답변은 강의 개선과 강사에게 전달할 결과 보고서에 활용합니다."
     : course.description;
   const privacy = evaluation
     ? "이름과 연락처 없이 응답합니다. 주관식에는 개인을 알아볼 수 있는 정보를 적지 말아주세요."
@@ -169,7 +169,7 @@ export function surveyPage(
 }
 
 export function thanks(course: Course, evaluation = false) {
-  const title = evaluation ? "강의평가를 제출했습니다" : "응답을 제출했습니다";
+  const title = evaluation ? "강의 후 설문를 제출했습니다" : "응답을 제출했습니다";
   const details = evaluation
     ? "소중한 의견을 남겨주셔서 감사합니다. 강의 개선에 활용하겠습니다."
     : "참여해 주셔서 감사합니다. 보내주신 답변을 강의 준비에 반영하겠습니다.";
@@ -249,8 +249,8 @@ function dateFilter(location: string, day: string | null) {
 
 function adminTypes(course: Course, selected: string) {
   const links = [
-    ["survey", "사전 설문", `/admin/${course.slug}`],
-    ["evaluation", "강의평가", `/admin/evaluations/${course.slug}`],
+    ["survey", "강의 전 설문", `/admin/${course.slug}`],
+    ["evaluation", "강의 후 설문", `/admin/evaluations/${course.slug}`],
     ["seats", "좌석별 응답", `/admin/seats/${course.slug}`],
   ];
   return `<nav class="admin-types" aria-label="응답 종류">${join(links.map(([key, label, href]) => `<a href="${href}"${current(key === selected)}>${label}</a>`))}</nav>`;
@@ -270,7 +270,7 @@ export function dashboard(
     evaluationOpen?: boolean;
   } = {},
 ) {
-  const formName = evaluation ? "강의평가" : "사전 설문";
+  const formName = evaluation ? "강의 후 설문" : "강의 전 설문";
   const prefix = evaluation ? "/admin/evaluations" : "/admin";
   const query = evaluation ? `?date=${day ?? "all"}` : "";
   const location = `${prefix}/${course.slug}`;
@@ -355,7 +355,7 @@ export function seatDashboard(
   const cards = join(
     groups.map(
       (group) =>
-        `<details class="seat-group"><summary><strong>${group.seat ? "좌석 " + esc(group.seat) : "좌석 번호 미기록"}</strong><span>사전 설문 ${group.survey.length}건 · 강의평가 ${group.evaluation.length}건</span></summary><div class="seat-response-grid">${seatEntries("사전 설문", group.survey, surveyQuestions)}${seatEntries("강의평가", group.evaluation, evaluationQuestions(course))}</div></details>`,
+        `<details class="seat-group"><summary><strong>${group.seat ? "좌석 " + esc(group.seat) : "좌석 번호 미기록"}</strong><span>강의 전 설문 ${group.survey.length}건 · 강의 후 설문 ${group.evaluation.length}건</span></summary><div class="seat-response-grid">${seatEntries("강의 전 설문", group.survey, surveyQuestions)}${seatEntries("강의 후 설문", group.evaluation, evaluationQuestions(course))}</div></details>`,
     ),
   );
   const total = groups.reduce(
@@ -378,8 +378,8 @@ export function surveyResetPage(
   count: number,
 ) {
   return page(
-    "사전 설문 초기화",
-    `<section class="message-panel narrow-panel"><h1>사전 설문 초기화</h1><p>${esc(course.title)}</p><p>현재 응답 ${count}건. 초기화하면 이 강의에 접수된 현재 사전 설문 응답을 삭제합니다.</p><form class="reset-actions" action="/admin/${course.slug}/reset" method="post"><input type="hidden" name="reset_version" value="${resetVersion}"><a class="button outline" href="/admin/${course.slug}">취소</a><button class="button primary" type="submit">초기화</button></form></section>`,
+    "강의 전 설문 초기화",
+    `<section class="message-panel narrow-panel"><h1>강의 전 설문 초기화</h1><p>${esc(course.title)}</p><p>현재 응답 ${count}건. 초기화하면 이 강의에 접수된 현재 강의 전 설문 응답을 삭제합니다.</p><form class="reset-actions" action="/admin/${course.slug}/reset" method="post"><input type="hidden" name="reset_version" value="${resetVersion}"><a class="button outline" href="/admin/${course.slug}">취소</a><button class="button primary" type="submit">초기화</button></form></section>`,
     true,
   );
 }
@@ -410,8 +410,8 @@ export function evaluationReport(
     ? `<section class="report-summary"><h3>핵심 요약</h3><div class="summary-scores">${scores}</div></section>`
     : "";
   return page(
-    "강의평가 결과 보고서",
-    `<div class="report-tools"><a class="back-link" href="/admin/evaluations/${course.slug}?date=${day ?? "all"}">← 강의평가 응답 현황</a><p>브라우저 인쇄(Ctrl+P)에서 PDF로 저장할 수 있습니다.</p></div><article class="evaluation-report"><header class="report-heading"><h1>강의평가 결과 보고서</h1><h2>${esc(course.title)}</h2><div class="report-meta"><span>응답 ${rows.length}건</span><span>${period}</span></div></header>${summary}${renderResults(course, rows, true)}</article>`,
+    "강의 후 설문 결과 보고서",
+    `<div class="report-tools"><a class="back-link" href="/admin/evaluations/${course.slug}?date=${day ?? "all"}">← 강의 후 설문 응답 현황</a><p>브라우저 인쇄(Ctrl+P)에서 PDF로 저장할 수 있습니다.</p></div><article class="evaluation-report"><header class="report-heading"><h1>강의 후 설문 결과 보고서</h1><h2>${esc(course.title)}</h2><div class="report-meta"><span>응답 ${rows.length}건</span><span>${period}</span></div></header>${summary}${renderResults(course, rows, true)}</article>`,
     true,
   );
 }

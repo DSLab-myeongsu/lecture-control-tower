@@ -246,6 +246,11 @@
   letter-spacing: 0.01em;
   flex-shrink: 0;
 }
+.sidebar-brand-name {
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
 .sidebar-footer img {
   display: block;
   width: min(100%, 132px);
@@ -271,6 +276,8 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  /* 상세 정보 표시 여부와 관계없이 콘텐츠 너비를 유지한다. */
+  scrollbar-gutter: stable;
   scrollbar-color: #d3cce3 transparent;
   background: var(--color-background);
 }
