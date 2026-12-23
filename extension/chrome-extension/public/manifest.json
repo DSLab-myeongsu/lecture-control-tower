@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Lecture Control Student",
+  "name": "Lecture Control Tower",
   "version": "0.0.1",
-  "description": "현장 수강생 조교 호출 및 온라인 수강생 질의응답",
+  "description": "현장·온라인 수강생 지원 및 강사 수업 신호 집계",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "alarms", "activeTab"],
   "optional_host_permissions": [
@@ -15,7 +15,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Application Name",
+    "default_title": "Lecture Control Tower",
     "default_popup": "popup.html"
   },
   "commands": {

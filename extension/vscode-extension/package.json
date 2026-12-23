@@ -51,7 +51,7 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/DSLab-myeongsu/lecture-control-tower.git",
-    "directory": "extension/student-extension"
+    "directory": "extension/vscode-extension"
   },
   "overrides": {
     "@vscode/vsce": {

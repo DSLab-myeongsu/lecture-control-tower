@@ -1,6 +1,4 @@
 {
-  "python.analysis.extraPaths": [
-    "${workspaceFolder}/backend/lecture-survey",
-    "${workspaceFolder}/frontend/lecture-survey"
-  ]
+  "python.analysis.extraPaths": ["${workspaceFolder}"],
+  "python.defaultInterpreterPath": "${workspaceFolder}/server/.venv"
 }

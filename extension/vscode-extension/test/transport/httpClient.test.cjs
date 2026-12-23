@@ -17,7 +17,7 @@ async function listen(t, server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-test("installed Fetch implementation sends and receives JSON", async (t) => {
+test("runtime Fetch sends and receives JSON without a custom dispatcher", async (t) => {
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -26,6 +26,12 @@ test("installed Fetch implementation sends and receives JSON", async (t) => {
     );
   });
   const baseUrl = await listen(t, server);
+  const nativeFetch = globalThis.fetch;
+  const fetchMock = t.mock.method(globalThis, "fetch", (url, options) => {
+    assert.equal(options.dispatcher, undefined);
+    assert.equal(options.redirect, "manual");
+    return nativeFetch(url, options);
+  });
   const response = await requestJson(baseUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -35,6 +41,8 @@ test("installed Fetch implementation sends and receives JSON", async (t) => {
     method: "POST",
     body: { ok: true },
   });
+  assert.equal(response.diagnostic.fetchImplementation, "native-fetch");
+  assert.equal(fetchMock.mock.callCount(), 1);
 });
 
 test("absolute timeout covers missing response headers and incomplete body", async (t) => {
@@ -142,26 +150,21 @@ test("fetch preserves HTTP errors and sends POST only once", async (t) => {
   assert.equal(requestCount, 1);
 });
 
-test("student client uses the runtime Fetch API", async (t) => {
-  const baseUrl = await listen(
-    t,
-    createServer((request, response) => response.end('{"ok":true}')),
+test("disabled TLS verification is rejected before Fetch", async (t) => {
+  const previousValue = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  t.after(() => {
+    if (previousValue === undefined)
+      delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previousValue;
+  });
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  const fetchMock = t.mock.method(globalThis, "fetch", () =>
+    assert.fail("TLS 검증을 우회하는 요청은 전송하지 않아야 한다."),
   );
-  const originalFetch = globalThis.fetch;
-  let calls = 0;
-  try {
-    globalThis.fetch = (...args) => {
-      calls++;
-      return originalFetch(...args);
-    };
-    const result = await requestJson(baseUrl);
-    assert.equal(result.status, 200);
-    assert.deepEqual(await result.json(), { ok: true });
-    assert.equal(result.diagnostic.fetchImplementation, "native-fetch");
-    assert.equal(calls, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  await assert.rejects(requestJson("https://example.test/api/health"), {
+    code: "TLS_VERIFICATION_DISABLED",
+  });
+  assert.equal(fetchMock.mock.callCount(), 0);
 });
 
 test("invalid URL schemes and embedded credentials never reach Fetch", async (t) => {

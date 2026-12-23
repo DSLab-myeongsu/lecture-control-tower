@@ -1,0 +1,604 @@
+import { journalRunRoot } from "../storage/runPaths.js";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import {
+  writeJsonRecords,
+  readJsonRecords,
+  appendJsonRecord,
+} from "../logging/jsonJournal.js";
+import {
+  registrationTokenHash,
+  sessionToken,
+} from "../services/studentAuth.js";
+
+const LEGACY_RUN = { id: "legacy", startedAt: null };
+const readJson = (filePath) => JSON.parse(readFileSync(filePath, "utf8"));
+const active = (request) => ["pending", "in_progress"].includes(request.status);
+const revisionOf = (request) => request.revision ?? 0;
+
+export function createHelpRequestStore(filePath, run, scope = {}) {
+  const runRoot = scope.sharedRunRoot || journalRunRoot(filePath);
+  const requestPath = (runId) => join(runRoot, runId, "help-requests.jsonl");
+  const legacyPath = (runId) => join(runRoot, runId, "help-requests.json");
+  // 호출별 최신 버전을 재생하고 최근 순서를 유지한다.
+  function readRequests(runId) {
+    const path = requestPath(runId);
+    if (!existsSync(path) && existsSync(legacyPath(runId))) {
+      writeJsonRecords(path, readJson(legacyPath(runId)).slice().reverse());
+    }
+    const latest = new Map();
+    for (const record of readJsonRecords(path)) {
+      // 단일 변경은 기존 형식, 복수 변경은 하나의 저널 레코드로 재생한다.
+      const changedRequests =
+        record.type === "help_request_batch" ? record.requests : [record];
+      for (const changedRequest of changedRequests)
+        latest.set(changedRequest.id, changedRequest);
+    }
+    return [...latest.values()].reverse();
+  }
+  let requests = [];
+  let requestsById = new Map();
+  const pendingRuns = new Set();
+  const pendingLinkRuns = new Map();
+
+  function initializeRun(session, initialRequests) {
+    const directory = join(runRoot, session.id);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      requestPath(session.id),
+      initialRequests
+        .slice()
+        .reverse()
+        .map((record) => JSON.stringify(record) + "\n")
+        .join(""),
+      { flag: "wx", mode: 0o600 },
+    );
+    writeFileSync(
+      join(
+        directory,
+        scope.sharedRunRoot ? "help-session.json" : "session.json",
+      ),
+      JSON.stringify(session, null, 2),
+      { flag: "wx", mode: 0o600 },
+    );
+  }
+
+  if (runRoot) {
+    initializeRun({ ...run, ...scope }, []);
+    if (
+      !scope.sharedRunRoot &&
+      existsSync(filePath) &&
+      !existsSync(join(runRoot, LEGACY_RUN.id))
+    ) {
+      initializeRun(LEGACY_RUN, readJson(filePath));
+    }
+  }
+
+  function listRuns() {
+    if (!runRoot) return [run];
+    let entries;
+    try {
+      entries = readdirSync(runRoot, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === "ENOENT") return [run];
+      throw error;
+    }
+    const previousRuns = entries
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          entry.name !== run.id &&
+          existsSync(
+            join(
+              runRoot,
+              entry.name,
+              scope.sharedRunRoot ? "help-session.json" : "session.json",
+            ),
+          ) &&
+          (existsSync(requestPath(entry.name)) ||
+            existsSync(legacyPath(entry.name))),
+      )
+      .map((entry) => ({
+        ...readJson(
+          join(
+            runRoot,
+            entry.name,
+            scope.sharedRunRoot ? "help-session.json" : "session.json",
+          ),
+        ),
+        id: entry.name,
+      }))
+      .sort((first, second) =>
+        (second.startedAt ?? "").localeCompare(first.startedAt ?? ""),
+      );
+    return [run, ...previousRuns];
+  }
+
+  function requestsFor(runId) {
+    if (runId === run.id) return requests;
+    if (!listRuns().some((session) => session.id === runId)) return null;
+    return readRequests(runId);
+  }
+
+  function save(updatedRequests, runId = run.id) {
+    if (runRoot) {
+      const previous =
+        runId === run.id
+          ? requestsById
+          : new Map(readRequests(runId).map((item) => [item.id, item]));
+      // 현재 실행의 불변 레코드는 참조 비교로 직렬화를 생략한다.
+      const changedRequests = [];
+      for (const item of updatedRequests.slice().reverse()) {
+        const previousItem = previous.get(item.id);
+        if (previousItem === item) continue;
+        if (
+          !previousItem ||
+          JSON.stringify(previousItem) !== JSON.stringify(item)
+        )
+          changedRequests.push(item);
+      }
+      if (changedRequests.length)
+        appendJsonRecord(
+          requestPath(runId),
+          changedRequests.length === 1
+            ? changedRequests[0]
+            : { type: "help_request_batch", requests: changedRequests },
+        );
+    }
+    if (runId === run.id) {
+      requests = updatedRequests;
+      // 저장 성공 이후에만 현재 실행의 ID 인덱스를 갱신한다.
+      for (const item of updatedRequests) requestsById.set(item.id, item);
+    }
+    if (updatedRequests.some((request) => request.pendingEvents?.length))
+      pendingRuns.add(runId);
+    else pendingRuns.delete(runId);
+    indexPendingLinks(runId, updatedRequests);
+  }
+
+  function indexPendingLinks(runId, items) {
+    const ids = new Set(
+      items.filter((item) => item.pendingLink).map((item) => item.id),
+    );
+    if (ids.size) pendingLinkRuns.set(runId, ids);
+    else pendingLinkRuns.delete(runId);
+  }
+
+  if (runRoot) {
+    for (const session of listRuns().slice(1).reverse()) {
+      const items = readRequests(session.id);
+      if (items.some((item) => item.pendingEvents?.length))
+        pendingRuns.add(session.id);
+      indexPendingLinks(session.id, items);
+    }
+  }
+
+  // 로그 저장 성공 후에만 미기록 이벤트를 제거한다. 재시작 시에도 같은 ID로 재처리한다.
+  function flushActivity(recordHelp, onError = () => {}) {
+    let changed = false;
+    for (const sourceRunId of [...pendingRuns]) {
+      try {
+        const selectedRequests = requestsFor(sourceRunId);
+        const remaining = selectedRequests.map((request) => {
+          if (!request.pendingEvents?.length) return request;
+          let acknowledged = 0;
+          for (const event of request.pendingEvents) {
+            try {
+              recordHelp(
+                event.request,
+                event.action,
+                event.sourceRunId,
+                event.id,
+                event.eventRunId,
+              );
+              acknowledged++;
+              changed = true;
+            } catch (error) {
+              onError(error);
+              break;
+            }
+          }
+          return acknowledged
+            ? {
+                ...request,
+                pendingEvents: request.pendingEvents.slice(acknowledged),
+              }
+            : request;
+        });
+        if (
+          remaining.some(
+            (request, index) => request !== selectedRequests[index],
+          )
+        )
+          save(remaining, sourceRunId);
+      } catch (error) {
+        onError(error);
+      }
+    }
+    return changed;
+  }
+
+  function activeFor(student) {
+    return requests.find(
+      (request) =>
+        request.seatId === student.seatId &&
+        request.clientId === student.clientId &&
+        request.sessionId === student.telemetrySessionId &&
+        active(request),
+    );
+  }
+
+  function requestForSnapshot(student, snapshot) {
+    const belongsToStudent = (request) =>
+      request.seatId === student.seatId &&
+      request.clientId === student.clientId &&
+      request.sessionId === student.telemetrySessionId;
+    const matching = requests.find(
+      (request) =>
+        belongsToStudent(request) && request.captureSnapshotId === snapshot.id,
+    );
+    if (matching) return matching;
+    // 호출 전용 스냅샷은 다른 호출에 연결하지 않는다.
+    if (snapshot.trigger === "help_requested") return null;
+    return (
+      requests.find(
+        (request) =>
+          belongsToStudent(request) &&
+          request.requestedAt <= snapshot.capturedAt &&
+          (!request.completedAt ||
+            snapshot.capturedAt <= request.completedAt) &&
+          (!request.cancelledAt || snapshot.capturedAt <= request.cancelledAt),
+      ) ?? null
+    );
+  }
+
+  function recoveryIdentity(student) {
+    const token = sessionToken(student);
+    return token && student.deviceId
+      ? {
+          deviceId: student.deviceId,
+          tokenHash: registrationTokenHash(student.clientId, token),
+        }
+      : null;
+  }
+
+  function create(
+    student,
+    restored = null,
+    seatNumber = student.seatNumber,
+    captureSnapshotId = null,
+    attached = false,
+    floatingCapture = false,
+  ) {
+    const existing = activeFor(student);
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    const request = {
+      id: randomUUID(),
+      seatId: student.seatId,
+      seatNumber,
+      clientId: student.clientId,
+      sessionId: student.telemetrySessionId,
+      status: "pending",
+      ...(attached ? { attached: true } : {}),
+      revision: 1,
+      requestedAt: restored?.requestedAt ?? now,
+      startedAt: null,
+      completedAt: null,
+      cancelledAt: null,
+      errorRelated: null,
+      reason: "",
+      notes: "",
+      recordUpdatedAt: null,
+      recoveryIdentity: recoveryIdentity(student),
+      captureSnapshotId,
+      ...(floatingCapture ? { floatingCapture: true } : {}),
+      // 비동기 작업에 앞서 호출 및 연결 의도를 함께 기록한다.
+      pendingLink: restored
+        ? { kind: "restore" }
+        : // 서버 발급 캡처 ID로 업로드 결과를 직접 연결하여 오프라인 편집기의 미완료 기록을 방지한다.
+          floatingCapture
+          ? null
+          : captureSnapshotId
+            ? { kind: "capture", snapshotId: captureSnapshotId }
+            : (student.telemetry?.diagnostics?.counts?.errors > 0 ||
+                  student.telemetry?.runtimeError) &&
+                student.workSnapshots?.[0]?.hasError &&
+                (!student.telemetry?.errorEvidenceAt ||
+                  student.workSnapshots[0].capturedAt >=
+                    student.telemetry.errorEvidenceAt)
+              ? { kind: "snapshot", snapshotId: student.workSnapshots[0].id }
+              : null,
+      ...(restored
+        ? {
+            restoredAt: now,
+            restoredFromRunId: restored.runId,
+            restoredFromRequestId: restored.id,
+          }
+        : {}),
+    };
+    save([request, ...requests]);
+    return request;
+  }
+
+  // 이전 실행의 실제 발급 토큰, 기기, 강의 및 좌석 세대가 모두 일치해야 미처리 호출을 복구한다.
+  // 과거 실행의 상태는 수정하지 않고 현재 실행에 별도 호출로 복구하며, 다시 지원 대기부터 시작한다.
+  function restore(student, previousRunId, previousToken) {
+    if (
+      !runRoot ||
+      !scope.lectureId ||
+      !previousRunId ||
+      typeof previousToken !== "string" ||
+      activeFor(student)
+    )
+      return null;
+    const previousRuns = listRuns().slice(1);
+    const previousRun = previousRuns.find(
+      (session) => session.id === previousRunId,
+    );
+    if (
+      previousRun?.id !== previousRunId ||
+      previousRun.lectureId !== scope.lectureId ||
+      previousRun.layoutGeneration !== scope.layoutGeneration
+    )
+      return null;
+    const previousRequest = requestsFor(previousRunId)?.find(
+      (request) =>
+        active(request) &&
+        request.seatId === student.seatId &&
+        request.clientId === student.clientId &&
+        request.recoveryIdentity?.deviceId === student.deviceId &&
+        request.recoveryIdentity?.tokenHash ===
+          registrationTokenHash(student.clientId, previousToken),
+    );
+    if (!previousRequest) return null;
+    // 이후 실행에서 이미 복구한 호출은 완료·취소 여부와 관계없이 다시 복구하지 않는다.
+    const wasRestored = (items) =>
+      items.some(
+        (request) =>
+          request.restoredFromRunId === previousRunId &&
+          request.restoredFromRequestId === previousRequest.id,
+      );
+    if (
+      wasRestored(requests) ||
+      previousRuns.some(
+        (session) =>
+          session.id !== previousRunId &&
+          wasRestored(requestsFor(session.id) ?? []),
+      )
+    )
+      return null;
+    return create(student, { ...previousRequest, runId: previousRunId });
+  }
+
+  function refreshRecovery(student) {
+    const request = activeFor(student);
+    if (!request) return;
+    const identity = recoveryIdentity(student);
+    if (request.recoveryIdentity?.tokenHash === identity?.tokenHash) return;
+    save(
+      requests.map((item) =>
+        item.id === request.id ? { ...item, recoveryIdentity: identity } : item,
+      ),
+    );
+  }
+
+  function transition(
+    id,
+    action,
+    details = {},
+    runId = run.id,
+    expectedRevision,
+    canStart = () => true,
+  ) {
+    if (runId !== run.id)
+      return {
+        status: 409,
+        error: "이전 실행의 호출 상태는 변경할 수 없습니다.",
+      };
+    const selectedRequests = requestsFor(runId);
+    const request =
+      runId === run.id
+        ? requestsById.get(id)
+        : selectedRequests?.find((item) => item.id === id);
+    if (!request)
+      return { status: 404, error: "호출 내역을 찾을 수 없습니다." };
+
+    if (action === "start" && request.status !== "pending") {
+      return {
+        status: 409,
+        error: "이미 수락되었거나 지원이 완료된 호출입니다.",
+      };
+    }
+    if (
+      (["complete", "requeue"].includes(action) &&
+        request.status !== "in_progress") ||
+      (action === "record" && request.status !== "completed")
+    ) {
+      return { status: 409, error: "올바르지 않은 지원 상태입니다." };
+    }
+    if (expectedRevision !== revisionOf(request)) {
+      return {
+        status: 409,
+        error:
+          "다른 조교가 호출 상태 또는 기록을 변경했습니다. 최신 내용을 확인한 후 다시 시도하세요.",
+        code: "HELP_REVISION_CONFLICT",
+      };
+    }
+    if (action === "start" && !canStart(request)) {
+      return {
+        status: 409,
+        error: "수강생이 접속 중이 아닙니다. 재접속 후 지원을 시작하세요.",
+        code: "HELP_STUDENT_UNAVAILABLE",
+      };
+    }
+    const now = new Date().toISOString();
+    const hasRecord =
+      details.errorRelated != null || Boolean(details.reason || details.notes);
+    const fresh = { ...request, revision: revisionOf(request) + 1 };
+    const updated =
+      action === "start"
+        ? { ...fresh, status: "in_progress", startedAt: now }
+        : action === "requeue"
+          ? { ...fresh, status: "pending", startedAt: null, requeuedAt: now }
+          : action === "complete"
+            ? {
+                ...fresh,
+                ...details,
+                status: "completed",
+                completedAt: now,
+                recordUpdatedAt: hasRecord ? now : null,
+              }
+            : { ...fresh, ...details, recordUpdatedAt: now };
+    save(
+      selectedRequests.map((item) => (item.id === id ? updated : item)),
+      runId,
+    );
+    return { status: 200, request: updated };
+  }
+
+  function cancel(student, id, cancelReason = "") {
+    const request = activeFor(student);
+    if (!request || request.id !== id)
+      return { status: 409, error: "이미 처리되었거나 현재 호출이 아닙니다." };
+    const updated = {
+      ...request,
+      revision: revisionOf(request) + 1,
+      status: "cancelled",
+      cancelledAt: new Date().toISOString(),
+      ...(cancelReason ? { cancelReason } : {}),
+    };
+    save(requests.map((item) => (item.id === id ? updated : item)));
+    return { status: 200, request: updated };
+  }
+
+  let linkFlush;
+  function flushLinks(writeLink, onError = () => {}) {
+    if (linkFlush) return linkFlush;
+    linkFlush = Promise.resolve()
+      .then(async () => {
+        // 대기 작업이 있는 실행만 조회하고 연결 실패 시 선행 관계를 보존한다.
+        const readPendingRun = (runId) =>
+          runId === run.id ? requests : readRequests(runId);
+        for (const sourceRunId of [...pendingLinkRuns.keys()]) {
+          let selectedRequests;
+          try {
+            selectedRequests = readPendingRun(sourceRunId);
+          } catch (error) {
+            onError(error);
+            continue;
+          }
+          for (const request of selectedRequests) {
+            if (!request.pendingLink) continue;
+            if (
+              request.pendingLink.kind === "restore" &&
+              pendingLinkRuns
+                .get(request.restoredFromRunId)
+                ?.has(request.restoredFromRequestId)
+            )
+              continue;
+            try {
+              if ((await writeLink(sourceRunId, request)) === false) continue;
+              const latest = readPendingRun(sourceRunId);
+              save(
+                latest.map((item) =>
+                  item.id === request.id
+                    ? { ...item, pendingLink: null }
+                    : item,
+                ),
+                sourceRunId,
+              );
+            } catch (error) {
+              onError(error);
+            }
+          }
+        }
+      })
+      .catch(onError)
+      .finally(() => {
+        linkFlush = null;
+      });
+    return linkFlush;
+  }
+
+  function publicRequest({
+    clientId,
+    studentName,
+    sessionId,
+    recoveryIdentity,
+    pendingEvents,
+    pendingLink,
+    ...request
+  }) {
+    return {
+      ...request,
+      revision: revisionOf(request),
+      seatNumber: request.seatNumber ?? Number(request.seatId.slice(5)),
+      cancelledAt: request.cancelledAt ?? null,
+      recordUpdatedAt: request.recordUpdatedAt ?? null,
+    };
+  }
+  function snapshot(runId = run.id) {
+    return requestsFor(runId)?.map(publicRequest) ?? null;
+  }
+  return {
+    activeFor,
+    captureIdsFor(student) {
+      return new Set(
+        requests
+          .filter(
+            (request) =>
+              request.sessionId === student.telemetrySessionId &&
+              request.captureSnapshotId,
+          )
+          .slice(0, 20)
+          .map((request) => request.captureSnapshotId),
+      );
+    },
+    forStudent(student) {
+      // 조교 메모와 이전 좌석 사용자의 정보는 비공개.
+      return requests
+        .filter(
+          (r) =>
+            r.clientId === student.clientId &&
+            r.sessionId === student.telemetrySessionId &&
+            r.seatId === student.seatId,
+        )
+        .map(({ id, requestedAt, status, attached }) => ({
+          id,
+          requestedAt,
+          status,
+          attached,
+        }));
+    },
+    requestForSnapshot,
+    attachImage(student, id) {
+      const request = activeFor(student);
+      if (!request || request.id !== id) return false;
+      if (!request.attached)
+        save(
+          requests.map((item) =>
+            item.id === id ? { ...item, attached: true } : item,
+          ),
+        );
+      return true;
+    },
+    create,
+    restore,
+    refreshRecovery,
+    cancel,
+    transition,
+    publicRequest,
+    snapshot,
+    listRuns,
+    flushActivity,
+    flushLinks,
+  };
+}

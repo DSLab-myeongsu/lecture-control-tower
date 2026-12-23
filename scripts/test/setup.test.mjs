@@ -19,7 +19,7 @@ function createFixture(testContext) {
   );
 
   const npmCliPath = resolve(rootDirectory, "npm-cli.js");
-  const serverDirectory = resolve(rootDirectory, "backend/server");
+  const serverDirectory = resolve(rootDirectory, "server");
   mkdirSync(serverDirectory, { recursive: true });
   writeFileSync(npmCliPath, "");
   writeFileSync(
@@ -36,7 +36,6 @@ function createFixture(testContext) {
     options: {
       rootDirectory,
       npmCliPath,
-      resolveUv: async () => "test-uv",
       executeStep: (label, command, args, cwd) =>
         commands.push({ label, command, args, cwd }),
     },
@@ -49,13 +48,13 @@ test("setup installs all components and creates the server environment", async (
 
   const expectedComponents = [
     ".",
-    "backend/server",
-    "frontend/dashboard",
-    "extension/student-extension",
+    "server",
+    "dashboard",
+    "extension/vscode-extension",
     "extension/chrome-extension",
   ];
   assert.deepEqual(
-    fixture.commands.slice(0, -1),
+    fixture.commands,
     expectedComponents.map((component) => ({
       label: `${component}: npm ci`,
       command: process.execPath,
@@ -63,16 +62,6 @@ test("setup installs all components and creates the server environment", async (
       cwd: resolve(fixture.rootDirectory, component),
     })),
   );
-  assert.deepEqual(fixture.commands.at(-1), {
-    label: "backend/lecture-survey: uv sync",
-    command: "test-uv",
-    args: [
-      "sync",
-      "--project",
-      resolve(fixture.rootDirectory, "backend/lecture-survey"),
-    ],
-    cwd: fixture.rootDirectory,
-  });
   assert.equal(readFileSync(fixture.envFile, "utf8"), "LECTURE_NAME=example\n");
 });
 
@@ -99,28 +88,12 @@ test("setup stops on installation failure without creating an environment file",
   assert.equal(existsSync(fixture.envFile), false);
 });
 
-test("setup does not install dependencies when uv preparation fails", async (testContext) => {
-  const fixture = createFixture(testContext);
-  await assert.rejects(
-    setup({
-      ...fixture.options,
-      resolveUv: async () => {
-        throw new Error("uv unavailable");
-      },
-    }),
-    /uv unavailable/,
-  );
-  assert.deepEqual(fixture.commands, []);
-  assert.equal(existsSync(fixture.envFile), false);
-});
-
 test("setup requires the npm entry point before installing anything", async (testContext) => {
   const fixture = createFixture(testContext);
   await assert.rejects(
     setup({
       ...fixture.options,
       npmCliPath: "",
-      resolveUv: async () => assert.fail("uv must not be checked"),
     }),
     /npm run setup/,
   );
@@ -130,14 +103,14 @@ test("setup requires the npm entry point before installing anything", async (tes
 test("setup preserves an existing environment without a template", async (testContext) => {
   const fixture = createFixture(testContext);
   writeFileSync(fixture.envFile, "LECTURE_NAME=custom\n");
-  rmSync(resolve(fixture.rootDirectory, "backend/server/.env.example"));
+  rmSync(resolve(fixture.rootDirectory, "server/.env.example"));
   await setup(fixture.options);
   assert.equal(readFileSync(fixture.envFile, "utf8"), "LECTURE_NAME=custom\n");
 });
 
 test("setup fails when both the environment and template are missing", async (testContext) => {
   const fixture = createFixture(testContext);
-  rmSync(resolve(fixture.rootDirectory, "backend/server/.env.example"));
+  rmSync(resolve(fixture.rootDirectory, "server/.env.example"));
   await assert.rejects(setup(fixture.options), { code: "ENOENT" });
   assert.equal(existsSync(fixture.envFile), false);
 });

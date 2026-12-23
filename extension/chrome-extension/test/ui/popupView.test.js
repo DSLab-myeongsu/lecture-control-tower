@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  createQuestionList,
+  setAttribute,
+  setText,
+} from "../../src/popupView.js";
+
+class Element {
+  children = [];
+  attributes = new Map();
+  writes = 0;
+  scrollTop = 0;
+  value = "";
+
+  get firstChild() {
+    return this.children[0];
+  }
+  get textContent() {
+    return this.value;
+  }
+  set textContent(value) {
+    this.writes++;
+    this.value = value;
+    this.children = [];
+  }
+  append(...children) {
+    this.children.push(...children);
+  }
+  replaceChildren(...children) {
+    this.writes++;
+    this.children = children;
+    this.value = "";
+    this.scrollTop = 0;
+  }
+  getAttribute(name) {
+    return this.attributes.get(name) ?? null;
+  }
+  setAttribute(name, value) {
+    this.writes++;
+    this.attributes.set(name, value);
+  }
+}
+
+test("unchanged status does not mutate live regions or attributes", () => {
+  const status = new Element();
+  setText(status, "연결됨");
+  setText(status, "연결됨");
+  setAttribute(status, "data-connected", "true");
+  setAttribute(status, "data-connected", "true");
+  assert.equal(status.writes, 2);
+});
+
+test("question refresh preserves nodes, scroll, and literal user text", () => {
+  const list = new Element();
+  const refresh = createQuestionList(
+    { createElement: () => new Element() },
+    list,
+  );
+  const question = {
+    id: "1",
+    kind: "professor",
+    text: "<img onerror=alert(1)>",
+  };
+  refresh([question]);
+  const original = list.children[0];
+  assert.equal(original.children[1].textContent, question.text);
+  list.scrollTop = 42;
+  refresh([question]);
+  assert.equal(list.writes, 1);
+  refresh([{ ...question, answeredAt: "now", answer: "답변" }]);
+  assert.equal(list.children[0], original);
+  assert.equal(original.children[2].textContent, "답변 완료");
+  assert.equal(original.children[3].textContent, "답변");
+  refresh([question, { id: "2", kind: "question", text: "질문" }]);
+  assert.equal(list.children[0], original);
+  assert.equal(list.scrollTop, 42);
+  refresh.reset();
+  assert.equal(list.children.length, 0);
+  refresh([question]);
+  assert.notEqual(list.children[0], original);
+  refresh([]);
+  assert.equal(list.textContent, "보낸 질문이 없습니다.");
+});

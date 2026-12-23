@@ -26,6 +26,7 @@ for (const platform of ["win32", "darwin", "linux"]) {
       LCT_DEV_LAUNCH_TOKEN: "server-only",
       STUDENT_ACCESS_CODE: "server-only",
       DASHBOARD_ACCESS_CODE: "server-only",
+      INSTRUCTOR_ACCESS_CODE: "server-only",
       OPENROUTER_API_KEY: "server-only",
     };
     const launch = openDevelopmentWorkspace({
@@ -38,7 +39,7 @@ for (const platform of ["win32", "darwin", "linux"]) {
         assert.equal(command, platform === "win32" ? "code.cmd" : "code");
         assert.deepEqual(args, [
           "--new-window",
-          `--extensionDevelopmentPath=${resolve(projectRoot, "extension/student-extension")}`,
+          `--extensionDevelopmentPath=${resolve(projectRoot, "extension/vscode-extension")}`,
           `--extensionEnvironment=${JSON.stringify({ LCT_DEV_CONNECTION: JSON.stringify(connectionIdentity) })}`,
           "--folder-uri",
           pathToFileURL(resolve(projectRoot, "test-workspace")).href,
@@ -48,6 +49,7 @@ for (const platform of ["win32", "darwin", "linux"]) {
           "LCT_DEV_LAUNCH_TOKEN",
           "STUDENT_ACCESS_CODE",
           "DASHBOARD_ACCESS_CODE",
+          "INSTRUCTOR_ACCESS_CODE",
           "OPENROUTER_API_KEY",
         ])
           assert.equal(options.env[key], undefined);

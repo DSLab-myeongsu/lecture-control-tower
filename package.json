@@ -7,8 +7,7 @@
     "dev": "node scripts/start.mjs --dev",
     "start": "node scripts/start.mjs",
     "format": "node scripts/format.mjs",
-    "test": "node scripts/run-tests.mjs",
-    "build": "npm --prefix extension/chrome-extension run build"
+    "test": "node scripts/run-tests.mjs"
   },
   "version": "0.0.1",
   "dependencies": {

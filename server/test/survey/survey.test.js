@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { handleSurvey } from "../../src/survey/app.js";
+import { COURSES, evaluationQuestions } from "../../src/survey/questions.js";
+
+function fixture(context) {
+  const directory = mkdtempSync(join(tmpdir(), "lct-survey-node-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const database = join(directory, "responses.sqlite3");
+  const course = COURSES[0];
+  function request(
+    path,
+    { admin = false, form, origin = "", method = form ? "POST" : "GET" } = {},
+  ) {
+    return handleSurvey({
+      database,
+      course: admin ? null : course.slug,
+      prefix: admin ? "/survey-admin" : "/surveys/" + course.slug,
+      path,
+      method,
+      body: Buffer.from(form ? new URLSearchParams(form).toString() : ""),
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        host: "localhost",
+        origin,
+      },
+    });
+  }
+  return { database, request, course };
+}
+
+function answersFrom(page, questions, additional = {}) {
+  const html = page.body.toString();
+  const submissionId = /name="submission_id" value="([^"]*)"/.exec(html)[1];
+  const surveyRound =
+    /name="survey_round" value="([^"]*)"/.exec(html)?.[1] ?? "1";
+  return {
+    submission_id: submissionId,
+    survey_round: surveyRound,
+    seat: "12",
+    ...Object.fromEntries(
+      questions
+        .filter((question) => question.options.length)
+        .map((question) => [question.key, "0"]),
+    ),
+    ...additional,
+  };
+}
+
+test("survey routes, styles and seat prefill remain unchanged", (context) => {
+  const { request } = fixture(context);
+  for (const [path, admin, status, marker] of [
+    ["/", false, 200, "landing-hero"],
+    ["/survey", false, 200, "submission_id"],
+    ["/styles.css", false, 200, ".landing-hero"],
+    ["/admin", true, 200, "site-header"],
+    ["/admin/seats", true, 200, "site-header"],
+    ["/styles.css", true, 200, ".result-card"],
+    ["/missing", false, 404, "message-panel"],
+  ]) {
+    const result = request(path, { admin });
+    assert.equal(result.status, status);
+    assert.ok(result.body.toString().includes(marker));
+  }
+  for (const [query, seat] of [
+    ["", ""],
+    ["?seat=12", "12"],
+    ["?seat=12&seat=13", ""],
+    ["?seat=%3Cscript%3E", ""],
+  ]) {
+    assert.equal(
+      /name="seat"[^>]*value="([^"]*)"/.exec(
+        request("/survey" + query).body.toString(),
+      )[1],
+      seat,
+    );
+  }
+});
+
+test("legacy SQLite responses remain readable; submission retry and reset preserve policy", (context) => {
+  const { database, request, course } = fixture(context);
+  const oldDb = new DatabaseSync(database);
+  oldDb.exec(
+    "CREATE TABLE responses (submission_id TEXT PRIMARY KEY NOT NULL, course TEXT NOT NULL, submitted_at TEXT NOT NULL, answers TEXT NOT NULL)",
+  );
+  oldDb
+    .prepare("INSERT INTO responses VALUES (?,?,?,?)")
+    .run(
+      "legacy",
+      course.slug,
+      "2026-01-01T12:00:00+09:00",
+      JSON.stringify({ seat: "77", pace: "기존 응답" }),
+    );
+  oldDb.close();
+  assert.match(
+    request("/admin/" + course.slug + "/csv", { admin: true }).body.toString(),
+    /77/,
+  );
+  const form = answersFrom(request("/survey"), course.questions);
+  assert.equal(request("/survey", { form }).status, 303);
+  assert.equal(request("/survey", { form }).status, 303);
+  assert.match(
+    request("/admin/" + course.slug, { admin: true }).body.toString(),
+    /응답 2건/,
+  );
+  const resetUrl = "/admin/" + course.slug + "/reset";
+  assert.equal(
+    request(resetUrl, {
+      admin: true,
+      form: { reset_version: "1" },
+      origin: "https://evil.example",
+    }).status,
+    403,
+  );
+  assert.equal(
+    request(resetUrl, { admin: true, form: { reset_version: "1" } }).status,
+    303,
+  );
+  assert.equal(
+    request(resetUrl, { admin: true, form: { reset_version: "1" } }).status,
+    409,
+  );
+  assert.equal(request("/survey", { form }).status, 409);
+  assert.match(
+    request("/admin/" + course.slug, { admin: true }).body.toString(),
+    /응답 0건/,
+  );
+});
+
+test("evaluation intake, report, seat results and CSV retain validation and escaping", (context) => {
+  const { request, course } = fixture(context);
+  const base = "/admin/evaluations/" + course.slug;
+  const form = answersFrom(
+    request("/evaluation/start", { form: { seat: "12" } }),
+    evaluationQuestions(course),
+    { helpful: "<script>alert(1)</script>", improvement: "=1+1" },
+  );
+  assert.equal(request("/evaluation", { form }).status, 303);
+  assert.equal(
+    request(base + "/status?date=all", {
+      admin: true,
+      form: { state: "close" },
+    }).status,
+    303,
+  );
+  assert.equal(request("/evaluation").status, 403);
+  assert.equal(
+    request("/evaluation", { form: { ...form, submission_id: "a".repeat(32) } })
+      .status,
+    403,
+  );
+  const report = request(base + "/report?date=all", { admin: true });
+  assert.match(report.body.toString(), /핵심 요약/);
+  assert.match(report.body.toString(), /&lt;script&gt;/);
+  assert.doesNotMatch(report.body.toString(), /<script>/);
+  assert.match(
+    request(base + "/csv?date=all", { admin: true }).body.toString(),
+    /'=1\+1/,
+  );
+  const seats = request("/admin/seats/" + course.slug + "?date=all&seat=12", {
+    admin: true,
+  });
+  assert.match(seats.body.toString(), /좌석 12/);
+  assert.equal(request(base + "?date=2026-02-30", { admin: true }).status, 400);
+  assert.equal(
+    request(base + "/status?date=all", { admin: true, form: { state: "open" } })
+      .status,
+    303,
+  );
+  assert.equal(request("/evaluation").status, 200);
+});

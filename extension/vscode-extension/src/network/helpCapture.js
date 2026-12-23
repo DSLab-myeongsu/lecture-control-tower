@@ -1,5 +1,4 @@
-// Repeated heartbeats carry the same ID until storage is acknowledged.
-// Only queue one capture per ID, even if the upload is retried.
+// 저장 확인 전까지 동일 ID의 캡처는 한 번만 대기열에 등록한다.
 function captureHelpRequest(session, state, log) {
   const id = state.helpCaptureId;
   if (

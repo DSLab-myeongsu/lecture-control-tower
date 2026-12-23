@@ -1,0 +1,305 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  normalizeServer,
+  post,
+  realtimePost,
+  hostPermission,
+} from "../../src/protocol.js";
+const identity = {
+  serverUrl: "http://127.0.0.1:3000",
+  clientId: crypto.randomUUID(),
+  seatId: "online-1",
+  runId: crypto.randomUUID(),
+  ticket: "a".repeat(43),
+};
+
+test("external plain HTTP, URL credentials are rejected", () => {
+  for (const value of [
+    "http://example.com",
+    "https://a:b@example.com",
+    "https://example.com/path",
+  ])
+    assert.throws(() => normalizeServer(value));
+  assert.deepEqual(hostPermission(identity.serverUrl), {
+    origins: ["http://127.0.0.1/*"],
+  });
+});
+test("paired actions send scoped identity and bearer token without URL credentials", async () => {
+  const requestId = crypto.randomUUID();
+  await post(
+    identity,
+    "questions/send",
+    { text: "질문" },
+    requestId,
+    undefined,
+    async (url, init) => {
+      assert.equal(url, identity.serverUrl + "/api/student/questions/send");
+      assert.equal(init.headers.Authorization, "Bearer " + identity.ticket);
+      assert.equal(init.redirect, "error");
+      const packet = JSON.parse(init.body);
+      assert.equal(packet.id, requestId);
+      assert.equal(packet.body.clientId, identity.clientId);
+      assert.equal(packet.runId, identity.runId);
+      return Response.json({ ok: true });
+    },
+  );
+});
+test("connect preserves Unicode common code and signals server errors", async () => {
+  await assert.rejects(
+    post(
+      identity,
+      "connect",
+      { chromeOwner: true },
+      crypto.randomUUID(),
+      "한글 코드",
+      async (_, init) => {
+        assert.equal(
+          Buffer.from(
+            init.headers["X-LCT-Access-Code-Base64"],
+            "base64",
+          ).toString(),
+          "한글 코드",
+        );
+        return Response.json({ error: "occupied" }, { status: 409 });
+      },
+    ),
+    { status: 409, message: "occupied" },
+  );
+});
+
+test("Chrome realtime RPC reuses a scoped socket and sends no credentials in the URL", async (t) => {
+  const sockets = [];
+  const messages = [];
+  const original = globalThis.WebSocket;
+  class FakeSocket {
+    static OPEN = 1;
+    constructor(url, protocols) {
+      assert.equal(
+        String(url),
+        "ws://127.0.0.1:3000/api/student/companion-socket",
+      );
+      assert.deepEqual(protocols, [
+        "lct-session",
+        identity.seatId,
+        identity.clientId,
+        identity.runId,
+        identity.ticket,
+      ]);
+      this.readyState = 1;
+      sockets.push(this);
+      queueMicrotask(() => this.onopen());
+    }
+    send(text) {
+      const message = JSON.parse(text);
+      messages.push(message);
+      queueMicrotask(() =>
+        this.onmessage({
+          data: JSON.stringify({
+            event: "rpc:result",
+            requestId: message.requestId,
+            status: 200,
+            data: { ok: true },
+          }),
+        }),
+      );
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = FakeSocket;
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }));
+  const session = { ...identity, sessionToken: identity.ticket };
+  const id = crypto.randomUUID();
+  assert.equal(
+    (await realtimePost(session, "questions/send", { text: "question" }, id))
+      .ok,
+    true,
+  );
+  assert.equal((await realtimePost(session, "chrome/state")).ok, true);
+  assert.equal(sockets.length, 1);
+  assert.equal(messages[0].packet.id, id);
+  assert.equal(messages[0].packet.runId, identity.runId);
+  assert.equal(messages[0].packet.body.seatId, identity.seatId);
+  await realtimePost(session, "disconnect");
+  assert.equal(sockets[0].readyState, 3);
+});
+
+test("changing client identity isolates old websocket responses from new requests", async (t) => {
+  const sockets = [];
+  class FakeSocket {
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 1;
+      sockets.push(this);
+      queueMicrotask(() => this.onopen());
+    }
+    send(text) {
+      this.packet = JSON.parse(text);
+    }
+    close() {
+      this.readyState = 3;
+    }
+    reply(data, requestId = this.packet.requestId) {
+      this.onmessage({
+        data: JSON.stringify({
+          event: "rpc:result",
+          requestId,
+          status: 200,
+          data,
+        }),
+      });
+    }
+  }
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }));
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = FakeSocket;
+  t.after(() => {
+    globalThis.WebSocket = originalWebSocket;
+  });
+  const session = { ...identity, sessionToken: identity.ticket };
+  const first = realtimePost(session, "chrome/signal", { signal: "green" });
+  const firstRejection = assert.rejects(first, /실시간 연결이 종료/);
+  await new Promise(setImmediate);
+  const secondSession = { ...session, clientId: crypto.randomUUID() };
+  const second = realtimePost(secondSession, "chrome/signal", {
+    signal: "red",
+  });
+  await firstRejection;
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, 2);
+  sockets[0].reply({ signal: "green" }, sockets[1].packet.requestId);
+  sockets[1].reply({ signal: "red" });
+  assert.deepEqual(await second, { signal: "red" });
+  await realtimePost(secondSession, "disconnect");
+});
+
+test("Chrome state retries over HTTP after an established socket drops or times out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 100_000 });
+  const sockets = [];
+  const original = globalThis.WebSocket;
+  class FakeSocket {
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 1;
+      sockets.push(this);
+      queueMicrotask(() => this.onopen());
+    }
+    send(text) {
+      this.packet = JSON.parse(text);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = FakeSocket;
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push({ url, packet: JSON.parse(init.body) });
+    return Response.json({ seatNumber: 1 });
+  });
+  const session = { ...identity, sessionToken: identity.ticket };
+  const firstId = crypto.randomUUID();
+  const first = realtimePost(session, "chrome/state", {}, firstId);
+  await new Promise(setImmediate);
+  sockets[0].onclose();
+  assert.equal((await first).seatNumber, 1);
+  assert.equal(requests[0].packet.id, firstId);
+
+  const cooldownId = crypto.randomUUID();
+  assert.equal(
+    (await realtimePost(session, "chrome/state", {}, cooldownId)).seatNumber,
+    1,
+  );
+  assert.equal(sockets.length, 1, "대기 중에는 HTTP 상태 조회만 사용한다");
+  assert.equal(requests[1].packet.id, cooldownId);
+  t.mock.timers.tick(5_000);
+  const secondId = crypto.randomUUID();
+  const second = realtimePost(session, "chrome/state", {}, secondId);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(10_000);
+  assert.equal((await second).seatNumber, 1);
+  assert.equal(requests[2].packet.id, secondId);
+
+  const action = realtimePost(session, "chrome/signal", { signal: "green" });
+  const rejection = assert.rejects(action, /실시간 연결이 종료/);
+  await new Promise(setImmediate);
+  sockets[2].onclose();
+  await rejection;
+  assert.equal(requests.length, 3, "변경 요청은 임의로 재전송하지 않는다");
+
+  t.mock.timers.tick(20_000);
+  const denied = realtimePost(session, "chrome/state");
+  const deniedResult = assert.rejects(denied, { status: 403 });
+  await new Promise(setImmediate);
+  sockets[3].onmessage({
+    data: JSON.stringify({
+      event: "rpc:result",
+      requestId: sockets[3].packet.requestId,
+      status: 403,
+      data: { error: "Session revoked" },
+    }),
+  });
+  await deniedResult;
+  assert.equal(requests.length, 3, "인증 거부 응답은 재시도하지 않는다");
+  await realtimePost(session, "disconnect");
+});
+
+test("transient RPC server errors fall back only for reads and respect cooldown", async (t) => {
+  const original = globalThis.WebSocket;
+  const sockets = [];
+  const requests = [];
+  class FakeSocket {
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 1;
+      sockets.push(this);
+      queueMicrotask(() => this.onopen());
+    }
+    send(text) {
+      const { requestId } = JSON.parse(text);
+      queueMicrotask(() =>
+        this.onmessage({
+          data: JSON.stringify({
+            event: "rpc:result",
+            requestId,
+            status: 503,
+            data: { error: "unavailable" },
+          }),
+        }),
+      );
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = FakeSocket;
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    return Response.json({ ok: true });
+  });
+  const session = {
+    ...identity,
+    sessionToken: identity.ticket,
+    clientId: crypto.randomUUID(),
+  };
+  const id = crypto.randomUUID();
+  assert.equal((await realtimePost(session, "chrome/state", {}, id)).ok, true);
+  assert.equal(requests[0].id, id);
+  assert.equal(sockets[0].readyState, 3);
+  await realtimePost(session, "questions/list");
+  assert.equal(sockets.length, 1);
+  await assert.rejects(realtimePost(session, "chrome/signal"), { status: 503 });
+  assert.equal(requests.length, 2);
+  await realtimePost(session, "disconnect");
+});

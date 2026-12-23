@@ -14,7 +14,7 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
     * { box-sizing:border-box; }
     .panel { width:min(376px,calc(100vw - 32px)); overflow:hidden; border:1px solid #dfd9ec; border-radius:16px; background:#f6f4fa; box-shadow:0 12px 40px #17213530; font:13px/1.55 "Segoe UI","Malgun Gothic",system-ui,sans-serif; color:#172135; margin-bottom:10px; }
     .toolbar { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; background:#fff; border-bottom:1px solid #dfd9ec; font-weight:650; }
-    .handle { font-size:15px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .handle { font-size:13px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .connection { margin-left:auto; margin-right:10px; font-size:12px; font-weight:650; color:#665c80; white-space:nowrap; display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:999px; background:#eae7f3; }
     .connection::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; }
     .connection[data-connected="true"] { color:#176b59; background:#dff5ee; }
@@ -34,11 +34,11 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
   panel.className = "panel";
   panel.id = "lecture-control-panel";
   panel.hidden = true;
-  panel.setAttribute("aria-label", "Application Name");
+  panel.setAttribute("aria-label", "Lecture Control Tower");
   const toolbar = document.createElement("div");
   toolbar.className = "toolbar";
   const title = document.createElement("span");
-  title.textContent = "Application Name";
+  title.textContent = "Lecture Control Tower";
   title.className = "handle";
   const closeButton = document.createElement("button");
   closeButton.type = "button";
@@ -47,7 +47,7 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
   closeButton.setAttribute("aria-label", "접기");
   const frame = document.createElement("iframe");
   frame.src = popupUrl;
-  frame.title = "Application Name 수강생 기능";
+  frame.title = "Lecture Control Tower";
   frame.referrerPolicy = "no-referrer";
   const launcher = document.createElement("button");
   launcher.type = "button";
@@ -73,7 +73,7 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
     const status = event.data?.connectionStatus;
     if (
       typeof status === "string" &&
-      /^(미접속|연결 해제 대기 중|(현장|온라인) \d+번(?: · 확인 중)?)$/.test(
+      /^(미접속|접속 확인 대기 중|연결 해제 대기 중|(현장|온라인) \d+번(?: · 확인 중)?)$/.test(
         status,
       )
     ) {
@@ -98,7 +98,7 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
     launcher.setAttribute("aria-expanded", String(expanded));
     launcher.setAttribute(
       "aria-label",
-      expanded ? "Application Name 접기" : "Application Name 펼치기",
+      expanded ? "Lecture Control Tower 접기" : "Lecture Control Tower 펼치기",
     );
   }
   setExpanded(false);
@@ -107,8 +107,13 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
     setExpanded(false);
     launcher.focus();
   });
-  return () => {
+  function dispose() {
     window.removeEventListener("message", updateConnection);
     host.remove();
+  }
+  dispose.setVisible = (visible) => {
+    host.style.setProperty("display", visible ? "block" : "none", "important");
+    if (!visible) setExpanded(false);
   };
+  return dispose;
 }

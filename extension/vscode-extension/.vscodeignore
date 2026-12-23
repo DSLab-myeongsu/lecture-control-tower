@@ -1,31 +1,45 @@
-# Development and test files
+# 개발 설정 및 테스트 파일
 .vscode/**
 .git/**
 .gitignore
 .vscodeignore
-build/**
-dist/**
 test/**
 test-support/**
 test-workspace/**
+
+# 빌드 및 테스트 결과물
+build/**
+dist/**
+out/**
 coverage/**
 .nyc_output/**
-**/__pycache__/**
-**/*.pyc
-**/*.log
-.env
-.env.*
+**/*.tsbuildinfo
+**/*.vsix
+
+# 환경 변수 및 인증 정보
 **/.env
 **/.env.*
-*.vsix
-
-# Local caches and credentials
-.cache/**
-.output/**
-out/**
-.ruff_cache/**
 **/*.pem
 **/*.key
 **/*.pfx
 **/*.p12
-**/*.tsbuildinfo
+
+# 실행 데이터 및 로그
+**/logs/**
+**/*.log
+**/*.jsonl
+
+# 캐시 및 임시 파일
+**/.cache/**
+**/.vite/**
+**/.eslintcache
+**/*.cache
+**/*.tmp
+**/*.swp
+**/__pycache__/**
+**/*.py[cod]
+**/.pytest_cache/**
+**/.ruff_cache/**
+**/.ipynb_checkpoints/**
+**/.DS_Store
+**/Thumbs.db

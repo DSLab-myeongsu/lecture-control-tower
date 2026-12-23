@@ -4,10 +4,9 @@ import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import { loadServerConfig } from "../backend/server/src/config.js";
+import { loadServerConfig } from "../server/src/config.js";
 import { projectRoot, resolveNpmCli } from "./project-paths.mjs";
 import { chromeBuildEnvironment } from "./chrome-build.mjs";
-import { resolvePythonExecutable } from "./uv.mjs";
 
 const isWindows = process.platform === "win32";
 const isDevelopment = process.argv.includes("--dev");
@@ -198,25 +197,23 @@ async function startTunnel() {
 }
 
 try {
-  if (!existsSync(resolve(projectRoot, "backend/server/.env"))) {
+  if (!existsSync(resolve(projectRoot, "server/.env"))) {
     throw new Error("Run npm run setup first.");
   }
 
   const npmCliPath = resolveNpmCli();
-  const pythonExecutable = resolvePythonExecutable();
   loadServerConfig();
   await checkPort(3000);
   const launchToken = isDevelopment ? randomBytes(32).toString("hex") : "";
 
   // 대시보드 빌드
-  await runCommand([npmCliPath, "run", "build"], "frontend/dashboard");
+  await runCommand([npmCliPath, "run", "build"], "dashboard");
 
   // 백엔드 서버 실행
 
-  startService([npmCliPath, "run", "start"], "backend/server", {
+  startService([npmCliPath, "run", "start"], "server", {
     env: {
       ...process.env,
-      LCT_PYTHON: pythonExecutable,
       LCT_DEV_LAUNCH_TOKEN: launchToken,
     },
   });

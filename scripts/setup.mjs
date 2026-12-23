@@ -4,10 +4,8 @@ import { resolve } from "node:path";
 import {
   projectRoot,
   nodeComponents,
-  pythonComponent,
   resolveNpmCli,
 } from "./project-paths.mjs";
-import { ensureUv } from "./uv.mjs";
 
 function runStep(label, command, args, cwd) {
   console.log(`\n=== ${label} ===`);
@@ -27,13 +25,9 @@ function runStep(label, command, args, cwd) {
 export async function setup({
   rootDirectory = projectRoot,
   npmCliPath,
-  resolveUv = ensureUv,
   executeStep = runStep,
 } = {}) {
   const resolvedNpmCliPath = resolveNpmCli(npmCliPath);
-
-  console.log("\n=== uv 확인 ===");
-  const uvExecutable = await resolveUv();
 
   // npm의 JavaScript 진입점을 직접 실행하여 Windows 셸 의존성 제거
   for (const component of [".", ...nodeComponents]) {
@@ -45,20 +39,13 @@ export async function setup({
     );
   }
 
-  executeStep(
-    `${pythonComponent}: uv sync`,
-    uvExecutable,
-    ["sync", "--project", resolve(rootDirectory, pythonComponent)],
-    rootDirectory,
-  );
-
   // 기존 환경 설정 파일을 덮어쓰지 않음
-  const envFile = resolve(rootDirectory, "backend/server/.env");
+  const envFile = resolve(rootDirectory, "server/.env");
   if (existsSync(envFile)) return;
 
   try {
     copyFileSync(
-      resolve(rootDirectory, "backend/server/.env.example"),
+      resolve(rootDirectory, "server/.env.example"),
       envFile,
       constants.COPYFILE_EXCL,
     );

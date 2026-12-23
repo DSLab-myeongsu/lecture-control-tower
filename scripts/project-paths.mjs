@@ -3,12 +3,11 @@ import { fileURLToPath } from "node:url";
 
 export const projectRoot = fileURLToPath(new URL("../", import.meta.url));
 export const nodeComponents = [
-  "backend/server",
-  "frontend/dashboard",
-  "extension/student-extension",
+  "server",
+  "dashboard",
+  "extension/vscode-extension",
   "extension/chrome-extension",
 ];
-export const pythonComponent = "backend/lecture-survey";
 
 // npm의 JavaScript 진입점을 직접 실행하기 위한 경로 확인
 export function resolveNpmCli(npmCliPath = process.env.npm_execpath) {

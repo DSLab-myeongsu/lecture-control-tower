@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Application Name</title>
+    <title>Lecture Control Tower</title>
     <link rel="stylesheet" href="./src/popup.css" />
   </head>
   <body>
     <header>
       <div class="brand">
         <img src="/assistant.webp" alt="" width="36" height="36" />
-        <strong>Application Name</strong>
+        <strong>Lecture Control Tower</strong>
       </div>
       <span id="connection" role="status">미접속</span>
     </header>
@@ -18,23 +18,36 @@
       <section id="join">
         <form id="connect">
           <fieldset class="attendance">
-            <legend>수강 방식</legend>
+            <legend>접속 유형</legend>
             <div class="mode-options">
               <label
-                ><input type="radio" name="mode" value="onsite" checked /> 현장
-                수업</label
+                ><input type="radio" name="mode" value="onsite" checked />
+                현장</label
               >
               <label
-                ><input type="radio" name="mode" value="online" /> 온라인
-                수업</label
+                ><input type="radio" name="mode" value="online" /> 온라인</label
+              >
+              <label
+                ><input type="radio" name="mode" value="instructor" />
+                강사</label
               >
             </div>
           </fieldset>
-          <label for="seat">좌석 번호</label>
-          <input id="seat" type="number" min="1" max="10000" required />
+          <div id="seat-field">
+            <label for="seat">좌석 번호</label>
+            <input id="seat" type="number" min="1" max="10000" required />
+          </div>
           <label for="code">강의 접속 코드</label>
           <input id="code" type="password" required autocomplete="off" />
           <button type="submit">접속</button>
+          <button
+            id="cancel-registration"
+            class="secondary"
+            type="button"
+            hidden
+          >
+            미확인 접속 취소
+          </button>
         </form>
       </section>
       <section id="survey" class="feature-card" hidden>
@@ -160,7 +173,14 @@
           <div id="questions"></div>
         </section>
       </section>
+      <section id="instructor" class="feature-card" hidden>
+        <h2>수업 신호</h2>
+        <p id="instructor-status" role="status"></p>
+      </section>
       <div id="connection-actions" class="actions" hidden>
+        <button id="restore-permission" type="button" hidden>
+          서버 접근 권한 허용
+        </button>
         <button id="disconnect" class="secondary">연결 해제</button>
       </div>
       <p id="message" role="status" aria-live="polite"></p>

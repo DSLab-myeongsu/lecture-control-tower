@@ -19,7 +19,7 @@ const URGENT_CORE_CAPTURE_MS = 2000;
 const LIVE_IDLE_MS = 2400;
 const LIVE_MAX_WAIT_MS = 8000;
 
-// Use only the already active Python extension. Never start an interpreter or send home paths.
+// 활성 Python 확장만 조회하며 인터프리터 실행 및 홈 경로 전송 금지.
 function editorEnvironment() {
   const python = vscode.extensions?.getExtension?.("ms-python.python");
   let interpreter = python ? "선택 정보 없음" : "Python 확장 미설치";
@@ -32,7 +32,7 @@ function editorEnvironment() {
       if (path)
         interpreter = path.split(/[\\/]/).filter(Boolean).pop() || interpreter;
     } catch {
-      /* Environment discovery may still be in progress. */
+      /* 환경 탐색 진행 중일 수 있음. */
     }
   }
   return { version: vscode.version, interpreter };
@@ -163,7 +163,7 @@ function createWorkSnapshots({
       if (liveFiles.size > MAX_DASHBOARD_SOURCE_FILES)
         liveFiles.delete(liveFiles.values().next().value);
     }
-    // Wait briefly for typing to pause while still publishing during continuous editing.
+    // 연속 편집 중에도 발행하되 짧은 입력 간격은 함께 처리한다.
     const now = Date.now();
     firstLiveChangeAt ??= now;
     const delay = Math.min(
@@ -384,7 +384,7 @@ function createWorkSnapshots({
     snapshotId,
   ) {
     if (disposed || !vscode.workspace.isTrusted) return;
-    // A scope transition can publish an empty structure to invalidate old project paths.
+    // 작업 범위 전환 시 빈 구조로 이전 경로를 무효화할 수 있다.
     if (!vscode.workspace.workspaceFolders?.length && trigger !== "connected")
       return;
     const enqueueSnapshot =
@@ -1304,7 +1304,7 @@ function createWorkSnapshots({
     const file = relativeFile(document.uri);
     if (file) {
       rememberChangedFile(file);
-      // A saved file already triggers a snapshot. Keep the timer if other edited files are pending.
+      // 저장 이벤트는 별도 수집하며 다른 편집 파일이 남아 있으면 타이머 유지.
       if (liveFiles.delete(file) && liveFiles.size === 0) {
         clearTimeout(liveTimer);
         liveTimer = undefined;

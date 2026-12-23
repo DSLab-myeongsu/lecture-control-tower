@@ -38,6 +38,7 @@ export async function post(
     body: { ...body, clientId: session.clientId },
   };
   if (["connect", "chrome/cancel-registration"].includes(action)) {
+    headers["X-LCT-Registration-Device-Id"] = body.deviceId ?? session.clientId;
     headers["X-LCT-Access-Code-Base64"] = btoa(
       Array.from(new TextEncoder().encode(code), (byte) =>
         String.fromCharCode(byte),
@@ -78,7 +79,25 @@ let socket;
 let socketKey;
 let opening;
 const pending = new Map();
+let retryKey;
+let failures = 0;
+let retryAt = 0;
+function resetRetry(key) {
+  retryKey = key;
+  failures = 0;
+  retryAt = 0;
+}
+function recordFailure(key) {
+  if (retryKey !== key) resetRetry(key);
+  failures++;
+  retryAt =
+    Date.now() + Math.min(60_000, 5_000 * 2 ** Math.min(failures - 1, 4));
+}
 export function closeRealtime() {
+  resetRetry(undefined);
+  disposeRealtime();
+}
+function disposeRealtime() {
   const previousSocket = socket;
   socket = undefined;
   previousSocket?.close();
@@ -90,17 +109,19 @@ export function closeRealtime() {
   }
   pending.clear();
 }
-async function connectRealtime(session) {
-  const key = JSON.stringify([
+function realtimeKey(session) {
+  return JSON.stringify([
     session.serverUrl,
     session.seatId,
     session.clientId,
     session.runId,
     session.sessionToken,
   ]);
+}
+async function connectRealtime(session, key) {
   if (socketKey === key && socket?.readyState === WebSocket.OPEN) return socket;
   if (socketKey === key && opening) return opening;
-  closeRealtime();
+  disposeRealtime();
   socketKey = key;
   const url = new URL(
     "/api/student/companion-socket",
@@ -117,7 +138,10 @@ async function connectRealtime(session) {
   socket = connection;
   opening = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      connection.close();
+      if (socket === connection) {
+        recordFailure(key);
+        disposeRealtime();
+      }
       reject(Error("실시간 연결 시간 초과"));
     }, 5000);
     connection.onopen = () => {
@@ -133,7 +157,10 @@ async function connectRealtime(session) {
     connection.onclose = connection.onerror = () => {
       clearTimeout(timer);
       reject(Error("실시간 연결 실패"));
-      if (socket === connection) closeRealtime();
+      if (socket === connection) {
+        recordFailure(key);
+        disposeRealtime();
+      }
     };
     connection.onmessage = ({ data }) => {
       if (socket !== connection) return;
@@ -143,9 +170,10 @@ async function connectRealtime(session) {
         if (message.event !== "rpc:result" || !entry) return;
         pending.delete(message.requestId);
         clearTimeout(entry.timer);
-        if (message.status >= 200 && message.status < 300)
+        if (message.status >= 200 && message.status < 300) {
+          resetRetry(key);
           entry.resolve(message.data);
-        else
+        } else
           entry.reject(
             Object.assign(Error(message.data.error), {
               status: message.status,
@@ -187,10 +215,15 @@ export async function realtimePost(
     body: { ...body, clientId: session.clientId, seatId: session.seatId },
   };
   const readOnly = ["chrome/state", "questions/list"].includes(action);
+  const key = realtimeKey(session);
+  if (retryKey !== key) resetRetry(key);
+  // 조회만 대체 통신을 유지하고 명시적인 변경 요청은 기존 전송 정책을 따른다.
+  if (readOnly && Date.now() < retryAt) return post(session, action, body, id);
   let connection;
   try {
-    connection = await connectRealtime(session);
+    connection = await connectRealtime(session, key);
   } catch (error) {
+    if (retryKey === key && Date.now() >= retryAt) recordFailure(key);
     if (readOnly) return post(session, action, body, id);
     throw error;
   }
@@ -202,7 +235,10 @@ export async function realtimePost(
     const requestId = crypto.randomUUID();
     const timer = setTimeout(() => {
       pending.delete(requestId);
-      if (socket === connection) closeRealtime();
+      if (socket === connection) {
+        recordFailure(key);
+        disposeRealtime();
+      }
       reject(Error("실시간 응답 시간 초과"));
     }, 10000);
     pending.set(requestId, { resolve, reject, timer });
@@ -213,10 +249,21 @@ export async function realtimePost(
     } catch (error) {
       pending.delete(requestId);
       clearTimeout(timer);
-      if (socket === connection) closeRealtime();
+      if (socket === connection) {
+        recordFailure(key);
+        disposeRealtime();
+      }
       reject(error);
     }
   }).catch((error) => {
+    // 조회 RPC의 일시적 서버 오류는 연결을 정리하고 HTTP로 복구한다.
+    if (readOnly && [500, 502, 503, 504].includes(error.status)) {
+      if (socket === connection && retryKey === key) {
+        recordFailure(key);
+        disposeRealtime();
+      }
+      return post(session, action, body, id);
+    }
     // 상태 조회는 전송 후 응답을 잃어도 HTTP로 안전하게 다시 조회할 수 있다.
     if (
       error.code === "REALTIME_HTTP_REQUIRED" ||

@@ -4,10 +4,12 @@ dist/
 build/
 out/
 .output/
-coverage/
-.nyc_output/
 *.tsbuildinfo
 *.vsix
+
+# 테스트 결과물
+coverage/
+.nyc_output/
 
 # 환경 변수 및 인증 정보
 .env
@@ -19,15 +21,10 @@ coverage/
 *.p12
 
 # 실행 데이터 및 로그
-/backend/server/data/
-/backend/lecture-survey/survey/data/
-/backend/lecture-survey/data/
+/server/data/
 logs/
 *.log
-*.sqlite3
-*.sqlite3-*
-*.sqlite
-*.sqlite-*
+*.jsonl
 
 # 캐시 및 임시 파일
 .cache/
@@ -36,18 +33,16 @@ logs/
 *.cache
 *.tmp
 *.swp
+.DS_Store
+Thumbs.db
+
+# Python 및 Notebook 실습 환경
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 .venv/
 venv/
 .ipynb_checkpoints/
-.DS_Store
-Thumbs.db
-Desktop.ini
-
-# Python 린트 캐시 및 개인 실습 파일
-.ruff_cache/
-.mypy_cache/
 /test-workspace/*
 !/test-workspace/.gitkeep

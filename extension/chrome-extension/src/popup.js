@@ -1,3 +1,4 @@
+import { setText, setAttribute, createQuestionList } from "./popupView.js";
 import { hostPermission } from "./protocol.js";
 import { STUDENT_SERVER_URL } from "./server-config.js";
 if (window.parent !== window) document.body.classList.add("embedded");
@@ -9,13 +10,13 @@ let captureInProgress = false;
 let activeHelpId = null;
 let connected = false;
 let previousConnectionText;
-let questionsSignature = null;
+const renderQuestions = createQuestionList(document, element("questions"));
 let previouslyLinked = false;
 let capturedImage;
 let messageSource;
 
 function showMessage(message, source = "action") {
-  element("message").textContent = message;
+  setText(element("message"), message);
   messageSource = message ? source : undefined;
 }
 function clearCapture() {
@@ -25,10 +26,58 @@ function clearCapture() {
   element("capture-preview").hidden = true;
   element("remove-capture").hidden = true;
 }
+function updateJoinMode() {
+  const instructor =
+    document.querySelector('input[name="mode"]:checked').value === "instructor";
+  element("seat-field").hidden = instructor;
+  element("seat").disabled = instructor;
+  element("seat").required = !instructor;
+  setText(
+    document.querySelector('label[for="code"]'),
+    instructor ? "강사 접속 코드" : "강의 접속 코드",
+  );
+}
+for (const option of document.querySelectorAll('input[name="mode"]'))
+  option.addEventListener("change", updateJoinMode);
 function render(data) {
+  const instructor = data.connected && data.role === "instructor";
+  element("instructor").hidden = !instructor;
+  if (instructor) {
+    // 강사는 좌석·설문·수강생 기능 없이 읽기 전용 화면만 사용
+    connected = false;
+    for (const id of ["join", "survey", "connected"]) element(id).hidden = true;
+    element("connection-actions").hidden = false;
+    element("restore-permission").hidden = !data.permissionRequired;
+    setText(element("disconnect"), "연결 해제");
+    const live = data.instructorStatus === "connected";
+    setText(element("connection"), live ? "강사" : "강사 · 확인 중");
+    setAttribute(element("connection"), "data-connected", String(live));
+    setText(
+      element("instructor-status"),
+      data.permissionRequired
+        ? "서버 접근 권한을 다시 허용해 주세요."
+        : live
+          ? "웹페이지 우측 하단에 실시간 수업 신호가 표시됩니다."
+          : data.instructorStatus === "fallback"
+            ? "HTTP 조회 중"
+            : "서버 연결 확인 중",
+    );
+    element("editor-consent").hidden = true;
+    clearCapture();
+    renderQuestions.reset();
+    return;
+  }
+  const instructorOption = document.querySelector(
+    'input[name="mode"][value="instructor"]',
+  );
+  instructorOption.disabled = Boolean(data.registrationPending);
+  if (instructorOption.disabled && instructorOption.checked)
+    document.querySelector('input[name="mode"][value="onsite"]').checked = true;
+  updateJoinMode();
   connected = data.connected;
   const disconnectPending = data.disconnectPending === true;
   element("join").hidden = connected || disconnectPending;
+  element("cancel-registration").hidden = !data.registrationPending;
   const statePending = connected && !data.state;
   element("survey").hidden = !connected || statePending || !data.surveyPending;
   element("connected").hidden =
@@ -36,17 +85,21 @@ function render(data) {
   element("connection-actions").hidden =
     !disconnectPending &&
     (!connected || (!statePending && Boolean(data.surveyPending)));
-  element("disconnect").textContent = disconnectPending
-    ? "연결 해제 재시도"
-    : "연결 해제";
+  element("restore-permission").hidden = data.permissionRequired !== true;
+  setText(
+    element("disconnect"),
+    disconnectPending ? "연결 해제 재시도" : "연결 해제",
+  );
   const connectionText = disconnectPending
     ? "연결 해제 대기 중"
-    : connected
-      ? `${data.online ? "온라인" : "현장"} ${data.seatNumber}번${statePending ? " · 확인 중" : ""}`
-      : "미접속";
-  if (element("connection").textContent !== connectionText)
-    element("connection").textContent = connectionText;
-  element("connection").setAttribute(
+    : data.registrationPending
+      ? "접속 확인 대기 중"
+      : connected
+        ? `${data.online ? "온라인" : "현장"} ${data.seatNumber}번${statePending ? " · 확인 중" : ""}`
+        : "미접속";
+  setText(element("connection"), connectionText);
+  setAttribute(
+    element("connection"),
     "data-connected",
     String(connected && !statePending),
   );
@@ -60,7 +113,7 @@ function render(data) {
     element("editor-consent").reset();
     previouslyLinked = false;
     clearCapture();
-    questionsSignature = null;
+    renderQuestions.reset();
     activeHelpId = null;
     return;
   }
@@ -69,12 +122,15 @@ function render(data) {
     previouslyLinked = true;
     element("editor-consent").hidden = true;
   }
-  element("editor-ticket").textContent =
+  setText(
+    element("editor-ticket"),
     previouslyLinked || data.state.editorPreviouslyConnected
       ? "VS Code 재연결"
-      : "VS Code 연결";
+      : "VS Code 연결",
+  );
   const shareState = data.state.screenShareRequestState;
-  element("share-screen").textContent =
+  setText(
+    element("share-screen"),
     shareState === "student_pending"
       ? "화면 공유 요청 취소"
       : shareState === "active"
@@ -83,8 +139,10 @@ function render(data) {
           ? "화면 선택 및 공유 시작"
           : shareState === "pending"
             ? "화면 공유 요청 수락"
-            : "실시간 화면 공유 요청";
-  element("screen-status").textContent =
+            : "실시간 화면 공유 요청",
+  );
+  setText(
+    element("screen-status"),
     shareState === "student_pending"
       ? "조교의 수락을 기다리는 중입니다."
       : shareState === "accepted"
@@ -95,9 +153,11 @@ function render(data) {
             ? "화면 공유 요청이 거절되었습니다."
             : shareState === "active"
               ? "화면 공유 중"
-              : "";
+              : "",
+  );
   for (const button of document.querySelectorAll("[data-signal]")) {
-    button.setAttribute(
+    setAttribute(
+      button,
       "aria-pressed",
       String(button.dataset.signal === data.state.signal),
     );
@@ -105,9 +165,10 @@ function render(data) {
   element("editor-link").hidden = data.state.editorLinkAvailable !== true;
   element("editor-ticket").hidden =
     data.state.editorConnected === true || !element("editor-consent").hidden;
-  element("editor-status").textContent = data.state.editorConnected
-    ? "연동됨"
-    : "미연동";
+  setText(
+    element("editor-status"),
+    data.state.editorConnected ? "연동됨" : "미연동",
+  );
   element("onsite").hidden = data.online;
   element("online").hidden = !data.online;
   activeHelpId = data.state.activeHelpRequestId;
@@ -118,32 +179,10 @@ function render(data) {
       : status === "in_progress"
         ? "조교 지원 중"
         : "지원 요청 없음";
-  if (element("help-status").textContent !== helpStatusText)
-    element("help-status").textContent = helpStatusText;
+  setText(element("help-status"), helpStatusText);
   element("help").hidden = Boolean(activeHelpId);
   element("cancel").hidden = !activeHelpId;
-  if (!Array.isArray(data.questions)) return;
-  const list = element("questions");
-  const nextSignature = JSON.stringify(data.questions);
-  if (questionsSignature === nextSignature) return;
-  questionsSignature = nextSignature;
-  list.replaceChildren();
-  if (data.questions.length === 0) list.textContent = "보낸 질문이 없습니다.";
-  for (const question of data.questions) {
-    const article = document.createElement("article");
-    const title = document.createElement("p");
-    const state = document.createElement("small");
-    const answer = document.createElement("p");
-    // 서버에서 받은 질문과 답변은 HTML이 아닌 텍스트로만 출력한다.
-    title.textContent = question.text;
-    const recipient = document.createElement("strong");
-    recipient.textContent =
-      question.kind === "professor" ? "교수님 질문" : "실습 질문";
-    state.textContent = question.answeredAt ? "답변 완료" : "답변 대기";
-    answer.textContent = question.answer ?? "";
-    article.append(recipient, title, state, answer);
-    list.append(article);
-  }
+  renderQuestions(data.questions);
 }
 async function run(message, onSuccess) {
   const isBackgroundRefresh = message.type === "state";
@@ -164,6 +203,7 @@ async function run(message, onSuccess) {
     if (isBackgroundRefresh && requestRevision !== actionRevision) return;
     if (!response.ok) {
       if (response.disconnected) render({ connected: false });
+      else if (response.result) render(response.result);
       throw Error(response.error);
     }
     if (isBackgroundRefresh && busy) return;
@@ -191,6 +231,15 @@ async function authorize(serverUrl) {
   if (!(await chrome.permissions.request(hostPermission(serverUrl))))
     throw Error("서버 접근 권한이 필요합니다.");
 }
+element("restore-permission").onclick = async () => {
+  if (busy) return;
+  try {
+    await authorize(STUDENT_SERVER_URL);
+    await run({ type: "permission-restored" });
+  } catch (error) {
+    showMessage(error.message);
+  }
+};
 element("connect").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -211,6 +260,18 @@ element("connect").addEventListener("submit", async (event) => {
     showMessage(error.message);
   }
 });
+element("cancel-registration").onclick = async () => {
+  try {
+    const code = element("code").value;
+    if (!code) throw Error("접속 코드를 입력해 주세요.");
+    await authorize(STUDENT_SERVER_URL);
+    await run({ type: "cancel-registration", code }, () => {
+      element("code").value = "";
+    });
+  } catch (error) {
+    showMessage(error.message);
+  }
+};
 element("editor-ticket").onclick = () => {
   element("editor-consent").reset();
   element("editor-consent").hidden = false;
@@ -339,6 +400,7 @@ async function readCapture() {
 setInterval(() => {
   if (!document.hidden) void readCapture().catch(() => {});
 }, 1000);
+updateJoinMode();
 void run({ type: "state" });
 setInterval(() => {
   if (!document.hidden && !busy) void run({ type: "state" });

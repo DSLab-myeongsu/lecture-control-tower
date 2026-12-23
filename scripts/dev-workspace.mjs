@@ -49,6 +49,7 @@ export async function openDevelopmentWorkspace({
     "LCT_DEV_LAUNCH_TOKEN",
     "STUDENT_ACCESS_CODE",
     "DASHBOARD_ACCESS_CODE",
+    "INSTRUCTOR_ACCESS_CODE",
     "OPENROUTER_API_KEY",
   ])
     delete vscodeEnvironment[key];
@@ -63,7 +64,7 @@ export async function openDevelopmentWorkspace({
   }
 
   const workspacePath = resolve(projectRoot, "test-workspace");
-  const extensionPath = resolve(projectRoot, "extension/student-extension");
+  const extensionPath = resolve(projectRoot, "extension/vscode-extension");
 
   // 별도 프로세스로 실행하여 서버 종료 시 일반 VS Code 창까지 강제 종료하지 않는다.
   const vscodeProcess = spawnProcess(

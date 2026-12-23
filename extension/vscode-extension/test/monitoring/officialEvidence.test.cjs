@@ -125,7 +125,7 @@ test("exact terminal lookup returns only the unresolved failed execution after o
 
 test("server and extension expose exactly the same 18 read-only tools", () => {
   const contract = require("../../src/capture/vscodeTools.cjs");
-  const server = require("../../../../backend/server/src/services/vscodeTools.cjs");
+  const server = require("../../../../server/src/services/vscodeTools.cjs");
   // 문서의 제목 대신 실제 실행 계약을 검증한다.
   assert.equal(contract.tools.length, 18);
   assert.equal(
@@ -918,7 +918,7 @@ test("long split terminal streams retain failure context for AI without changing
 });
 
 test("server and extension terminal evidence agree on error locations and bounded output", () => {
-  const server = require("../../../../backend/server/src/services/terminalEvidence.cjs");
+  const server = require("../../../../server/src/services/terminalEvidence.cjs");
   const extension = require("../../src/capture/terminalEvidence.cjs");
   const transcript = [
     "starting",

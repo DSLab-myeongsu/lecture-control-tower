@@ -1,4 +1,9 @@
-import { closeRealtime, realtimePost as post } from "./protocol.js";
+import {
+  closeRealtime,
+  hostPermission,
+  realtimePost as post,
+} from "./protocol.js";
+import { createInstructorSession } from "./instructorSession.js";
 import { captureActiveTab } from "./capture.js";
 import { STUDENT_SERVER_URL } from "./server-config.js";
 
@@ -14,9 +19,29 @@ export function initializeBackground({
   const disconnectRetryIntervalMs = 30_000;
   let cachedState;
   let cachedQuestions;
-  const ready = recoveryStorage.setAccessLevel({
-    accessLevel: "TRUSTED_CONTEXTS",
+  const instructor = createInstructorSession({
+    serverUrl,
+    storage,
+    permissions: chrome.permissions,
   });
+  const ready = recoveryStorage
+    .setAccessLevel({
+      accessLevel: "TRUSTED_CONTEXTS",
+    })
+    .then(async () => {
+      // 이전 좌석 등록이 남아 있으면 강사 인증을 복원하지 않는다.
+      const existing = await recoveryStorage.get("session");
+      const pending = await recoveryStorage.get("pendingRegistration");
+      if (
+        existing.session?.serverUrl === serverUrl ||
+        pending.pendingRegistration?.serverUrl === serverUrl
+      ) {
+        if ((await storage.get("instructorSession")).instructorSession)
+          await storage.remove("instructorSession");
+        return;
+      }
+      await instructor.restore();
+    });
   let queue = Promise.resolve();
   const serial = (operation) => {
     const next = queue.then(() => ready).then(operation);
@@ -69,7 +94,24 @@ export function initializeBackground({
     if (!(await chrome.alarms.get(alarmName)))
       await chrome.alarms.create(alarmName, { periodInMinutes: 0.5 });
   }
+  async function hasServerPermission(session) {
+    return chrome.permissions.contains(hostPermission(session.serverUrl));
+  }
+  function permissionRequiredView(session) {
+    closeRealtime();
+    cachedState = undefined;
+    cachedQuestions = undefined;
+    return {
+      ...(session.pendingDisconnect
+        ? disconnectPendingView()
+        : { ...sessionView(session), state: null }),
+      permissionRequired: true,
+      warning: "서버 접근 권한을 다시 허용해 주세요.",
+    };
+  }
   async function retryDisconnect(session, force = false) {
+    if (!(await hasServerPermission(session)))
+      return permissionRequiredView(session);
     const pendingDisconnect = session.pendingDisconnect;
     if (force || clock() >= pendingDisconnect.nextAttemptAt) {
       // 재전송 전에 요청 ID와 다음 시도 시점을 저장해 워커 재시작에도 유지한다.
@@ -104,18 +146,21 @@ export function initializeBackground({
       clock() - cache.checkedAt < refreshIntervalMs
     );
   }
+  function sessionView(session) {
+    return {
+      connected: true,
+      online: session.seatId.startsWith("online-"),
+      seatNumber: session.seatNumber ?? Number(session.seatId.split("-")[1]),
+      surveyPending: Boolean(session.surveyPath && !session.surveyDismissed),
+    };
+  }
   async function refresh(
     session,
     readQuestions = true,
     allowPending = false,
     useCache = false,
   ) {
-    const view = {
-      connected: true,
-      online: session.seatId.startsWith("online-"),
-      seatNumber: session.seatNumber ?? Number(session.seatId.split("-")[1]),
-      surveyPending: Boolean(session.surveyPath && !session.surveyDismissed),
-    };
+    const view = sessionView(session);
     let state;
     try {
       if (useCache && fresh(cachedState, session)) {
@@ -191,16 +236,91 @@ export function initializeBackground({
     }
     return result;
   }
+  async function loadPendingRegistration() {
+    const { pendingRegistration } = await recoveryStorage.get(
+      "pendingRegistration",
+    );
+    if (pendingRegistration && pendingRegistration.serverUrl !== serverUrl) {
+      await recoveryStorage.remove("pendingRegistration");
+      return undefined;
+    }
+    return pendingRegistration;
+  }
+  function registrationPendingView() {
+    return {
+      connected: false,
+      registrationPending: true,
+      warning:
+        "접속 결과가 확인되지 않았습니다. 다시 접속하거나 기존 요청을 취소하세요.",
+    };
+  }
+  async function cancelRegistration(registration, code) {
+    const { deviceId } = await recoveryStorage.get("deviceId");
+    const result = await post(
+      { serverUrl, clientId: registration.clientId },
+      "chrome/cancel-registration",
+      { deviceId: deviceId ?? registration.clientId },
+      registration.id,
+      code,
+    );
+    if (result?.ok !== true) throw Error("등록 취소 응답 확인 실패");
+    await recoveryStorage.remove("pendingRegistration");
+  }
   async function perform(message, sender) {
     let session = await loadSession();
     const { type } = message;
+    if (instructor.active) {
+      if (type === "disconnect") {
+        await instructor.logout();
+        await chrome.alarms.clear(alarmName);
+        return { connected: false };
+      }
+      if (["state", "alarm", "permission-restored"].includes(type)) {
+        await instructor.wake();
+        return instructor.view();
+      }
+      throw Error("강사 연결을 먼저 해제하세요.");
+    }
+    if (type === "connect" && message.mode === "instructor") {
+      // 미확인 등록 및 해제 요청까지 정리한 뒤에만 강사 역할 전환 허용
+      if (session || (await loadPendingRegistration()))
+        throw Error("기존 좌석 연결 또는 미확인 접속을 먼저 해제하세요.");
+      if (typeof message.code !== "string" || !message.code)
+        throw Error("강사 접속 코드를 입력해 주세요.");
+      await instructor.login(message.code);
+      await ensureAlarm();
+      return instructor.view();
+    }
     if (session?.pendingDisconnect) {
-      if (!["state", "alarm", "disconnect"].includes(type))
+      if (
+        !["state", "alarm", "disconnect", "permission-restored"].includes(type)
+      )
         throw Object.assign(
           Error("기존 좌석의 연결 해제가 완료될 때까지 기다려 주세요."),
           { status: 409 },
         );
-      return retryDisconnect(session, type === "disconnect");
+      return retryDisconnect(
+        session,
+        ["disconnect", "permission-restored"].includes(type),
+      );
+    }
+    // 권한이 사라져도 세션과 해제 의사를 보존하고 사용자 재승인을 기다린다.
+    if (
+      session &&
+      type !== "disconnect" &&
+      !(await hasServerPermission(session))
+    ) {
+      const view = permissionRequiredView(session);
+      if (["state", "alarm", "permission-restored"].includes(type)) return view;
+      throw Error(view.warning);
+    }
+    if (!session && type === "cancel-registration") {
+      const registration = await loadPendingRegistration();
+      if (registration) {
+        if (!message.code) throw Error("접속 코드를 입력해 주세요.");
+        await cancelRegistration(registration, message.code);
+      }
+      return { connected: false };
     }
     if (type === "connect") {
       if (session) throw Error("기존 연결을 먼저 해제하세요.");
@@ -222,21 +342,10 @@ export function initializeBackground({
         workSharingAllowed,
         aiAnalysisAllowed,
       ]);
-      const { pendingRegistration } = await recoveryStorage.get(
-        "pendingRegistration",
-      );
+      const pendingRegistration = await loadPendingRegistration();
       if (pendingRegistration && pendingRegistration.key !== key) {
-        if (pendingRegistration.serverUrl === serverUrl) {
-          // 이전 요청을 취소한 뒤에만 다른 좌석을 등록한다.
-          await post(
-            { serverUrl, clientId: pendingRegistration.clientId },
-            "chrome/cancel-registration",
-            {},
-            pendingRegistration.id,
-            message.code,
-          );
-        }
-        await recoveryStorage.remove("pendingRegistration");
+        // 이전 요청의 반납을 확인한 뒤에만 다른 좌석을 등록한다.
+        await cancelRegistration(pendingRegistration, message.code);
       }
       let { deviceId } = await recoveryStorage.get("deviceId");
       if (!deviceId) {
@@ -253,20 +362,47 @@ export function initializeBackground({
               id: crypto.randomUUID(),
             };
       await recoveryStorage.set({ pendingRegistration: registration });
-      const result = await post(
-        { serverUrl, clientId: registration.clientId },
-        "connect",
-        {
-          seatNumber,
-          deviceId,
-          attendanceMode: message.mode,
-          chromeOwner: true,
-          workSharingAllowed,
-          aiAnalysisAllowed,
-        },
-        registration.id,
-        message.code,
-      );
+      let result;
+      try {
+        result = await post(
+          { serverUrl, clientId: registration.clientId },
+          "connect",
+          {
+            seatNumber,
+            deviceId,
+            attendanceMode: message.mode,
+            chromeOwner: true,
+            workSharingAllowed,
+            aiAnalysisAllowed,
+          },
+          registration.id,
+          message.code,
+        );
+      } catch (error) {
+        // 첫 요청에서 서버가 명확히 등록을 거부한 경우에만 미확인 기록을 제거한다.
+        if (
+          registration !== pendingRegistration &&
+          [
+            "ACCESS_CODE_INVALID",
+            "REGISTRATION_INVALID",
+            "ACCESS_RATE_LIMIT",
+            "SEAT_OCCUPIED",
+            "SEAT_RESERVED",
+            "DEVICE_ALREADY_CONNECTED",
+          ].includes(error.code)
+        )
+          await recoveryStorage.remove("pendingRegistration");
+        throw error;
+      }
+      if (
+        typeof result?.seatId !== "string" ||
+        !/^(seat|online)-[1-9]\d*$/.test(result.seatId) ||
+        typeof result.runId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,160}$/.test(result.runId) ||
+        typeof result.sessionToken !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/.test(result.sessionToken)
+      )
+        throw Error("접속 응답을 확인할 수 없습니다.");
       session = {
         serverUrl,
         clientId: registration.clientId,
@@ -283,7 +419,11 @@ export function initializeBackground({
       await storage.set({ replyCount: 0 });
       await ensureAlarm();
     }
-    if (!session) return { connected: false };
+    if (!session) {
+      return (await loadPendingRegistration())
+        ? registrationPendingView()
+        : { connected: false };
+    }
     if (type === "survey-open" || type === "survey-skip") {
       if (session.surveyPath && !session.surveyDismissed) {
         if (type === "survey-open") {
@@ -501,7 +641,7 @@ export function initializeBackground({
     return refresh(
       session,
       type !== "alarm",
-      ["connect", "state", "alarm"].includes(type),
+      ["connect", "state", "alarm", "permission-restored"].includes(type),
       ["state", "alarm"].includes(type),
     );
   }
@@ -524,7 +664,9 @@ export function initializeBackground({
       if (
         session &&
         !session.pendingDisconnect &&
-        ["connect", "state", "alarm"].includes(message.type) &&
+        ["connect", "state", "alarm", "permission-restored"].includes(
+          message.type,
+        ) &&
         sessionEnded(error)
       ) {
         await clearSession();
@@ -537,6 +679,9 @@ export function initializeBackground({
       return {
         ok: false,
         status: error.status,
+        ...(!session && (await loadPendingRegistration())
+          ? { result: registrationPendingView() }
+          : {}),
         error: error.message || "연결에 실패했습니다.",
       };
     }
@@ -568,6 +713,19 @@ export function initializeBackground({
     );
     return true;
   });
+  chrome.runtime.onConnect?.addListener((port) => {
+    if (
+      port.name !== "instructor-signals" ||
+      port.sender?.id !== chrome.runtime.id ||
+      port.sender.frameId !== 0 ||
+      !/^https?:\/\//.test(port.sender.url ?? "")
+    )
+      return;
+    void serial(() => instructor.subscribe(port)).catch(() => {});
+  });
+  chrome.permissions.onRemoved?.addListener(() => {
+    void serial(() => instructor.wake()).catch(() => {});
+  });
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === alarmName)
       void serial(() => dispatch({ type: "alarm" })).catch(() => {});
@@ -575,7 +733,7 @@ export function initializeBackground({
   // 브라우저 재시작 및 확장 갱신 후에도 유효한 세션의 상태 확인을 재개한다.
   const resume = (checkNow = false) =>
     serial(async () => {
-      if (!(await loadSession())) return;
+      if (!(await loadSession()) && !instructor.active) return;
       await ensureAlarm();
       if (checkNow) await dispatch({ type: "alarm" });
     }).catch(() => {});
