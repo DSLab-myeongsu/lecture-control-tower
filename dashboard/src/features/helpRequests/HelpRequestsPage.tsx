@@ -1,4 +1,4 @@
-import { StudentAttachment } from "../../shared/components/StudentAttachment";
+import { CaptureLabelSummary, StudentAttachment } from "../../shared/components/StudentAttachment";
 import { HelpCaptureStatus } from "../../shared/components/HelpCaptureStatus";
 import {
   Bell,
@@ -323,35 +323,33 @@ export default function HelpRequestsPage({
                     번 좌석
                   </h3>
                   <p>호출 시각: {formatTime(request.requestedAt)}</p>
-                  {!isArchive &&
-                    studentStatuses[request.seatId]?.isConnected &&
-                    (request.status === "pending" ||
-                      request.status === "in_progress" ||
-                      request.captureSnapshotId) && (
-                      <button
-                        type="button"
-                        className="lct-help-work-button"
-                        onClick={() =>
-                          onShowWork(
-                            request.seatId,
-                            request.captureSnapshotId ?? undefined,
-                          )
-                        }
-                      >
-                        <Monitor size={16} aria-hidden="true" /> 실습 보기
-                      </button>
+                  <div className="lct-help-work-status">
+                    {!isArchive &&
+                      studentStatuses[request.seatId]?.isConnected &&
+                      (request.status === "pending" ||
+                        request.status === "in_progress" ||
+                        request.captureSnapshotId) && (
+                        <button
+                          type="button"
+                          className="lct-help-work-button"
+                          onClick={() =>
+                            onShowWork(
+                              request.seatId,
+                              request.captureSnapshotId ?? undefined,
+                            )
+                          }
+                        >
+                          <Monitor size={16} aria-hidden="true" /> 실습 보기
+                        </button>
+                      )}
+                    {!isArchive && (
+                      <HelpCaptureStatus
+                        student={studentStatuses[request.seatId]}
+                        requestId={request.id}
+                      />
                     )}
-                  {!isArchive && (
-                    <HelpCaptureStatus
-                      student={studentStatuses[request.seatId]}
-                      requestId={request.id}
-                    />
-                  )}
-                  {!isArchive &&
-                    request.attached &&
-                    ["pending", "in_progress"].includes(request.status) && (
-                      <StudentAttachment id={request.id} />
-                    )}
+                  </div>
+
                 </div>
               </div>
               <span className={`lct-request-status ${request.status}`}>
@@ -442,6 +440,11 @@ export default function HelpRequestsPage({
                 </div>
               )}
             </dl>
+            {!isArchive && request.attached && request.status !== "cancelled" ? (
+              <StudentAttachment id={request.id} request={request} runId={serverRun?.id} />
+            ) : (
+              <CaptureLabelSummary request={request} />
+            )}
             {request.status !== "cancelled" &&
               (!isArchive || request.status === "completed") && (
                 <HelpRequestActions

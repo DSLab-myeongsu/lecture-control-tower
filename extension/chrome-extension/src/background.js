@@ -80,7 +80,6 @@ export function initializeBackground({
       "replyCount",
       "notifiedReplyCount",
       "capture",
-      "editorLaunch",
     ]);
   }
   async function loadSession() {
@@ -129,6 +128,7 @@ export function initializeBackground({
       } catch (error) {
         if (!sessionEnded(error)) return disconnectPendingView();
       }
+      await saveConsentRecord(session);
       await clearSession();
       return { connected: false };
     }
@@ -161,43 +161,103 @@ export function initializeBackground({
     const postSurveyPath = resolvePostSurveyPath(session);
     return {
       connected: true,
+      helpCaptureConsent: session.helpCaptureConsent,
+      editorConsent: session.editorConsent,
       online: session.seatId.startsWith("online-"),
       seatNumber: session.seatNumber ?? Number(session.seatId.split("-")[1]),
-      surveyPending: Boolean(
-        session.surveyPath &&
-          !session.surveyDismissed &&
-          !session.surveyCompleted,
-      ),
+      surveyPending: Boolean(session.surveyPath && !session.surveyDismissed),
       surveyAvailable: Boolean(session.surveyPath),
+      surveySkipped: Boolean(session.surveySkipped),
       surveyCompleted: Boolean(session.surveyCompleted),
       postSurveyAvailable: Boolean(postSurveyPath),
       postSurveyCompleted: Boolean(session.postSurveyCompleted),
     };
+  }
+  // 동일 서버 실행 및 좌석의 동의를 연결 세션과 분리해 보존한다.
+  function consentRecordKey(session) {
+    return JSON.stringify([session.serverUrl, session.runId, session.seatId]);
+  }
+  async function saveConsentRecord(session) {
+    const { consentRecords = {} } = await recoveryStorage.get("consentRecords");
+    consentRecords[consentRecordKey(session)] = {
+      editorConsent: session.editorConsent,
+      helpCaptureConsent: session.helpCaptureConsent,
+    };
+    await recoveryStorage.set({ consentRecords, session });
+  }
+  async function restoreConsentRecord(session) {
+    const { consentRecords = {} } = await recoveryStorage.get("consentRecords");
+    const record = consentRecords[consentRecordKey(session)];
+    if (record) Object.assign(session, record);
+  }
+  // 설문 제출 식별자는 연결 세션과 분리하여 동일 강의 실행 및 좌석에서 복원한다.
+  function surveyRecordKey(session) {
+    return JSON.stringify([
+      session.serverUrl,
+      session.runId,
+      session.seatId,
+      session.surveyPath,
+      resolvePostSurveyPath(session),
+    ]);
+  }
+  async function saveSurveyRecord(session) {
+    if (!session.surveyPath && !resolvePostSurveyPath(session)) return;
+    const { surveyRecords = {} } = await recoveryStorage.get("surveyRecords");
+    surveyRecords[surveyRecordKey(session)] = {
+      surveySubmissionId: session.surveySubmissionId ?? null,
+      postSurveySubmissionId: session.postSurveySubmissionId ?? null,
+      surveyCompleted: Boolean(session.surveyCompleted),
+      postSurveyCompleted: Boolean(session.postSurveyCompleted),
+    };
+    await recoveryStorage.set({ surveyRecords });
+  }
+  async function restoreSurveyRecord(session) {
+    const { surveyRecords = {} } = await recoveryStorage.get("surveyRecords");
+    const record = surveyRecords[surveyRecordKey(session)];
+    if (!record) return;
+    Object.assign(session, record);
+    await refreshSurveyCompletion(session);
+    if (session.surveyCompleted) session.surveyDismissed = true;
   }
   // 제출 식별자로 실제 저장 여부만 확인한다. 설문 응답 내용은 조회하지 않는다.
   async function refreshSurveyCompletion(session) {
     let changed = false;
     for (const [path, idKey, completedKey] of [
       [session.surveyPath, "surveySubmissionId", "surveyCompleted"],
-      [resolvePostSurveyPath(session), "postSurveySubmissionId", "postSurveyCompleted"],
+      [
+        resolvePostSurveyPath(session),
+        "postSurveySubmissionId",
+        "postSurveyCompleted",
+      ],
     ]) {
       if (!path || !session[idKey] || session[completedKey]) continue;
       try {
         const url = new URL(path + "/status", session.serverUrl);
         if (url.origin !== new URL(session.serverUrl).origin) continue;
         url.searchParams.set("submission_id", session[idKey]);
-        const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
+        const response = await fetch(url, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(2500),
+        });
         if (response.ok && (await response.json()).completed === true) {
           session[completedKey] = true;
           changed = true;
         }
-      } catch { /* 다음 상태 갱신에서 다시 확인한다. */ }
+      } catch {
+        /* 다음 상태 갱신에서 다시 확인한다. */
+      }
     }
-    if (changed) await recoveryStorage.set({ session });
+    if (changed) {
+      await saveSurveyRecord(session);
+      await recoveryStorage.set({ session });
+    }
   }
   function newSurveySubmissionId() {
-    return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
-      .replaceAll("+", "-").replaceAll("/", "_");
+    return btoa(
+      String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))),
+    )
+      .replaceAll("+", "-")
+      .replaceAll("/", "_");
   }
   async function refresh(
     session,
@@ -241,19 +301,31 @@ export function initializeBackground({
     }
     const { replyCount = 0 } = await storage.get("replyCount");
     const unreadReplyCount = Math.max(0, state.questionReplyCount - replyCount);
-    await chrome.action.setBadgeText({ text: unreadReplyCount ? String(Math.min(unreadReplyCount, 99)) : "" });
+    await chrome.action.setBadgeText({
+      text: unreadReplyCount ? String(Math.min(unreadReplyCount, 99)) : "",
+    });
     // 조회 여부와 별도로 알림 중복을 방지한다.
-    const { notifiedReplyCount = replyCount } = await storage.get("notifiedReplyCount");
+    const { notifiedReplyCount = replyCount } =
+      await storage.get("notifiedReplyCount");
     if (state.questionReplyCount > notifiedReplyCount && chrome.notifications) {
       try {
         await chrome.notifications.create("lecture-reply", {
-          type: "basic", iconUrl: chrome.runtime.getURL("notification.png"),
-          title: "Application Name", message: "질문에 대한 새 답변이 도착했습니다.",
+          type: "basic",
+          iconUrl: chrome.runtime.getURL("notification.png"),
+          title: "Application Name",
+          message: "질문에 대한 새 답변이 도착했습니다.",
         });
         await storage.set({ notifiedReplyCount: state.questionReplyCount });
-      } catch { /* 알림 실패가 상태 조회를 중단하지 않도록 처리 */ }
+      } catch {
+        /* 알림 실패가 상태 조회를 중단하지 않도록 처리 */
+      }
     }
-    const result = { ...view, seatNumber: state.seatNumber, state, unreadReplyCount };
+    const result = {
+      ...view,
+      seatNumber: state.seatNumber,
+      state,
+      unreadReplyCount,
+    };
     if (!readQuestions) return result;
     try {
       if (
@@ -282,7 +354,6 @@ export function initializeBackground({
           throw error;
         }
       }
-
     } catch (error) {
       if (!allowPending) throw error;
       // 질문 이력 조회 실패로 좌석 등록 성공을 취소하지 않는다.
@@ -473,6 +544,8 @@ export function initializeBackground({
         surveyCompleted: false,
         postSurveyCompleted: false,
       };
+      await restoreConsentRecord(session);
+      await restoreSurveyRecord(session);
       // 접속 코드가 아닌 실행 단위 세션만 신뢰된 확장 컨텍스트에 보존한다.
       await recoveryStorage.set({ session });
       await recoveryStorage.remove("pendingRegistration");
@@ -483,6 +556,49 @@ export function initializeBackground({
       return (await loadPendingRegistration())
         ? registrationPendingView()
         : { connected: false };
+    }
+    if (type === "save-consents") {
+      // 기존 동의를 유지하며 새로 선택한 항목만 추가한다.
+      const workSharingAllowed =
+        session.editorConsent?.workSharingAllowed === true ||
+        message.consents?.workSharingAllowed === true;
+      session.editorConsent = {
+        workSharingAllowed,
+        aiAnalysisAllowed:
+          workSharingAllowed &&
+          (session.editorConsent?.aiAnalysisAllowed === true ||
+            message.consents?.aiAnalysisAllowed === true),
+      };
+      if (message.consents?.captureConsent === true)
+        session.helpCaptureConsent = true;
+      await saveConsentRecord(session);
+      return refresh(session);
+    }
+    if (type === "survey-next") {
+      await refreshSurveyCompletion(session);
+      if (
+        !session.surveyPath ||
+        session.surveyDismissed ||
+        (!session.surveyCompleted && !session.surveySkipped)
+      )
+        throw Error("설문조사에 참여하거나 건너뛰기를 선택해 주세요.");
+      // 기존 동의를 유지하고 새로 선택한 항목을 추가한다.
+      const workSharingAllowed =
+        session.editorConsent?.workSharingAllowed === true ||
+        message.consents?.workSharingAllowed === true;
+      session.editorConsent = {
+        workSharingAllowed,
+        aiAnalysisAllowed:
+          workSharingAllowed &&
+          (session.editorConsent?.aiAnalysisAllowed === true ||
+            message.consents?.aiAnalysisAllowed === true),
+      };
+      session.helpCaptureConsent =
+        session.helpCaptureConsent === true ||
+        message.consents?.captureConsent === true;
+      session.surveyDismissed = true;
+      await saveConsentRecord(session);
+      return refresh(session);
     }
     if (type === "survey-open" || type === "survey-skip") {
       if (type === "survey-open") {
@@ -500,15 +616,17 @@ export function initializeBackground({
           )
         )
           throw Error("설문조사 주소가 올바르지 않습니다.");
-        url.searchParams.set("seat", String(current.seatNumber ?? session.seatNumber));
+        url.searchParams.set(
+          "seat",
+          String(current.seatNumber ?? session.seatNumber),
+        );
         session.surveySubmissionId ??= newSurveySubmissionId();
         url.searchParams.set("submission_id", session.surveySubmissionId);
+        await saveSurveyRecord(session);
         await recoveryStorage.set({ session });
         await chrome.tabs.create({ url: url.href, active: true });
-        session.surveyDismissed = true;
-        await recoveryStorage.set({ session });
       } else if (session.surveyPath && !session.surveyDismissed) {
-        session.surveyDismissed = true;
+        session.surveySkipped = true;
         await recoveryStorage.set({ session });
       }
       return refresh(session);
@@ -532,13 +650,12 @@ export function initializeBackground({
       url.searchParams.set("seat", String(current.seatNumber));
       session.postSurveySubmissionId ??= newSurveySubmissionId();
       url.searchParams.set("submission_id", session.postSurveySubmissionId);
+      await saveSurveyRecord(session);
       await recoveryStorage.set({ session });
       await chrome.tabs.create({ url: url.href, active: true });
       return refresh(session);
     }
     if (["capture", "read-capture", "remove-capture"].includes(type)) {
-      if (!session.seatId.startsWith("online-"))
-        throw Error("온라인 수강생 전용 기능입니다.");
       if (type === "capture") {
         const image = await captureActiveTab(sender);
         await storage.set({ capture: image });
@@ -568,18 +685,6 @@ export function initializeBackground({
             current.state.screenShareInvite,
           active: true,
         });
-      } else if (current.state.screenShareRequestState === "pending") {
-        await post(session, "chrome/screen-share/dismiss", {
-          invite: current.state.screenShareInvite,
-          accepted: true,
-        });
-        await chrome.tabs.create({
-          url:
-            chrome.runtime.getURL("share.html") +
-            "#" +
-            current.state.screenShareInvite,
-          active: true,
-        });
       } else {
         await post(session, "chrome/screen-share/request");
       }
@@ -588,17 +693,23 @@ export function initializeBackground({
     if (type === "share-control") {
       if (
         !session.seatId.startsWith("online-") ||
-        !["start", "signal", "stop", "cancel"].includes(message.action)
+        !["start", "signal", "frame", "stop", "cancel"].includes(
+          message.action,
+        )
       )
         throw Error("화면 공유 요청이 올바르지 않습니다.");
       return post(session, "chrome/screen-share/" + message.action, {
         invite: message.invite,
         shareId: message.shareId,
         answers: message.answers,
+        trickle: message.trickle,
+        candidateUpdates: message.candidateUpdates,
+        frame: message.frame,
       });
     }
     if (type === "disconnect") {
       // 사용자의 해제 의사를 먼저 보존하고 좌석 활성 상태 조회를 중단한다.
+      await saveSurveyRecord(session);
       session.pendingDisconnect = {
         id: crypto.randomUUID(),
         nextAttemptAt: 0,
@@ -612,30 +723,6 @@ export function initializeBackground({
       await ensureAlarm();
       return retryDisconnect(session, true);
     }
-    if (type === "editor-launch") {
-      const { editorLaunch } = await storage.get("editorLaunch");
-      if (
-        !editorLaunch ||
-        editorLaunch.id !== message.id ||
-        editorLaunch.expiresAt <= clock() ||
-        editorLaunch.identity.serverUrl !== session.serverUrl ||
-        editorLaunch.identity.seatId !== session.seatId ||
-        editorLaunch.identity.clientId !== session.clientId ||
-        editorLaunch.identity.runId !== session.runId
-      )
-        throw Error(
-          "VS Code 연동 요청이 만료되었습니다. 확장 프로그램에서 다시 연결하세요.",
-        );
-      const current = await refresh(session, false);
-      if (current.state.editorConnected)
-        throw Error("이미 VS Code가 연결되어 있습니다.");
-      return {
-        editorUri:
-          "vscode://lecture-control-local.lecture-control-student/connect?" +
-          encodeURIComponent(JSON.stringify(editorLaunch.identity)),
-        expiresAt: editorLaunch.expiresAt,
-      };
-    }
     if (type === "editor-ticket") {
       const isLocal = session.serverUrl === "http://localhost:3000";
       if (isLocal && !developmentLaunchToken)
@@ -643,16 +730,34 @@ export function initializeBackground({
           "npm run dev 실행 후 Chrome 확장 프로그램을 새로고침하세요.",
         );
       const current = await refresh(session, false);
-      if (!current.state.editorLinkAvailable || current.state.editorConnected)
+      // 연결 중에는 명시적인 외부 분석 동의 추가 요청만 허용한다.
+      if (
+        !current.state.editorLinkAvailable ||
+        (current.state.editorConnected && message.aiAnalysisAllowed !== true)
+      )
         return current;
+      const editorConsent =
+        message.workSharingAllowed === true
+          ? {
+              workSharingAllowed: true,
+              aiAnalysisAllowed:
+                session.editorConsent?.aiAnalysisAllowed === true ||
+                message.aiAnalysisAllowed === true,
+            }
+          : session.editorConsent;
+      if (!editorConsent?.workSharingAllowed)
+        throw Error("VS Code 실습 정보 공유 동의가 필요합니다.");
       const { ticket, expiresAt } = await post(
         session,
         "chrome/editor-ticket",
         {
-          workSharingAllowed: message.workSharingAllowed === true,
-          aiAnalysisAllowed: message.aiAnalysisAllowed === true,
+          workSharingAllowed: editorConsent.workSharingAllowed,
+          aiAnalysisAllowed: editorConsent.aiAnalysisAllowed,
         },
       );
+      session.editorConsent = editorConsent;
+      await saveConsentRecord(session);
+      const updatedCurrent = { ...current, editorConsent };
       const identity = {
         serverUrl: session.serverUrl,
         seatId: session.seatId,
@@ -681,22 +786,64 @@ export function initializeBackground({
               ? "개발 서버 실행 정보가 변경되었습니다. Chrome 확장 프로그램을 새로고침하세요."
               : "VS Code 개발 환경 실행에 실패했습니다. 서버 터미널과 VS Code 설치 상태를 확인하세요.",
           );
-        return current;
+        return updatedCurrent;
       }
       if (!Number.isFinite(expiresAt) || expiresAt <= clock())
         throw Error("VS Code 연동 티켓이 만료되었습니다. 다시 연결하세요.");
-      // 외부 URI는 최상위 확장 페이지의 실제 사용자 클릭으로 처리한다.
-      const id = crypto.randomUUID();
-      await storage.set({ editorLaunch: { id, identity, expiresAt } });
-      await chrome.tabs.create({
-        url: chrome.runtime.getURL("editor.html") + "#" + id,
-        active: true,
+      // VS Code의 새 창 프로토콜로 직접 연동한다.
+      const query = new URLSearchParams({
+        identity: JSON.stringify(identity),
+        windowId: "_blank",
       });
-      return current;
+      return {
+        ...updatedCurrent,
+        editorUri: `vscode://lecture-control-local.lecture-control-student/connect?${query}`,
+        editorExpiresAt: expiresAt,
+      };
     }
     if (type === "signal")
       await post(session, "chrome/signal", { signal: message.signal });
-    if (type === "help") await post(session, "help-request");
+    if (type === "floating-help") {
+      // 콘텐츠 스크립트의 빠른 호출은 기존 동의와 최신 요청 상태를 확인한다.
+      if (sessionView(session).surveyPending || session.seatId.startsWith("online-"))
+        throw Error("플로팅 패널에서 동의 및 연결 상태를 확인하세요.");
+      const current = await refresh(session, false);
+      if (message.cancel === true) {
+        if (!message.id || current.state?.activeHelpRequestId !== message.id) return current;
+        return perform({ type: "cancel", id: message.id }, sender);
+      }
+      if (current.state?.activeHelpRequestId) return current;
+      if (session.helpCaptureConsent !== true) throw Error("화면 전송 동의를 확인하세요.");
+      return perform({ type: "help" }, sender);
+    }
+    if (type === "help") {
+      if (session.seatId.startsWith("online-"))
+        throw Error("온라인 수강생은 질문 기능을 이용하세요.");
+      if (session.helpCaptureConsent !== true) {
+        if (typeof message.captureConsent !== "boolean")
+          throw Error("화면 자동 캡처 동의 여부를 선택하세요.");
+        session.helpCaptureConsent = message.captureConsent;
+        await saveConsentRecord(session);
+      }
+      let image;
+      let captureFailed = false;
+      if (session.helpCaptureConsent) {
+        try {
+          image = await captureActiveTab(sender);
+        } catch {
+          // 캡처 실패가 조교 호출을 막지 않도록 한다.
+          captureFailed = true;
+        }
+      }
+      await post(session, "help-request", image ? { image } : {});
+      const result = await refresh(session);
+      return captureFailed
+        ? {
+            ...result,
+            warning: "화면 캡처에 실패하여 조교 호출만 전송했습니다.",
+          }
+        : result;
+    }
     if (type === "cancel")
       await post(session, "help-cancel", { id: message.id });
     if (type === "question") {
@@ -708,8 +855,8 @@ export function initializeBackground({
         throw Error(
           "서로 다른 화면에서 첨부가 변경되었습니다. 다시 확인하세요.",
         );
-      if (!session.seatId.startsWith("online-") && kind !== "professor")
-        throw Error("온라인 수강생 전용 기능입니다.");
+      if (image && kind !== "question")
+        throw Error("조교에게 보내는 질문에만 화면을 첨부할 수 있습니다.");
       if (!text || text.length > 1000)
         throw Error("질문은 1~1000자로 입력하세요.");
       const { pendingQuestion } = await storage.get("pendingQuestion");
@@ -751,8 +898,12 @@ export function initializeBackground({
     try {
       return { ok: true, result: await perform(message, sender) };
     } catch (error) {
-      cachedState = undefined;
-      cachedQuestions = undefined;
+      const isFrameUpload =
+        message.type === "share-control" && message.action === "frame";
+      if (!isFrameUpload) {
+        cachedState = undefined;
+        cachedQuestions = undefined;
+      }
       const session = await loadSession();
       // 폐기된 등록 ID는 사용자 재접속 시에만 새로 발급한다.
       if (
@@ -788,25 +939,23 @@ export function initializeBackground({
     }
   }
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
-    const editorPage = chrome.runtime.getURL("editor.html");
-    const editorRequest =
-      message.type === "editor-launch" &&
-      typeof message.id === "string" &&
-      /^[a-f0-9-]{36}$/i.test(message.id) &&
-      sender.url?.split("#")[0] === editorPage &&
-      sender.frameId === 0;
     if (
       sender.id !== chrome.runtime.id ||
-      (message.type === "editor-launch"
-        ? !editorRequest
-        : sender.url !== chrome.runtime.getURL("popup.html") &&
-          !(
-            sender.url?.split("#")[0] === chrome.runtime.getURL("share.html") &&
-            message.type === "share-control"
-          ))
+      (sender.url !== chrome.runtime.getURL("popup.html") &&
+        !(message.type === "floating-help" && sender.frameId === 0 && /^https?:\/\//.test(sender.url ?? "")) &&
+        !(
+          sender.url?.split("#")[0] === chrome.runtime.getURL("share.html") &&
+          message.type === "share-control"
+        ))
     )
       return false;
-    serial(() => dispatch(message, sender)).then(respond, (error) =>
+    // 중계 프레임 업로드가 제어·상태 요청을 막지 않도록 직렬 큐에서 분리한다.
+    const isFrameUpload =
+      message.type === "share-control" && message.action === "frame";
+    const task = isFrameUpload
+      ? ready.then(() => dispatch(message, sender))
+      : serial(() => dispatch(message, sender));
+    task.then(respond, (error) =>
       respond({
         ok: false,
         error: error.message || "연결 상태를 확인할 수 없습니다.",
@@ -815,6 +964,40 @@ export function initializeBackground({
     return true;
   });
   chrome.runtime.onConnect?.addListener((port) => {
+    if (
+      port.name === "screen-share" &&
+      port.sender?.id === chrome.runtime.id &&
+      port.sender.url?.split("#")[0] === chrome.runtime.getURL("share.html")
+    ) {
+      const state = { invite: undefined, shareId: undefined, done: false };
+      port.onMessage?.addListener((message) => {
+        if (message?.type === "bind") {
+          if (typeof message.invite === "string") state.invite = message.invite;
+          if (typeof message.shareId === "string")
+            state.shareId = message.shareId;
+        } else if (message?.type === "done") {
+          state.done = true;
+        }
+      });
+      port.onDisconnect?.addListener(() => {
+        if (state.done || (!state.shareId && !state.invite)) return;
+        void serial(() =>
+          dispatch(
+            {
+              type: "share-control",
+              action: state.shareId ? "stop" : "cancel",
+              invite: state.invite,
+              shareId: state.shareId,
+            },
+            {
+              id: chrome.runtime.id,
+              url: chrome.runtime.getURL("share.html"),
+            },
+          ),
+        ).catch(() => {});
+      });
+      return;
+    }
     if (
       port.name !== "instructor-signals" ||
       port.sender?.id !== chrome.runtime.id ||

@@ -534,8 +534,21 @@
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
-.lct-help-record-title .lct-help-work-button {
+.lct-help-work-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.lct-help-work-status:not(:empty) {
   margin-top: 8px;
+}
+.lct-help-work-status .help-capture {
+  margin: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .lct-notification-actions {
   display: flex;
@@ -544,4 +557,13 @@
   gap: 7px;
   margin-left: auto;
   min-width: 0;
+}
+
+.lct-notification-actions .help-capture {
+  align-self: center;
+  margin: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }

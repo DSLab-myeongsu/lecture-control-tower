@@ -94,6 +94,7 @@ for (const [
       storage: {
         local: {
           get: async (key) => (key === "session" ? { session } : {}),
+          set: async () => {},
           setAccessLevel: async () => {},
         },
         session: {
@@ -187,68 +188,15 @@ for (const [
       assert.deepEqual(localIdentity, expectedIdentity);
     } else {
       assert.equal(localIdentity, undefined);
-      assert.match(
-        launcherUrl,
-        /^chrome-extension:\/\/test\/editor\.html#[a-f0-9-]+$/,
-      );
-      assert.ok(!launcherUrl.includes(ticket));
-      assert.ok(!launcherUrl.includes(session.sessionToken));
-      assert.equal(result.result.editorUri, undefined);
-      const id = new URL(launcherUrl).hash.slice(1);
-      const message = { type: "editor-launch", id };
-      // URI는 전용 최상위 페이지 요청으로만 전달한다.
-      assert.equal(
-        listener(message, { id: "test", url: popupUrl }, () => {}),
-        false,
-      );
-      assert.equal(
-        listener(
-          message,
-          { id: "test", url: launcherUrl, frameId: 1 },
-          () => {},
-        ),
-        false,
-      );
-      const mismatched = await dispatch(
-        { type: "editor-launch", id: crypto.randomUUID() },
-        { id: "test", url: launcherUrl, frameId: 0 },
-      );
-      assert.equal(mismatched.ok, false);
-      const launch = await dispatch(message, {
-        id: "test",
-        url: launcherUrl,
-        frameId: 0,
-      });
-      assert.equal(launch.ok, true);
-      const { editorUri } = launch.result;
-      assert.ok(
-        editorUri.startsWith(
-          "vscode://lecture-control-local.lecture-control-student/connect?",
-        ),
-      );
-      assert.deepEqual(
-        JSON.parse(decodeURIComponent(editorUri.split("?")[1])),
-        expectedIdentity,
-      );
-      assert.ok(!editorUri.includes(session.sessionToken));
-      assert.equal(launch.result.expiresAt, expiresAt);
-      editorConnected = true;
-      const alreadyPaired = await dispatch(message, {
-        id: "test",
-        url: launcherUrl,
-        frameId: 0,
-      });
-      assert.equal(alreadyPaired.ok, false);
-      assert.match(alreadyPaired.error, /이미 VS Code/);
-      editorConnected = false;
-      now = expiresAt;
-      const expired = await dispatch(message, {
-        id: "test",
-        url: launcherUrl,
-        frameId: 0,
-      });
-      assert.equal(expired.ok, false);
-      assert.match(expired.error, /만료/);
+      assert.equal(launcherUrl, undefined);
+      const editorUri = new URL(result.result.editorUri);
+      assert.equal(editorUri.protocol, "vscode:");
+      assert.equal(editorUri.hostname, "lecture-control-local.lecture-control-student");
+      assert.equal(editorUri.pathname, "/connect");
+      assert.equal(editorUri.searchParams.get("windowId"), "_blank");
+      assert.deepEqual(JSON.parse(editorUri.searchParams.get("identity")), expectedIdentity);
+      assert.ok(!result.result.editorUri.includes(session.sessionToken));
+      assert.equal(result.result.editorExpiresAt, expiresAt);
     }
   });
 }

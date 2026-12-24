@@ -92,6 +92,48 @@ function createWorkSnapshots({
   let collectionPartial = false;
   const notebookFailures = new Map();
   const diagnosticTargets = new Map();
+  const DIAGNOSTIC_ERROR_COOLDOWN_MS = 500;
+  const diagnosticLastCapturedAt = new Map();
+  let diagnosticErrorTimer;
+  let pendingDiagnosticCapture = null;
+  function clearPendingDiagnosticCapture() {
+    if (diagnosticErrorTimer) {
+      clearTimeout(diagnosticErrorTimer);
+      diagnosticErrorTimer = undefined;
+    }
+    pendingDiagnosticCapture = null;
+  }
+  function diagnosticGroupKey(item) {
+    return JSON.stringify([
+      item?.file ?? null,
+      item?.source ?? null,
+      item?.code ?? null,
+      item?.line ?? null,
+    ]);
+  }
+  function scheduleDiagnosticCapture(groupKey, payload) {
+    pendingDiagnosticCapture = { groupKey, ...payload };
+    const elapsed = Date.now() - (diagnosticLastCapturedAt.get(groupKey) ?? 0);
+    const delay = Math.max(50, DIAGNOSTIC_ERROR_COOLDOWN_MS - elapsed);
+    if (diagnosticErrorTimer) clearTimeout(diagnosticErrorTimer);
+    diagnosticErrorTimer = setTimeout(() => {
+      const pending = pendingDiagnosticCapture;
+      diagnosticErrorTimer = undefined;
+      pendingDiagnosticCapture = null;
+      if (disposed || !pending) return;
+      if (!diagnosticTargets.has(pending.key)) return;
+      diagnosticLastCapturedAt.set(pending.groupKey, Date.now());
+      capture(
+        "diagnostic_error",
+        pending.file,
+        pending.result,
+        null,
+        [],
+        diagnosticTargets.get(pending.key),
+        pending.recoveredFiles,
+      );
+    }, delay);
+  }
   const targetEventTimes = new Map();
   let selectedTargetId = null,
     capturedTargetId = null,
@@ -191,6 +233,26 @@ function createWorkSnapshots({
   const hasNotebookFailure = () =>
     notebookFailures.size > 0 || closedNotebookFailures.size > 0;
   let liveTimer;
+  let terminalUpdateTimer;
+  // 연속 출력은 일정 간격으로 묶어 기존 실시간 수집 경로로 전달한다.
+  function scheduleTerminalUpdate() {
+    if (
+      !liveUpdates ||
+      !initialized ||
+      disposed ||
+      terminalUpdateTimer ||
+      !vscode.workspace.isTrusted
+    ) return;
+    terminalUpdateTimer = setTimeout(() => {
+      terminalUpdateTimer = undefined;
+      if (
+        disposed ||
+        !vscode.workspace.isTrusted ||
+        !vscode.workspace.workspaceFolders?.length
+      ) return;
+      if (!capture("live_update", null)) scheduleTerminalUpdate();
+    }, 1000);
+  }
   let firstLiveChangeAt;
   const liveFiles = new Set();
   function changed(file) {
@@ -248,6 +310,7 @@ function createWorkSnapshots({
     onRuntimeStatusChange: () => {
       if (!disposed) Promise.resolve().then(publishSummary);
     },
+    onTerminalChanged: scheduleTerminalUpdate,
     onTerminalError: (event) => failedExecution("terminal_error", event),
     onDebugError: (target) =>
       capture("debug_error", null, null, null, [], target),
@@ -600,6 +663,37 @@ function createWorkSnapshots({
         : CORE_CAPTURE_MS,
     );
 
+    const abortListeners = new Map();
+    function raceWithAbort(promise, signal) {
+      let entry = abortListeners.get(signal);
+      if (!entry) {
+        const waiters = new Set();
+        const onAbort = () => {
+          abortListeners.delete(signal);
+          for (const reject of waiters) reject(signal.reason);
+          waiters.clear();
+        };
+        entry = { waiters, onAbort };
+        abortListeners.set(signal, entry);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      let waiter;
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          waiter = reject;
+          entry.waiters.add(waiter);
+        }),
+      ]).finally(() => {
+        if (!waiter) return;
+        entry.waiters.delete(waiter);
+        if (!entry.waiters.size && abortListeners.get(signal) === entry) {
+          abortListeners.delete(signal);
+          signal.removeEventListener("abort", entry.onAbort);
+        }
+      });
+    }
+
     async function collect(
       name,
       args = {},
@@ -610,35 +704,27 @@ function createWorkSnapshots({
       try {
         // 파일 API가 취소를 무시할 수 있으므로 수집 기한에 대기를 종료한다.
         signal.throwIfAborted();
-        let onAbort;
-        try {
-          return await Promise.race([
-            name === "dashboard_project_folders"
-              ? evidence.captureDashboardFolders(
-                  signal,
-                  projectOptions.onProjectProgress,
-                )
-              : evidence.invoke(name, args, signal, {
-                  dashboard: true,
-                  ...projectOptions,
-                  capturedBefore: eventTime,
-                  notebookErrorCells: args.file
-                    ? [
-                        ...activeTargets()
-                          .filter((target) => target.file === args.file)
-                          .map((target) => target.cellIndex),
-                        ...(args.file === targetFile ? targetCells : []),
-                      ]
-                    : [],
-                }),
-            new Promise((_, reject) => {
-              onAbort = () => reject(signal.reason);
-              signal.addEventListener("abort", onAbort, { once: true });
-            }),
-          ]);
-        } finally {
-          if (onAbort) signal.removeEventListener("abort", onAbort);
-        }
+        return await raceWithAbort(
+          name === "dashboard_project_folders"
+            ? evidence.captureDashboardFolders(
+                signal,
+                projectOptions.onProjectProgress,
+              )
+            : evidence.invoke(name, args, signal, {
+                dashboard: true,
+                ...projectOptions,
+                capturedBefore: eventTime,
+                notebookErrorCells: args.file
+                  ? [
+                      ...activeTargets()
+                        .filter((target) => target.file === args.file)
+                        .map((target) => target.cellIndex),
+                      ...(args.file === targetFile ? targetCells : []),
+                    ]
+                  : [],
+              }),
+          signal,
+        );
       } catch (error) {
         markPartial(name, signal.aborted ? "cancelled" : "failed", args.file);
         logger("warn", "work_tool_collection_failed", error, { tool: name });
@@ -1556,6 +1642,7 @@ function createWorkSnapshots({
     updateSummary(result, diagnosticSequence, captureHandled);
 
     if (!initial && initialized && recoveredFiles.length && !newError) {
+      clearPendingDiagnosticCapture();
       capture(
         "error_resolved",
         recoveredFiles[0],
@@ -1578,15 +1665,29 @@ function createWorkSnapshots({
           },
           ...result.items.slice(0, 99),
         ];
-      capture(
-        "diagnostic_error",
-        newError.file,
-        result,
-        null,
-        [],
-        diagnosticTargets.get(key),
-        recoveredFiles,
-      );
+      const groupKey = diagnosticGroupKey(item);
+      const now = Date.now();
+      const lastAt = diagnosticLastCapturedAt.get(groupKey) ?? 0;
+      if (now - lastAt >= DIAGNOSTIC_ERROR_COOLDOWN_MS) {
+        clearPendingDiagnosticCapture();
+        diagnosticLastCapturedAt.set(groupKey, now);
+        capture(
+          "diagnostic_error",
+          newError.file,
+          result,
+          null,
+          [],
+          diagnosticTargets.get(key),
+          recoveredFiles,
+        );
+      } else {
+        scheduleDiagnosticCapture(groupKey, {
+          key,
+          file: newError.file,
+          result,
+          recoveredFiles,
+        });
+      }
     }
     return result;
   }
@@ -1965,7 +2066,9 @@ function createWorkSnapshots({
     },
     async dispose() {
       disposed = true;
+      clearPendingDiagnosticCapture();
       clearTimeout(liveTimer);
+      clearTimeout(terminalUpdateTimer);
       clearTimeout(structureTimer);
       clearTimeout(projectRetryTimer);
       clearTimeout(deliveryRecoveryTimer);

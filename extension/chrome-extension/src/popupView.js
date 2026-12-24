@@ -1,3 +1,29 @@
+// 저장된 동의만 숨기고 아직 제출하지 않은 선택은 유지한다.
+export function renderSurveyConsents(document, editorConsent, helpCaptureConsent) {
+  const consentItems = [
+    ["survey-share-consent", editorConsent?.workSharingAllowed === true],
+    ["survey-ai-consent", editorConsent?.aiAnalysisAllowed === true],
+    ["survey-capture-consent", helpCaptureConsent === true],
+  ];
+  for (const [id, accepted] of consentItems) {
+    const checkbox = document.getElementById(id);
+    checkbox.closest("label").hidden = accepted;
+    if (accepted) checkbox.checked = false;
+  }
+  document.getElementById("survey-consents").hidden = consentItems.every(([, accepted]) => accepted);
+}
+
+// 아직 동의하지 않은 항목에 맞춰 연동 안내를 표시한다.
+export function editorConsentNote(workSharingAllowed, aiAnalysisAllowed) {
+  if (!workSharingAllowed && !aiAnalysisAllowed)
+    return "VS Code 연동에는 실습 정보 공유 동의가 필요하며, 외부 AI 분석 동의는 선택 사항입니다. 동의하지 않아도 조교 호출과 질의응답은 이용할 수 있습니다.";
+  if (!workSharingAllowed)
+    return "VS Code 연동에는 실습 정보 공유 동의가 필요합니다. 동의하지 않아도 조교 호출과 질의응답은 이용할 수 있습니다.";
+  if (!aiAnalysisAllowed)
+    return "외부 AI 분석에 동의하지 않아도 VS Code 연동과 조교 호출, 질의응답을 이용할 수 있습니다.";
+  return "";
+}
+
 export function setText(element, value) {
   if (element.textContent !== value) element.textContent = value;
 }
@@ -39,7 +65,7 @@ export function createQuestionList(document, list) {
       // 사용자 입력은 HTML로 해석하지 않으며 변경된 텍스트만 갱신한다.
       setText(
         record.recipient,
-        question.kind === "professor" ? "강사 질문" : "실습 질문",
+        question.kind === "professor" ? "강사 질문" : "조교 질문",
       );
       setText(record.title, question.text);
       setText(record.state, question.answeredAt ? "답변 완료" : "답변 대기");

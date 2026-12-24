@@ -372,8 +372,12 @@ test(
       reason: "오류",
       notes: "해결",
     });
+    const logsAfterComplete = await (
+      await fetch(`${baseUrl}/api/dashboard/logs`)
+    ).json();
+    assert.equal(logsAfterComplete.length, 2);
     assert.equal(
-      (await (await fetch(`${baseUrl}/api/dashboard/logs`)).json()).length,
+      logsAfterComplete.filter((item) => item.type === "help_completed").length,
       1,
     );
     const history = await (
@@ -382,7 +386,7 @@ test(
     assert.equal(history.items[0].notes, "해결");
     await post("student/disconnect", student);
     const logs = await nextLogs();
-    assert.equal(logs.length, 2);
+    assert.equal(logs.length, 3);
     assert.equal(
       logs.find((log) => log.type === "student_disconnected").detail,
       "연결 해제 요청",
@@ -682,23 +686,22 @@ test(
     const getLogs = async (query) =>
       (await fetch(`${baseUrl}/api/dashboard/logs?${query}`)).json();
     const first = await getLogs("page=1&pageSize=15");
-    assert.equal(first.summary.total, 20);
+    assert.equal(first.summary.total, 21);
+    assert.equal(first.summary.helpCompleted, 1);
     assert.equal(first.items.length, 15);
     assert.equal(first.totalPages, 2);
     // 제거된 검색 조건은 현재 실행의 조회 결과에 영향을 주지 않는다.
-    const ignoredSearch = await getLogs(
-      "page=1&pageSize=15&search=nonexistent&lectureName=other&lectureId=other",
-    );
+    const ignoredSearch = await getLogs("page=1&pageSize=15&search=nonexistent");
     assert.deepEqual(ignoredSearch.items, first.items);
     assert.deepEqual(ignoredSearch.summary, first.summary);
-    assert.equal((await getLogs("page=2&pageSize=15")).items.length, 5);
+    assert.equal((await getLogs("page=2&pageSize=15")).items.length, 6);
     assert.equal(
       (await getLogs("seat=1&type=student_connected&level=info")).items[0]
         .seatNumber,
       1,
     );
     assert.equal(
-      (await fetch(`${baseUrl}/api/dashboard/logs?type=help_completed`)).status,
+      (await fetch(`${baseUrl}/api/dashboard/logs?type=help_requested`)).status,
       400,
     );
     assert.equal(
@@ -723,7 +726,7 @@ test(
       .split("\n")
       .map(JSON.parse);
     const ignoredExportSearch = await fetch(
-      `${baseUrl}/api/dashboard/logs/export?seat=1&type=student_connected&search=nonexistent&lectureId=other`,
+      `${baseUrl}/api/dashboard/logs/export?seat=1&type=student_connected&search=nonexistent`,
     );
     assert.equal(ignoredExportSearch.status, 200);
     assert.deepEqual(
@@ -1868,7 +1871,7 @@ test("support requeue permits another start and rejects stale completion or reco
   const logs = await (
     await fetch(`${dashboard.baseUrl}/api/dashboard/logs`)
   ).json();
-  assert.equal(logs.filter((log) => log.type.startsWith("help_")).length, 0);
+  assert.equal(logs.filter((log) => log.type === "help_completed").length, 1);
 });
 
 test(

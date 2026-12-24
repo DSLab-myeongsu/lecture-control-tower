@@ -8,6 +8,7 @@ import {
   ChevronUp,
 } from "lucide-react";
 import { useState } from "react";
+import { HelpCaptureStatus } from "../../../shared/components/HelpCaptureStatus";
 import type { ConnectionStatus } from "../../../shared/hooks/useLiveDashboard";
 import type {
   HelpRequest,
@@ -104,6 +105,10 @@ export default function HelpRequestNotifications({
                   </div>
                 </div>
                 <div className="lct-notification-actions">
+                  <HelpCaptureStatus
+                    student={studentStatuses[request.seatId]}
+                    requestId={request.id}
+                  />
                   <button
                     type="button"
                     className="lct-help-work-button"

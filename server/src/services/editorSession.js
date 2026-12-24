@@ -30,6 +30,7 @@ export function pair(student, ticket, host) {
   if (!validEditorTicket(student, ticket)) return null;
   const state = credentials.get(student);
   state.ticket = null;
+  state.resumeToken = null;
   state.editor = { host, token: secret(), lastSeen: Date.now() };
   student.editorPreviouslyConnected = true;
   resetLiveWorkspace(student);
@@ -39,9 +40,11 @@ export function pair(student, ticket, host) {
 export function resumeEditor(student, token, host) {
   const state = credentials.get(student);
   const editor = state?.editor;
-  if (!editor || editorExpired(student) || !matchesSecret(token, editor.token))
+  if (!state || !matchesSecret(token, editor?.token ?? state.resumeToken ?? ""))
     return false;
-  state.editor = { host, token: editor.token, lastSeen: Date.now() };
+  state.editor = { host, token, lastSeen: Date.now() };
+  state.resumeToken = null;
+  state.ticket = null;
   student.workSharingAllowed = false;
   resetLiveWorkspace(student);
   return true;
@@ -133,8 +136,13 @@ export function editorMatches(student, token, host, { touch = true } = {}) {
   if (touch) editor.lastSeen = Date.now();
   return true;
 }
-export function detachEditor(student) {
-  credentials.delete(student);
+export function detachEditor(student, { preserveSession = false } = {}) {
+  const state = credentials.get(student);
+  // 연결 만료 시에도 현재 Chrome 좌석의 재연동 토큰은 유지한다.
+  if (preserveSession && state?.editor) {
+    state.resumeToken = state.editor.token;
+    state.editor = null;
+  } else credentials.delete(student);
   student.workSharingAllowed = false;
   student.aiAllowed = false;
   for (const item of student.workSnapshots ?? [])
@@ -142,6 +150,8 @@ export function detachEditor(student) {
   for (const item of student.analysisEventReferences?.values() ?? [])
     item.aiAllowedAtCapture = false;
   student.aiResults?.clear();
+  student.diagnosisHistory?.clear();
+  student.pendingDiagnosisSnapshots?.clear();
   resetLiveWorkspace(student);
   // Chrome 공유는 편집기 연동 해제와 독립적으로 유지한다.
   if (!student.chromeOwner) {

@@ -15,8 +15,9 @@
   align-items: center;
   gap: 14px;
   padding: 0 24px 0 16px;
-  background: var(--color-surface);
+  background: linear-gradient(180deg, var(--color-surface) 78%, #faf8fe 100%);
   border-bottom: 1px solid var(--color-border);
+  box-shadow: inset 0 2px 0 0 var(--color-primary);
   z-index: 30;
 }
 .header-brand,
@@ -35,6 +36,8 @@
   flex: none;
   display: block;
   object-fit: contain;
+  aspect-ratio: 1 / 1;
+  filter: drop-shadow(0 2px 6px #5940a426);
 }
 .brand-name {
   font-size: 18px;
@@ -64,7 +67,8 @@
   width: 19px;
 }
 .sidebar-toggle:hover {
-  background: var(--brand-soft);
+  background: linear-gradient(135deg, var(--brand-soft) 0%, #e9f1ff 100%);
+  border: 1px solid var(--brand-line);
   color: var(--color-primary);
 }
 .header-location {
@@ -154,7 +158,7 @@
   min-height: 0;
   overflow-y: auto;
   padding: 20px 12px 16px;
-  background: linear-gradient(180deg, var(--color-surface) 48%, #f3eef9);
+  background: linear-gradient(180deg, var(--color-surface) 44%, #f4f1fc 82%, #eef4ff 100%);
   border-right: 1px solid var(--color-border);
   scrollbar-width: thin;
 }
@@ -254,7 +258,8 @@
 .sidebar-footer img {
   display: block;
   width: min(100%, 132px);
-  filter: drop-shadow(0 8px 14px #5940a426);
+  aspect-ratio: 1 / 1;
+  filter: drop-shadow(0 8px 16px #5940a429);
   height: auto;
   object-fit: contain;
 }

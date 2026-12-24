@@ -85,5 +85,5 @@ export function summarizeMonitoringStatus(
       details,
     };
   }
-  return { tone: "normal", label: "정상", details: [] };
+  return { tone: "normal", label: "정상", details };
 }

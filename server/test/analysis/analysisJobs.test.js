@@ -88,7 +88,7 @@ test("analysis job survives the original HTTP response and retries do not duplic
   assert.equal(finished.status, 200);
   assert.equal(finished.headers["X-LCT-Analysis-State"], "completed");
   assert.equal(finished.body.snapshotId, snapshot.id);
-  assert.equal(recorded, 0);
+  assert.equal(recorded, 1);
   student.aiAllowed = false;
   const revoked = createResponse();
   await handler(createRequest("GET", statusPath), revoked);
@@ -107,6 +107,9 @@ test("abandoned jobs abort and cancellation invalidates approval tokens", () => 
     cancelApproval: (token) => cancelled.push(token),
   });
   time = 61_000;
+  jobs.prune();
+  assert.equal(job.controller.signal.aborted, false);
+  time = 301_000;
   jobs.prune();
   assert.equal(job.controller.signal.aborted, true);
   const secondId = randomUUID();
@@ -133,9 +136,11 @@ test("only automatic help analysis records the error result", async () => {
     errorAnalyzer: { configured: true, analyze: async () => result },
     log() {},
   });
-  await handler.analyzeHelp(student);
+  await handler.analyzeHelp(student, { id: "help-1" });
   assert.equal(records.length, 1);
   for (const field of ["errorType", "estimatedCause", "solution"]) assert.equal(records[0][field], result[field]);
+  assert.equal(records[0].trigger, "help_requested");
+  assert.equal(records[0].helpRequestId, "help-1");
   student.telemetry.diagnostics.counts.errors = 0;
   await handler.analyzeHelp(student);
   assert.equal(records.length, 1);

@@ -74,19 +74,17 @@ test("production storage isolates lecture and run data", async (t) => {
     await fetch(`${restarted.base}/api/dashboard/logs/runs`)
   ).json();
   assert.equal(runs.currentRun.lectureName, "AI_Agent");
-  assert.deepEqual(
-    runs.runs.map((run) => run.id),
-    [runs.currentRun.id],
-  );
+  assert.ok(runs.runs.some((run) => run.id === runs.currentRun.id));
+  assert.ok(runs.runs.some((run) => run.id === session.id));
   const params = new URLSearchParams({ runId: session.id });
   assert.equal(
     (await fetch(`${restarted.base}/api/dashboard/logs?${params}`)).status,
-    404,
+    200,
   );
   assert.equal(
     (await fetch(`${restarted.base}/api/dashboard/logs/export?${params}`))
       .status,
-    404,
+    200,
   );
   const currentLogs = await (
     await fetch(`${restarted.base}/api/dashboard/logs?page=1`)

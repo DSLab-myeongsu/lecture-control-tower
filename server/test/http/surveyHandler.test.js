@@ -9,7 +9,7 @@ import { createSurveyHandler } from "../../src/http/survey.js";
 test("survey handler preserves routing and Node.js survey responses", async () => {
   const directory = await mkdtemp(join(tmpdir(), "lct-survey-"));
   const handler = createSurveyHandler({
-    database: join(directory, "survey.sqlite3"),
+    database: join(directory, "survey.jsonl"),
   });
   const server = createServer((request, response) => {
     const pathname = new URL(request.url, "http://localhost").pathname;

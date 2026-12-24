@@ -18,6 +18,8 @@
   --color-focus: #7959c9;
   --brand-soft: #f0ebfa;
   --brand-line: #dcd1f0;
+  --brand-accent-sky: #4f86f7;
+  --brand-gradient: linear-gradient(135deg, #5940a4 0%, #6c5ce7 60%, #4f86f7 100%);
   /* 좌석 배치와 지원 현황의 공통 상태 색상 */
   --support-text: #1d4ed8;
   --support-background: #eff6ff;
@@ -29,7 +31,8 @@
   --signal-red: #f66560;
   --radius-card: 12px;
   --radius-control: 10px;
-  --shadow-card: 0 1px 3px #30234e08, 0 4px 14px #30234e06;
+  --shadow-card: 0 1px 3px #30234e0a, 0 4px 16px #30234e08;
+  --shadow-card-hover: 0 4px 12px #3b2a6d14, 0 10px 24px #3b2a6d0d;
   --header-height: 66px;
   --sidebar-width: 226px;
   font-family:
@@ -95,4 +98,22 @@ textarea::placeholder {
 }
 :where(select, input, textarea) {
   accent-color: var(--color-primary);
+}
+
+/* 모달의 기본 크기를 유지하면서 우측 하단에서 크기를 조절한다. */
+dialog {
+  resize: both;
+  overflow: auto;
+  min-width: min(280px, calc(100vw - 32px));
+  min-height: min(160px, calc(100dvh - 32px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+}
+
+/* 실시간 갱신 수치의 가로 흔들림을 방지한다. */
+.lct-stat strong,
+.lct-help-stat strong,
+.lct-badge,
+.lct-log-table time {
+  font-variant-numeric: tabular-nums;
 }

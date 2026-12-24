@@ -260,6 +260,7 @@ type DashboardAction =
   | "help-requests/requeue"
   | "help-requests/complete"
   | "help-requests/record"
+  | "help-requests/label"
   | "attachment"
   | "questions/answer"
   | "screen-share/request"

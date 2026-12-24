@@ -1,6 +1,6 @@
 const PANEL_ID = "lecture-control-floating";
 
-export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
+export function mountFloatingPanel(document, window, popupUrl, imageUrl, requestHelp) {
   document.getElementById(PANEL_ID)?.remove();
   const host = document.createElement("div");
   host.id = PANEL_ID;
@@ -12,26 +12,36 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
   style.replaceSync(`
     :host { color-scheme:light; }
     * { box-sizing:border-box; }
-    .panel { width:min(376px,calc(100vw - 32px)); overflow:hidden; border:1px solid #dfd9ec; border-radius:16px; background:#f6f4fa; box-shadow:0 12px 40px #17213530; font:13px/1.55 "Segoe UI","Malgun Gothic",system-ui,sans-serif; color:#172135; margin-bottom:10px; }
+    .panel { width:min(460px,calc(100vw - 32px)); overflow:hidden; border:1px solid #ded9ed; border-radius:20px; background:#f7f6fc; box-shadow:0 4px 12px #322a6210,0 20px 48px #322a6226; font:14px/1.6 Pretendard,"Noto Sans KR","Segoe UI","Malgun Gothic",system-ui,sans-serif; color:#172135; margin-bottom:10px; }
     .panel.questions-expanded { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); margin:0; width:min(960px,calc(100vw - 48px)); max-height:calc(100dvh - 48px); z-index:2; box-shadow:0 24px 64px #1721354d; }
     .panel.questions-expanded .toolbar { cursor:grab; user-select:none; touch-action:none; }
     .panel.questions-expanded.dragging .toolbar { cursor:grabbing; }
     .panel.questions-expanded { display:flex; flex-direction:column; height:min(810px,calc(100dvh - 48px)); min-width:min(320px,calc(100vw - 48px)); min-height:min(260px,calc(100dvh - 48px)); max-width:calc(100vw - 48px); resize:both; overflow:hidden; }
     .panel.questions-expanded .toolbar { flex:none; }
     .panel.questions-expanded iframe { flex:1; min-height:0; height:0; }
+    .panel.help-expanded { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); margin:0; z-index:2; width:min(460px,calc(100vw - 32px)); }
+    .panel.help-expanded { display:flex; flex-direction:column; height:min(400px,calc(100dvh - 32px)); min-width:min(280px,calc(100vw - 32px)); min-height:min(180px,calc(100dvh - 32px)); max-height:calc(100dvh - 32px); max-width:calc(100vw - 32px); resize:both; overflow:hidden; }
+    .panel.help-expanded .toolbar { flex:none; }
+    .panel.help-expanded iframe { flex:1; min-height:0; height:0; }
     .backdrop { position:fixed; inset:0; background:rgba(23,33,53,.30); z-index:1; }
-    .toolbar { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; background:#fff; border-bottom:1px solid #dfd9ec; font-weight:650; }
-    .handle { font-size:13px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .connection { margin-left:auto; margin-right:10px; font-size:12px; font-weight:650; color:#665c80; white-space:nowrap; display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:999px; background:#eae7f3; }
+    .toolbar { display:flex; align-items:center; justify-content:space-between; padding:12px 18px; gap:12px; background:linear-gradient(110deg,#fff 55%,#f1edff); border-bottom:1px solid #dfd9ec; font-weight:650; }
+    .handle { font-size:15px; font-weight:700; letter-spacing:-.025em; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .connection { margin-left:auto; margin-right:0; font-size:12px; font-weight:650; color:#665c80; white-space:nowrap; display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border-radius:999px; background:#eae7f3; }
     .connection::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; }
     .connection[data-connected="true"] { color:#176b59; background:#dff5ee; }
     button { cursor:pointer; font:inherit; }
-    .close { border:0; border-radius:8px; width:30px; height:30px; color:#53617b; background:#f1f4f8; font-size:20px; }
-    .launcher { display:block; margin-left:auto; width:76px; height:76px; border:0; padding:0; background:transparent; border-radius:50%; filter:drop-shadow(0 4px 8px #322a6240); transition:transform .15s ease; }
+    .close { border:0; border-radius:10px; width:34px; height:34px; flex:none; color:#665c80; background:#f0ebfa; font-size:20px; }
+    .close:hover { background:#e5def7; color:#5940a4; }
+    .quick-actions { display:flex; align-items:center; justify-content:flex-end; gap:10px; }
+    .quick-help { display:grid; gap:2px; justify-items:center; border:1px solid #ded9ed; border-radius:16px; padding:10px 14px; background:#f7f6fc; color:#5940a4; box-shadow:0 4px 12px #322a6226; font:700 14px/1.4 system-ui,sans-serif; }
+    .quick-help:hover { background:#eee9fb; }
+    .quick-help:disabled { opacity:.75; cursor:default; }
+    .quick-note { font-size:11px; font-weight:500; color:#665c80; }
+    .launcher { display:block; width:76px; height:76px; border:0; padding:0; background:transparent; border-radius:50%; filter:drop-shadow(0 4px 8px #322a6240); transition:transform .15s ease; }
     .launcher:hover { transform:scale(1.06); }
     .launcher img { display:block; width:100%; height:100%; object-fit:contain; }
     button:focus-visible { outline:3px solid #8066d4; outline-offset:3px; }
-    iframe { display:block; width:100%; height:min(660px,max(80px,calc(100dvh - 170px))); border:0; background:#f6f4fa; }
+    iframe { display:block; width:100%; height:min(660px,max(80px,calc(100dvh - 170px))); border:0; background:#f7f6fc; }
     [hidden] { display:none!important; }
     @media(prefers-reduced-motion:reduce) { .launcher { transition:none; } .launcher:hover { transform:none; } }
     @media(max-height:280px) { .launcher { width:44px; height:44px; } iframe { height:max(40px,calc(100dvh - 125px)); } }
@@ -65,6 +75,52 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
   image.alt = "";
   image.draggable = false;
   launcher.append(image);
+  const actions = document.createElement("div");
+  actions.className = "quick-actions";
+  const quickHelp = document.createElement("button");
+  quickHelp.type = "button";
+  quickHelp.className = "quick-help";
+  quickHelp.hidden = true;
+  const quickLabel = document.createElement("span");
+  quickLabel.textContent = "조교 호출";
+  const quickNote = document.createElement("span");
+  quickNote.className = "quick-note";
+  quickNote.setAttribute("role", "status");
+  quickHelp.append(quickLabel, quickNote);
+  actions.append(quickHelp, launcher);
+  let quickState = null;
+  let requestingHelp = false;
+  function renderQuickHelp() {
+    quickHelp.hidden = !quickState?.available;
+    quickHelp.disabled = requestingHelp;
+    quickLabel.textContent = quickState?.active ? "호출 취소" : "조교 호출";
+    quickNote.textContent = quickState?.captureAllowed === true || quickState?.active ? "" : "화면 전송 동의를 확인해 주세요";
+    quickNote.hidden = !quickNote.textContent;
+  }
+  quickHelp.addEventListener("click", async (event) => {
+    if (!event.isTrusted || requestingHelp || !quickState?.available) return;
+    if ((!quickState.active && !quickState.captureAllowed) || !requestHelp) {
+      setExpanded(true);
+      frame.contentWindow?.postMessage({ showHelp: true }, popupOrigin);
+      return;
+    }
+    const cancel = Boolean(quickState.active);
+    const requestId = quickState.requestId;
+    requestingHelp = true;
+    renderQuickHelp();
+    try {
+      const response = await requestHelp(cancel, requestId);
+      if (!response.ok || !response.result?.state) throw Error(response.error || "호출 상태를 확인해 주세요.");
+      const activeRequestId = response.result.state.activeHelpRequestId;
+      quickState = { ...quickState, active: Boolean(activeRequestId), requestId: activeRequestId };
+      if (response.result?.warning) setExpanded(true);
+    } catch {
+      setExpanded(true);
+    } finally {
+      requestingHelp = false;
+      renderQuickHelp();
+    }
+  });
   const connection = document.createElement("span");
   connection.className = "connection";
   connection.textContent = "미접속";
@@ -77,6 +133,16 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
   function updateConnection(event) {
     if (event.source !== frame.contentWindow || event.origin !== popupOrigin)
       return;
+    if (typeof event.data?.helpExpanded === "boolean") {
+      if (event.data.helpExpanded && panel.hidden) {
+        frame.contentWindow?.postMessage({ closeHelp: true }, popupOrigin);
+        return;
+      }
+      helpExpanded = event.data.helpExpanded;
+      panel.classList.toggle("help-expanded", helpExpanded);
+      if (!helpExpanded && !questionsExpanded) resetModalPosition();
+      syncQuestionsModal();
+    }
     if (typeof event.data?.questionsExpanded === "boolean") {
       questionsExpanded = event.data.questionsExpanded;
       panel.classList.toggle("questions-expanded", questionsExpanded);
@@ -90,6 +156,10 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
       Number.isFinite(event.data.modalDrag.dy)
     ) {
       moveExpandedPanelBy(event.data.modalDrag.dx, event.data.modalDrag.dy);
+    }
+    if (event.data?.quickHelp && typeof event.data.quickHelp.available === "boolean") {
+      quickState = event.data.quickHelp;
+      renderQuickHelp();
     }
     const status = event.data?.connectionStatus;
     if (
@@ -115,12 +185,14 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
   backdrop.hidden = true;
   backdrop.addEventListener("click", () => {
     frame.contentWindow?.postMessage({ closeModal: true }, popupOrigin);
+    setExpanded(false);
   });
   panel.append(toolbar, frame);
-  shadow.append(panel, launcher, backdrop);
+  shadow.append(panel, actions, backdrop);
   document.documentElement.append(host);
 
   let questionsExpanded = false;
+  let helpExpanded = false;
   let dragging = false;
   let dragPointerId = null;
   let lastPointerX = 0;
@@ -135,11 +207,18 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
     panel.style.height = "";
   }
   function moveExpandedPanelBy(dx, dy) {
-    if (!questionsExpanded || panel.hidden || typeof panel.getBoundingClientRect !== "function")
+    if (
+      !questionsExpanded ||
+      panel.hidden ||
+      typeof panel.getBoundingClientRect !== "function"
+    )
       return;
     const rect = panel.getBoundingClientRect();
     const maxLeft = Math.max(0, (window.innerWidth || rect.right) - rect.width);
-    const maxTop = Math.max(0, (window.innerHeight || rect.bottom) - rect.height);
+    const maxTop = Math.max(
+      0,
+      (window.innerHeight || rect.bottom) - rect.height,
+    );
     const nextLeft = Math.min(Math.max(0, rect.left + dx), maxLeft);
     const nextTop = Math.min(Math.max(0, rect.top + dy), maxTop);
     panel.style.transform = "none";
@@ -175,11 +254,19 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
   window.addEventListener("pointercancel", endDrag);
 
   function syncQuestionsModal() {
-    backdrop.hidden = panel.hidden || !questionsExpanded;
+    backdrop.hidden = panel.hidden || !(questionsExpanded || helpExpanded);
   }
   function setExpanded(expanded) {
     panel.hidden = !expanded;
-    if (!expanded) endDrag();
+    if (!expanded) {
+      endDrag();
+      if (helpExpanded) {
+        helpExpanded = false;
+        panel.classList.toggle("help-expanded", false);
+        resetModalPosition();
+        frame.contentWindow?.postMessage({ closeHelp: true }, popupOrigin);
+      }
+    }
     syncQuestionsModal();
     launcher.setAttribute("aria-expanded", String(expanded));
     launcher.setAttribute(
@@ -187,6 +274,13 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
       expanded ? "Application Name 접기" : "Application Name 펼치기",
     );
   }
+  // Shadow DOM 내부 클릭은 유지하고 외부 페이지 클릭만 접는다.
+  function handleOutsideClick(event) {
+    if (!panel.hidden && !event.composedPath().includes(host)) {
+      setExpanded(false);
+    }
+  }
+  document.addEventListener("click", handleOutsideClick, true);
   setExpanded(false);
   launcher.addEventListener("click", () => setExpanded(panel.hidden));
   closeButton.addEventListener("click", () => {
@@ -194,6 +288,7 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl) {
     launcher.focus();
   });
   function dispose() {
+    document.removeEventListener("click", handleOutsideClick, true);
     window.removeEventListener("message", updateConnection);
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", endDrag);

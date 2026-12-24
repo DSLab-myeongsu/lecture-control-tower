@@ -1358,3 +1358,33 @@ test("rejected initial snapshot without file mutations schedules recovery", asyn
     await collector.dispose();
   }
 });
+
+test("terminal output is published while a shell command is still running", async () => {
+  const state = setup();
+  const collector = state.load("workSnapshots.js").createWorkSnapshots({ liveUpdates: true });
+  let releaseOutput;
+  const outputGate = new Promise((resolve) => { releaseOutput = resolve; });
+  const terminal = { name: "shell", shellIntegration: { cwd: state.uri("/lab") } };
+  const execution = {
+    cwd: terminal.shellIntegration.cwd,
+    commandLine: { value: "python main.py" },
+    async *read() {
+      yield "waiting for input\n";
+      await outputGate;
+      yield "input received\n";
+    },
+  };
+  try {
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    collector.acknowledge([collector.pending()[0].id]);
+    state.events.start({ terminal, execution });
+    await waitFor(() => collector.pending().some((snapshot) => snapshot.trigger === "live_update" && snapshot.terminalExecutions.some((record) => record.output.includes("waiting for input"))), 5000);
+    collector.acknowledge([collector.pending()[0].id]);
+    releaseOutput();
+    await waitFor(() => collector.pending().some((snapshot) => snapshot.trigger === "live_update" && snapshot.terminalExecutions.some((record) => record.output.includes("input received"))), 5000);
+  } finally {
+    releaseOutput();
+    await collector.dispose();
+  }
+});

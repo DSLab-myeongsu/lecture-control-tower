@@ -47,7 +47,7 @@ export function summarizeLecture(
         ? "—"
         : Math.floor(seconds / 60) + "분 " + (seconds % 60) + "초",
     ],
-    ["실습 질문", practiceCount + "건"],
+    ["조교 질문", practiceCount + "건"],
     ["강사 질문", professorCount + "건"],
   ];
   const topics = new Map<string, number>();

@@ -19,7 +19,7 @@ async function setup(t) {
     dashboardAccessCode: "ta-only",
     surveyEnabled: true,
     lectureName: "AI Agent",
-    surveyDatabase: join(folder, "responses.sqlite3"),
+    surveyDatabase: join(folder, "responses.jsonl"),
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

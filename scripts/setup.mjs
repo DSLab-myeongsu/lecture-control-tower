@@ -58,7 +58,7 @@ export async function setup({
 if (import.meta.main) {
   try {
     await setup();
-    console.log("\n설치가 완료되었습니다.");
+    console.log("\n설치가 완료되었습니다. server/.env의 STUDENT_ACCESS_CODE와 DASHBOARD_ACCESS_CODE를 서로 다른 값으로 설정하세요.");
   } catch (error) {
     console.error(`\n설치 실패: ${error.message}`);
     process.exitCode = 1;

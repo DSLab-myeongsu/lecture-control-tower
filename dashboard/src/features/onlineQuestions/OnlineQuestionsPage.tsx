@@ -139,11 +139,11 @@ export default function OnlineQuestionsPage({
             <Icon size={23} />
           </span>
           <div>
-            <h2>{professor ? "강사 질문" : "실습 질문"}</h2>
+            <h2>{professor ? "강사 질문" : "조교 질문"}</h2>
             <p>
               {professor
-                ? "수강생이 강사에게 보낸 질문을 확인하고 답변할 수 있습니다."
-                : "온라인 수강생의 실습 질문에 답변해 주세요."}
+                ? "수강생이 강사에게 보낸 질문을 확인하고 답변해요."
+                : "현장과 온라인 수강생이 조교에게 보낸 질문을 확인하고 답변해요."}
             </p>
           </div>
         </div>
@@ -185,7 +185,7 @@ export default function OnlineQuestionsPage({
             {filter === "all"
               ? professor
                 ? "강사에게 보낸 질문은 여기에 모여요."
-                : "현장과 온라인 수강생의 실습 질문이 여기에 모여요."
+                : "현장과 온라인 수강생의 조교 질문이 여기에 모여요."
               : "전체 탭에서 다른 질문을 확인해 보세요."}
           </span>
         </section>

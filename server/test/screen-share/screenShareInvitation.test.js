@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { createSessionActions } from "../../src/services/sessionActions.js";
 
 function fixture() {
-  const student = { clientId: "student", screenShareAvailable: true };
+  const student = {
+    clientId: "student",
+    chromeOwner: true,
+    telemetrySessionId: "session-1",
+    screenShareAvailable: true,
+  };
   const handle = createSessionActions({
     students: new Map([["online-1", student]]),
     log: () => {},
@@ -12,24 +17,46 @@ function fixture() {
   const call = (role, action, extra = {}) =>
     handle({
       role,
-      action: `screen-share/${action}`,
+      action: role === "student" ? `chrome/screen-share/${action}` : `screen-share/${action}`,
       secureStudent: true,
-      body: { seatId: "online-1", clientId: "student", ...extra },
+      body: {
+        seatId: "online-1",
+        clientId: "student",
+        sessionId: "session-1",
+        ...extra,
+      },
     });
-  return { student, call };
+  async function startShare(extra = {}) {
+    await call("student", "request");
+    const invite = student.screenShareInvite;
+    await call("dashboard", "request", {
+      accept: true,
+      sessionId: student.telemetrySessionId,
+    });
+    return call("student", "start", { invite, ...extra });
+  }
+  return { student, call, startShare };
 }
 
 test("cancelled or expired accepted invitation cannot start sharing", async () => {
   const { student, call } = fixture();
+  // 대시보드에서 직접 요청은 차단된다.
+  assert.equal((await call("dashboard", "request")).status, 403);
   for (const cancel of [true, false]) {
-    await call("dashboard", "request");
+    assert.equal((await call("student", "request")).status, 200);
     const invite = student.screenShareInvite;
-    assert.equal(
-      (await call("student", "dismiss", { invite, accepted: true })).status,
-      200,
-    );
-    if (cancel) await call("dashboard", "request", { cancel: true });
-    else student.screenShareRequestExpiresAt = Date.now() - 1;
+    if (cancel) {
+      assert.equal(
+        (await call("dashboard", "request", { cancel: true })).status,
+        200,
+      );
+    } else {
+      assert.equal(
+        (await call("dashboard", "request", { accept: true })).status,
+        200,
+      );
+      student.screenShareRequestExpiresAt = Date.now() - 1;
+    }
     assert.equal((await call("student", "start", { invite })).status, 409);
     assert.equal(student.screenShare, undefined);
   }
@@ -37,9 +64,12 @@ test("cancelled or expired accepted invitation cannot start sharing", async () =
 
 test("accepted invitation starts once; viewer survives a 30 second signaling gap", async () => {
   const { student, call } = fixture();
-  await call("dashboard", "request");
+  assert.equal((await call("student", "request")).status, 200);
   const invite = student.screenShareInvite;
-  await call("student", "dismiss", { invite, accepted: true });
+  assert.equal(
+    (await call("dashboard", "request", { accept: true })).status,
+    200,
+  );
   assert.equal((await call("student", "start", { invite })).status, 200);
   assert.equal((await call("student", "start", { invite })).status, 409);
   await call("dashboard", "signal", {
@@ -62,9 +92,9 @@ test("accepted invitation starts once; viewer survives a 30 second signaling gap
 });
 
 test("stale share identifiers cannot close or replace a newer viewer", async () => {
-  const { student, call } = fixture();
+  const { student, call, startShare } = fixture();
   student.telemetrySessionId = "current-session";
-  await call("student", "start");
+  await startShare();
   const shareId = student.screenShare.id;
   const offer = { type: "offer", sdp: "test" };
   assert.equal(
@@ -119,42 +149,52 @@ test("suspension clears accepted screen invitations so reconnect can request aga
   });
   const { post } = makeClient(t, `http://127.0.0.1:${server.address().port}`);
   const student = { seatId: "online-1", clientId: randomUUID() };
-  assert.equal((await post("student/connect", student)).status, 200);
-  assert.equal(
-    (await post("dashboard/screen-share/request", { seatId: student.seatId }))
-      .status,
-    200,
-  );
-  const invite = (await post("student/heartbeat", student)).data
+  const connected = await post("student/connect", {
+    seatNumber: 1,
+    attendanceMode: "online",
+    chromeOwner: true,
+    clientId: student.clientId,
+  });
+  assert.equal(connected.status, 200);
+  assert.equal((await post("student/chrome/screen-share/request", student)).status, 200);
+  const invite = (await post("student/chrome/state", student)).data
     .screenShareInvite;
   assert.ok(invite);
+  const snapshot = await (
+    await fetch(`http://127.0.0.1:${server.address().port}/api/dashboard/snapshot`)
+  ).json();
+  const sessionId = snapshot.events
+    .find(({ event }) => event === "students")
+    .payload.find(({ seatId }) => seatId === student.seatId).sessionId;
   assert.equal(
     (
-      await post("student/screen-share/dismiss", {
-        ...student,
-        invite,
-        accepted: true,
+      await post("dashboard/screen-share/request", {
+        seatId: student.seatId,
+        sessionId,
+        accept: true,
       })
     ).status,
     200,
   );
-  assert.equal((await post("student/suspend", student)).status, 200);
-  assert.equal((await post("student/connect", student)).status, 200);
-  assert.equal(
-    (await post("dashboard/screen-share/request", { seatId: student.seatId }))
-      .status,
-    200,
-  );
-  const next = (await post("student/heartbeat", student)).data
+  assert.equal((await post("student/disconnect", student)).status, 200);
+  const reconnected = await post("student/connect", {
+    seatNumber: 1,
+    attendanceMode: "online",
+    chromeOwner: true,
+    clientId: student.clientId,
+  });
+  assert.equal(reconnected.status, 200);
+  assert.equal((await post("student/chrome/screen-share/request", student)).status, 200);
+  const next = (await post("student/chrome/state", student)).data
     .screenShareInvite;
   assert.ok(next);
   assert.notEqual(next, invite);
 });
 
 test("connection IDs isolate delayed close and offer requests and relay trickle candidates", async () => {
-  const { student, call } = fixture();
+  const { student, call, startShare } = fixture();
   student.telemetrySessionId = "current-session";
-  await call("student", "start", { trickle: true });
+  await startShare({ trickle: true });
   const shareId = student.screenShare.id;
   const oldId = "10000000-0000-4000-8000-000000000001";
   const newId = "10000000-0000-4000-8000-000000000002";
@@ -210,8 +250,8 @@ test("connection IDs isolate delayed close and offer requests and relay trickle 
 });
 
 test("older screen clients retain non-trickle signaling", async () => {
-  const { student, call } = fixture();
-  await call("student", "start");
+  const { student, call, startShare } = fixture();
+  await startShare();
   const shareId = student.screenShare.id;
   const offer = { type: "offer", sdp: "offer" };
   const response = await call("dashboard", "signal", {

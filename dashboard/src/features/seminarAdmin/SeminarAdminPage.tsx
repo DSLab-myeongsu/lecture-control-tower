@@ -16,7 +16,7 @@ export default function SeminarAdminPage() {
           </span>
           <div>
             <h2 id="seminar-admin-title">설문·평가 관리</h2>
-            <p>최신 응답은 강의를 다시 선택하여 조회.</p>
+            <p>강의별 설문 및 평가 응답을 확인하고 관리해요.</p>
           </div>
         </div>
         <a

@@ -96,7 +96,6 @@ export function createLectureServer({
         "Instructor access code must differ from other access codes",
       );
   }
-  const attachments = createAttachments();
   const students = new Map();
   const instructorSignals = createInstructorSignals(
     students,
@@ -124,6 +123,10 @@ export function createLectureServer({
       lectureName !== undefined || unifiedRunStorage
         ? lectureSettings.get().lectureName
         : null,
+    onWriteError: (error) => reportActivityWriteError(error),
+  });
+  const attachments = createAttachments({
+    runDirectory: activityLogs.runDirectory,
     onWriteError: (error) => reportActivityWriteError(error),
   });
   const scoped = unifiedRunStorage && activityLogs.runDirectory;
@@ -474,9 +477,9 @@ export function createLectureServer({
     adaptiveHeartbeat: sessionTimeoutMs >= 35_000,
     log,
   });
-  function onDetach(student) {
+  function onDetach(student, options) {
     realtimeSockets?.closeStudent(student);
-    detachEditor(student);
+    detachEditor(student, options);
     agentTools.cancel(student);
     if (student.screenShare?.channel !== "chrome")
       notify("screen:ended", { seatId: student.seatId });
@@ -658,8 +661,9 @@ export function createLectureServer({
           if (!seatId)
             return sendJson(response, 400, { error: "Seat ID required" });
           const share = students.get(seatId)?.screenShare;
-          const active = share?.frame && Date.now() - share.updatedAt <= 15000;
-          const version = active ? `${share.id}:${share.updatedAt}` : "none";
+          const frameAt = share?.frameUpdatedAt ?? share?.updatedAt ?? 0;
+          const active = Boolean(share?.frame && Date.now() - frameAt <= 15000);
+          const version = active ? `${share.id}:${frameAt}` : "none";
           if (version === query.get("version")) {
             response.writeHead(204);
             return response.end();
@@ -701,15 +705,17 @@ export function createLectureServer({
     transport.close();
   };
   const cleanupTimer = setInterval(() => {
+    const now = Date.now();
     requestHandler.prune();
     activityLogs.flushPending();
     for (const { student, reason } of pendingFinalizations.values())
       finalizeStudent(student, reason);
     flushHelpActivity();
     void flushHelpLinks();
+    let studentsChanged = false;
     for (const student of students.values()) {
-      if (editorExpired(student)) onDetach(student);
-      else if (expireCapture(student)) broadcastStudents();
+      if (editorExpired(student)) onDetach(student, { preserveSession: true });
+      else if (expireCapture(student)) studentsChanged = true;
       // 응답 수신이 확인되지 않은 등록은 재접속 예약 없이 반납한다.
       if (
         student.chromeOwner &&
@@ -719,7 +725,7 @@ export function createLectureServer({
         continue;
       }
       if (
-        Date.now() - student.lastSeen >
+        now - student.lastSeen >
         (student.chromeOwner
           ? Math.max(sessionTimeoutMs, 90_000)
           : sessionTimeoutMs)
@@ -731,17 +737,11 @@ export function createLectureServer({
             : "응답 시간 초과 (VS Code 종료 또는 네트워크 단절)",
           true,
         );
+        continue;
       }
-    }
-    for (const [seatId, entry] of recoverableStudents) {
-      if (entry.expiresAt <= Date.now() || !seatLayout.numberFor(seatId)) {
-        releaseRecovery(seatId, entry.student, "재접속 대기 시간 만료");
-      }
-    }
-    for (const student of students.values()) {
       if (
         student.screenShareRequestExpiresAt &&
-        student.screenShareRequestExpiresAt <= Date.now() &&
+        student.screenShareRequestExpiresAt <= now &&
         ["pending", "accepted", "student_pending"].includes(
           student.screenShareRequestState,
         )
@@ -750,18 +750,20 @@ export function createLectureServer({
         student.acceptedScreenShareInvite = null;
         student.screenShareRequestState = "expired";
         student.screenShareRequestExpiresAt = null;
-        broadcastStudents();
+        studentsChanged = true;
       }
-    }
-    for (const student of students.values())
-      if (
-        student.screenShare &&
-        Date.now() - student.screenShare.updatedAt > 60000
-      ) {
+      if (student.screenShare && now - student.screenShare.updatedAt > 60000) {
         delete student.screenShare;
-        broadcastStudents();
+        studentsChanged = true;
         transport.emit("screen:ended", { seatId: student.seatId });
       }
+    }
+    if (studentsChanged) broadcastStudents();
+    for (const [seatId, entry] of recoverableStudents) {
+      if (entry.expiresAt <= now || !seatLayout.numberFor(seatId)) {
+        releaseRecovery(seatId, entry.student, "재접속 대기 시간 만료");
+      }
+    }
   }, 1000);
   cleanupTimer.unref();
   server.on("listening", () => {
@@ -778,7 +780,9 @@ export function createLectureServer({
     clearInterval(cleanupTimer);
     attachments.clear();
     activityLogs.flushPending();
+    pendingFinalizations.clear();
     recoverableStudents.clear();
+    students.clear();
     routeAction.close();
     telemetryStore.close();
     requestHandler.close();

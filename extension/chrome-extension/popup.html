@@ -50,13 +50,63 @@
           </button>
         </form>
       </section>
-      <section id="survey" class="feature-card" hidden>
-        <h2>강의 전 설문조사</h2>
-        <p>강의 시작 전 설문조사에 참여해 주세요.</p>
-        <button id="survey-open" type="button">설문조사 참여</button>
-        <button id="survey-skip" class="secondary" type="button">
-          건너뛰기
-        </button>
+      <section id="survey" hidden>
+        <section class="feature-card" aria-labelledby="pre-survey-heading">
+          <h2 id="pre-survey-heading">강의 전 설문조사</h2>
+          <p>강의 시작 전 설문조사에 참여해 주세요.</p>
+          <button id="survey-open" type="button">설문조사 참여</button>
+          <button id="survey-skip" class="secondary" type="button">
+            건너뛰기
+          </button>
+        </section>
+        <section class="feature-card survey-consent-card">
+          <fieldset id="survey-consents" class="consents" aria-label="동의 항목">
+            <label class="consent">
+              <input
+                id="survey-share-consent"
+                type="checkbox"
+                aria-describedby="survey-share-description"
+              />
+              <span
+                ><strong>VS Code 실습 정보 공유</strong>
+                <span id="survey-share-description"
+                  >실습 지원을 위해 코드, 파일 목록, 노트북, 실행 로그 및 오류
+                  정보를 조교 서버에 전송·저장합니다. 작업 정보 공유에
+                  동의하십니까?</span
+                >
+              </span>
+            </label>
+            <label class="consent">
+              <input
+                id="survey-ai-consent"
+                type="checkbox"
+                aria-describedby="survey-ai-description"
+              />
+              <span
+                ><strong>외부 AI 분석 허용</strong>
+                <span id="survey-ai-description"
+                  >AI 기반 오류 원인 분석을 위해 관련 실습 정보를 외부 AI
+                  서비스(OpenRouter 및 모델 제공업체)에 전송하고, 분석 결과를 조교
+                  서버에 저장합니다. 외부 AI 분석에 동의하십니까?</span
+                >
+              </span>
+            </label>
+            <label class="consent"
+              ><input id="survey-capture-consent" type="checkbox" /><span
+                ><strong>조교 호출 시 현재 탭 화면 자동 캡처 및 전송</strong
+                ><span
+                  >조교 호출 시 현재 Chrome 탭 화면을 자동으로 캡처하여 조교에게
+                  전송합니다.</span
+                ></span
+              ></label
+            >
+            <p class="consent-note">
+              각 항목의 동의는 선택 사항이며, 동의하지 않아도 조교 호출과
+              질의응답 기능을 이용할 수 있습니다.
+            </p>
+          </fieldset>
+          <button id="survey-next" type="button" disabled>다음</button>
+        </section>
       </section>
       <section id="connected" hidden>
         <section class="feature-card">
@@ -74,12 +124,13 @@
           </div>
         </section>
         <section id="editor-link" class="feature-card" hidden>
-          <h2>VS Code 연동 (선택)</h2>
-          <p id="editor-status"></p>
+          <div class="editor-heading">
+            <h2>VS Code 연동</h2>
+            <span id="editor-status" role="status"></span>
+          </div>
           <button id="editor-ticket" class="secondary">VS Code 연결</button>
           <form id="editor-consent" hidden>
-            <fieldset class="consents">
-              <legend>실습 정보 공유 동의</legend>
+            <fieldset class="consents" aria-label="동의 항목">
               <label class="consent">
                 <input
                   id="share-consent"
@@ -110,34 +161,45 @@
                   >
                 </span>
               </label>
-              <p class="consent-note">
-                VS Code 실습 정보 공유 및 외부 AI 분석에 동의하지 않아도 조교
-                호출과 질의응답 기능을 이용할 수 있습니다.
+              <p id="editor-consent-note" class="consent-note">
+                VS Code 연동에는 실습 정보 공유 동의가 필요하며, 외부 AI 분석
+                동의는 선택 사항입니다.
               </p>
             </fieldset>
+            <p id="editor-consent-error" role="alert" class="consent-error"></p>
             <button type="submit">동의 및 연결</button>
-            <button type="button" id="cancel-consent" class="secondary">
-              취소
-            </button>
           </form>
         </section>
         <div id="onsite" class="feature-card" hidden>
-          <h2>현장 실습 지원</h2>
-          <p id="help-status"></p>
-          <button id="help">조교 호출</button
-          ><button id="cancel" class="secondary" hidden>호출 취소</button>
+          <div class="editor-heading">
+            <h2>조교 호출</h2>
+            <span id="help-status" role="status"></span>
+          </div>
+          <fieldset id="help-capture-consent" class="consents" aria-label="화면 자동 캡처 동의" hidden>
+            <label class="consent">
+              <input id="help-capture-checkbox" type="checkbox" aria-describedby="help-capture-description" />
+              <span>
+                <strong>현재 탭 화면 자동 캡처 및 전송</strong>
+                <span id="help-capture-description">조교 호출 시 현재 Chrome 탭 화면을 자동으로 캡처하여 조교에게 전송합니다.</span>
+              </span>
+            </label>
+            <p class="consent-note">
+              동의하지 않아도 화면 전송 없이 조교를 호출할 수 있습니다.
+            </p>
+          </fieldset>
+          <button id="help">호출</button>
+          <button id="cancel" class="secondary" hidden>호출 취소</button>
         </div>
         <div id="online" class="feature-card" hidden>
           <h2>온라인 실습 지원</h2>
           <div class="screen-actions">
-            <button type="button" id="capture" class="secondary">
-              현재 탭 캡처
-            </button>
             <button id="share-screen" class="secondary" type="button">
               실시간 화면 공유 요청
             </button>
             <p id="screen-status" role="status"></p>
           </div>
+        </div>
+        <section class="feature-card">
           <form id="question">
             <div class="field-heading">
               <label for="text">조교에게 질문</label>
@@ -156,13 +218,14 @@
               required
               placeholder="질문 내용을 입력하세요."
             ></textarea>
+            <button type="button" id="capture" class="secondary">현재 탭 화면 첨부</button>
             <img id="capture-preview" alt="첨부 화면" hidden />
             <button type="button" id="remove-capture" class="secondary" hidden>
               첨부 제거
             </button>
             <button type="submit">질문 보내기</button>
           </form>
-        </div>
+        </section>
         <section class="feature-card">
           <div class="card-heading">
             <h2>강사에게 질문</h2>
@@ -199,7 +262,9 @@
           </div>
         </section>
         <section class="feature-card">
-          <button id="open-questions" type="button" class="secondary">질의응답</button>
+          <button id="open-questions" type="button" class="secondary">
+            질의응답
+          </button>
         </section>
       </section>
       <section id="instructor" class="feature-card" hidden>
@@ -216,14 +281,18 @@
       <dialog id="questions-dialog" aria-labelledby="questions-title">
         <div class="questions-heading">
           <h2 id="questions-title">내 질문 및 답변</h2>
-          <button id="close-questions" type="button" class="secondary">닫기</button>
+          <button id="close-questions" type="button" class="secondary">
+            닫기
+          </button>
         </div>
         <div id="questions"></div>
       </dialog>
       <dialog id="compose-dialog" aria-labelledby="compose-title">
         <div class="questions-heading">
           <h2 id="compose-title">질문 작성</h2>
-          <button id="close-compose" type="button" class="secondary">닫기</button>
+          <button id="close-compose" type="button" class="secondary">
+            닫기
+          </button>
         </div>
         <form id="compose-form">
           <textarea
@@ -235,7 +304,10 @@
           <p id="compose-count" class="compose-count" aria-live="polite">
             0 / 1000
           </p>
+          <button type="button" id="compose-capture" class="secondary" hidden>현재 탭 화면 첨부</button>
           <img id="compose-capture-preview" alt="첨부 화면" hidden />
+          <button type="button" id="compose-remove-capture" class="secondary" hidden>첨부 제거</button>
+          <p id="compose-capture-status" role="status" hidden></p>
           <button id="compose-submit" type="submit">질문 보내기</button>
         </form>
       </dialog>

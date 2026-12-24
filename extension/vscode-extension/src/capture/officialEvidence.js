@@ -224,6 +224,7 @@ function createOfficialEvidence({
   onDebugError = () => {},
   onTaskError = () => {},
   onRuntimeStatusChange = () => {},
+  onTerminalChanged = () => {},
   onWorkspaceFileChanged = () => {},
   onWorkspaceStructureChanged = () => {},
 } = {}) {
@@ -238,7 +239,8 @@ function createOfficialEvidence({
   // 동일 작업 디렉터리의 동일 명령 성공만 해당 오류를 해결한다.
 
   const terminalTargets = new Map(),
-    closedTerminalTargets = new Map();
+    closedTerminalTargets = new Map(),
+    unfingerprintedTerminalTargetKeys = new Set();
   const activeRuntimeTargets = () =>
     [...terminalTargets.values()]
       .flatMap((targets) => [...targets.values()])
@@ -372,6 +374,7 @@ function createOfficialEvidence({
     terminals.set(event.terminal, record);
     executions.set(event.execution, record);
     onRuntimeStatusChange();
+    onTerminalChanged();
     // 종료 이벤트보다 스트림 수신 완료가 늦을 수 있어 즉시 읽는다.
     const reader = {
       done: false,
@@ -387,7 +390,12 @@ function createOfficialEvidence({
           reader.analysis?.append(chunk);
           const combined = record.output + String(chunk);
           reader.truncated ||= combined.length > 24000;
-          record.output = combined.slice(-24000);
+          const nextOutput = combined.slice(-24000);
+          if (nextOutput !== record.output) {
+            record.output = nextOutput;
+            if (terminals.has(event.terminal) && vscode.workspace.isTrusted)
+              onTerminalChanged();
+          }
         }
       } catch {
         reader.failed = true;
@@ -398,6 +406,8 @@ function createOfficialEvidence({
       } finally {
         record.output = dashboardTerminalOutput(record);
         reader.done = true;
+        if (!disposed && terminals.has(event.terminal) && vscode.workspace.isTrusted)
+          onTerminalChanged();
       }
     })();
   });
@@ -427,19 +437,28 @@ function createOfficialEvidence({
         const fingerprint = executionFingerprints.get(record);
         const targets = terminalTargets.get(event.terminal) ?? new Map();
         if (event.exitCode !== 0) {
-          targets.set(fingerprint ?? record.executionId, {
+          const targetKey = fingerprint ?? record.executionId;
+          if (!fingerprint) unfingerprintedTerminalTargetKeys.add(targetKey);
+          targets.set(targetKey, {
             id: record.executionId,
             kind: "terminal_error",
             executionId: record.executionId,
           });
           terminalTargets.set(event.terminal, targets);
-        } else if (fingerprint) {
-          targets.delete(fingerprint);
-          closedTerminalTargets.delete(fingerprint);
+        } else {
+          if (fingerprint) {
+            targets.delete(fingerprint);
+            closedTerminalTargets.delete(fingerprint);
+          }
+          for (const key of [...targets.keys()]) {
+            if (unfingerprintedTerminalTargetKeys.delete(key))
+              targets.delete(key);
+          }
           if (!targets.size) terminalTargets.delete(event.terminal);
         }
       }
       onRuntimeStatusChange();
+      onTerminalChanged();
     }
     if (
       record &&
@@ -468,11 +487,14 @@ function createOfficialEvidence({
     terminals.delete(terminal);
     terminalHistory.delete(terminal);
     unavailableTerminals.delete(terminal);
-    for (const [fingerprint, target] of terminalTargets.get(terminal) ?? [])
-      closedTerminalTargets.set(fingerprint, target);
+    for (const [key, target] of terminalTargets.get(terminal)?.entries() ?? []) {
+      if (!unfingerprintedTerminalTargetKeys.delete(key))
+        closedTerminalTargets.set(key, target);
+    }
     terminalTargets.delete(terminal);
     preexistingTerminals.delete(terminal);
     onRuntimeStatusChange();
+    onTerminalChanged();
   });
   // 디버거 출력 이력 대신 문서화된 예외 설명만 보존한다.
   if (typeof vscode.debug.registerDebugAdapterTrackerFactory === "function")
@@ -1356,10 +1378,21 @@ function createOfficialEvidence({
             contentVersion,
           );
         }
-        const doc = vscode.workspace.textDocuments.find(
-          (doc) =>
-            (dashboard ? relativeFile(doc.uri) : fileName(doc.uri)) ===
-            args.file,
+        const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+        const singleRootPrefix =
+          !dashboard && workspaceFolders.length === 1
+            ? `${workspaceFolders[0].name}/`
+            : null;
+        const matchesRequestedFile = (candidatePath) =>
+          Boolean(candidatePath) &&
+          (candidatePath === args.file ||
+            (singleRootPrefix !== null &&
+              !args.file.startsWith(singleRootPrefix) &&
+              candidatePath === `${singleRootPrefix}${args.file}`));
+        const doc = vscode.workspace.textDocuments.find((doc) =>
+          matchesRequestedFile(
+            dashboard ? relativeFile(doc.uri) : fileName(doc.uri),
+          ),
         );
         const buildSource = (text) => {
           signal?.throwIfAborted();
@@ -1428,7 +1461,7 @@ function createOfficialEvidence({
             count = args.lineCount ?? 100;
           const selected = lines.slice(start - 1, start - 1 + count).join("\n");
           return {
-            file: args.file,
+            file: relativeFile(uri) ?? args.file,
             language: doc?.languageId ?? null,
             dirty: doc?.isDirty ?? false,
             startLine: start,
@@ -1464,7 +1497,7 @@ function createOfficialEvidence({
                   (parent, part) => vscode.Uri.joinPath(parent, part),
                   folder.uri,
                 );
-              if (relativeFile(candidateUri) !== args.file) continue;
+              if (!matchesRequestedFile(relativeFile(candidateUri))) continue;
               try {
                 if (await verifiedFile(candidateUri)) {
                   uri = candidateUri;
@@ -1945,6 +1978,7 @@ function createOfficialEvidence({
       runningTaskObservations.clear();
       terminalTargets.clear();
       closedTerminalTargets.clear();
+      unfingerprintedTerminalTargetKeys.clear();
       preexistingTerminals.clear();
     },
   };

@@ -9,6 +9,7 @@
     sans-serif;
   --accent: light-dark(#5940a4, #b6a1ff);
   --accent-button: light-dark(#5940a4, #7451bd);
+  --accent-button-hover: light-dark(#49338b, #8562d1);
   --surface: light-dark(#fff, #252330);
   --background: light-dark(#f6f4fa, #1d1b26);
   --text: light-dark(#242238, #f2eefb);
@@ -36,8 +37,9 @@ header {
   justify-content: space-between;
   gap: 8px;
   padding: 14px 16px;
-  background: var(--surface);
+  background: linear-gradient(180deg, var(--surface) 72%, light-dark(#f8f6fe, #2b273a) 100%);
   border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 2px 0 0 var(--accent);
 }
 .brand {
   display: flex;
@@ -48,6 +50,8 @@ header {
 .brand img {
   flex: none;
   object-fit: contain;
+  aspect-ratio: 1 / 1;
+  filter: drop-shadow(0 2px 5px #5940a42e);
 }
 .brand strong {
   font-size: 15px;
@@ -79,15 +83,16 @@ header {
   background: light-dark(#dff5ee, #23483e);
 }
 main {
-  padding: 14px;
+  padding: 16px;
 }
 form,
+#survey,
 #connected {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 #connection-actions:not([hidden]) {
-  margin-top: 24px;
+  margin-top: 16px;
 }
 fieldset {
   min-width: 0;
@@ -122,8 +127,7 @@ select {
 textarea {
   resize: vertical;
 }
-button,
-.editor-launch-button {
+button {
   border: 1px solid transparent;
   transition:
     background-color 0.15s,
@@ -152,8 +156,9 @@ button.secondary:not(:disabled):hover {
   background: var(--muted);
   font-weight: 750;
 }
-button:not(:disabled):hover {
-  filter: brightness(0.96);
+button:not(.secondary):not(:disabled):hover {
+  background: var(--accent-button-hover);
+  box-shadow: 0 2px 8px #5940a429;
 }
 button:disabled {
   opacity: 0.55;
@@ -219,7 +224,7 @@ input[type="checkbox"] {
 }
 .feature-card {
   min-width: 0;
-  padding: 16px;
+  padding: 18px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface);
@@ -234,7 +239,6 @@ input[type="checkbox"] {
   margin: 0 0 8px;
   overflow-wrap: anywhere;
 }
-#editor-status,
 #screen-status {
   color: var(--secondary);
   font-size: 12px;
@@ -242,11 +246,6 @@ input[type="checkbox"] {
 #screen-status:empty,
 #message:empty {
   display: none;
-}
-#help-status {
-  padding: 10px;
-  border-radius: var(--radius);
-  background: var(--muted);
 }
 #editor-consent {
   margin-top: 10px;
@@ -284,6 +283,9 @@ article small {
   object-fit: contain;
   border-radius: var(--radius);
 }
+#survey .survey-consent-card .consents {
+  margin: 0 0 12px;
+}
 #survey button + button {
   margin-top: 8px;
 }
@@ -293,7 +295,7 @@ article small {
   gap: 8px;
 }
 .screen-actions {
-  margin-bottom: 8px;
+  margin-bottom: 0;
 }
 .signal-options {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -387,20 +389,6 @@ body.embedded header {
   object-fit: contain;
   background: #172135;
   border-radius: 10px;
-}
-
-.editor-launch-button:not([hidden]) {
-  display: inline-flex;
-  width: fit-content;
-  align-items: center;
-  text-decoration: none;
-}
-.editor-launch-button:hover {
-  filter: brightness(0.96);
-}
-.editor-launch-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 #seat-field {
@@ -584,4 +572,158 @@ body.questions-expanded:not(.embedded) {
 }
 #compose-form > :not(textarea) {
   flex: none;
+}
+
+/* 플로팅 패널의 카드와 호출 동의 영역 간격을 통일한다. */
+#help-capture-consent:not([hidden]) {
+  display: grid;
+  gap: 10px;
+}
+#help-capture-consent p {
+  margin: 0;
+}
+#question .field-heading label {
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+body.embedded main {
+  padding: clamp(10px, 4vw, 18px);
+}
+@media (max-width: 340px) {
+  .feature-card { padding: 12px; }
+  .mode-options { gap: 5px; }
+  .mode-options label { padding: 8px 5px; }
+}
+
+/* VS Code 연동 상태를 제목 옆 배지로 표시한다. */
+.editor-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.editor-heading h2 {
+  margin: 0;
+}
+#editor-status,
+#help-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 650;
+}
+#editor-status::before,
+#help-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+#editor-status[data-connected="true"] {
+  color: light-dark(#176b59, #9be8d3);
+  background: light-dark(#dff5ee, #23483e);
+  border-color: light-dark(#b8dfd2, #39675b);
+}
+#editor-status[data-connected="true"]::before {
+  background: currentColor;
+}
+
+/* 조교 호출 상태를 연동 상태와 동일한 배지 형태로 표시한다. */
+#help-status[data-status="pending"] {
+  color: light-dark(#80520b, #f5d18a);
+  background: light-dark(#fff3d6, #49391f);
+  border-color: light-dark(#ead39b, #70562b);
+}
+#help-status[data-status="in_progress"] {
+  color: light-dark(#176b59, #9be8d3);
+  background: light-dark(#dff5ee, #23483e);
+  border-color: light-dark(#b8dfd2, #39675b);
+}
+#help-status[data-status="pending"]::before,
+#help-status[data-status="in_progress"]::before {
+  background: currentColor;
+}
+
+.consent-error {
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #b45309;
+}
+.consent-error:empty {
+  display: none;
+}
+
+/* 플로팅 화면에만 로봇의 보라색 계열과 일관된 간격 체계를 적용한다. */
+:root:has(body.embedded) {
+  color-scheme: light;
+  --accent: #5940a4;
+  --accent-button: #5940a4;
+  --background: #f7f6fc;
+  --text: #29243c;
+  --secondary: #625d75;
+  --border: #ded9ed;
+  --muted: #f1edfa;
+  --radius: 10px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+body.embedded main { padding: clamp(12px, 4vw, 18px); }
+body.embedded :is(form, #survey, #connected) { gap: 14px; }
+body.embedded .feature-card {
+  padding: clamp(12px, 4vw, 18px);
+  border-radius: 16px;
+  box-shadow: 0 2px 5px #322a6208, 0 6px 16px #322a6205;
+}
+body.embedded :is(.feature-card h2, #question .field-heading label) {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+body.embedded :is(.card-heading, .editor-heading) { margin-bottom: 14px; }
+body.embedded :is(.consents, .survey-actions, .screen-actions) { gap: 10px; }
+body.embedded .consent { padding: 12px; gap: 10px; font-weight: 500; }
+body.embedded .consent strong { font-weight: 650; }
+body.embedded .consent-note { padding: 10px 12px; }
+body.embedded :is(.consent-note, .consent span span, .survey-status, #screen-status) { font-size: 12px; line-height: 1.65; }
+body.embedded :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]) { padding: 10px 12px; }
+body.embedded button { font-weight: 650; }
+body.embedded button:not(.expand-btn) { min-height: 42px; }
+body.embedded :is(#editor-status, #help-status) { padding: 5px 10px; font-size: 12px; }
+body.embedded :is(#questions-dialog, #compose-dialog) { padding: clamp(14px, 4vw, 24px); }
+body.embedded .questions-heading h2 { font-size: 19px; font-weight: 700; }
+body.embedded .questions-heading { flex-wrap: wrap; }
+@media (max-width: 340px) {
+  body.embedded :is(.editor-heading, .card-heading) { flex-wrap: wrap; }
+  body.embedded .mode-options label { padding: 8px 5px; gap: 4px; }
+  body.embedded :is(#editor-status, #help-status) { font-size: 11px; padding: 4px 8px; }
+}
+
+/* 빠른 조교 호출에서는 기존 호출 카드와 안내만 표시한다. */
+body.embedded.help-expanded main > :not(#connected, #message),
+body.embedded.help-expanded #connected > :not(#onsite) {
+  display: none !important;
+}
+
+/* 독립 팝업에서는 모달 자체를, 플로팅에서는 바깥 패널을 조절한다. */
+body:not(.embedded) :is(#questions-dialog, #compose-dialog)[open] {
+  inset: 0;
+  margin: auto;
+  width: calc(100% - 16px);
+  height: calc(100% - 16px);
+  min-width: min(260px, 100%);
+  min-height: min(180px, 100%);
+  max-width: 100%;
+  max-height: 100%;
+  resize: both;
+  overflow: auto;
 }

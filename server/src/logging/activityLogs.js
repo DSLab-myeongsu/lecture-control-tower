@@ -24,23 +24,61 @@ const EVENT_LABELS = {
   student_disconnected: "수강생 연결 해제",
   error_analysis: "실습 오류 분석",
   student_question: "수강생 질문",
+  help_capture: "조교 호출 캡처",
+  help_completed: "지원 완료",
 };
 
-function normalizeLog({ studentName, clientId, ...log }) {
+const EVENT_SOURCES = {
+  student_connected: "connection",
+  student_disconnected: "connection",
+  error_analysis: "analysis",
+  student_question: "question",
+  help_capture: "help",
+  help_completed: "help",
+};
+
+function normalizeLog({
+  studentName: _studentName,
+  clientId: _clientId,
+  id,
+  type,
+  occurredAt,
+  seatId,
+  seatNumber,
+  detail = "",
+  ...rest
+}) {
   const timeout =
-    log.type === "student_disconnected" &&
-    log.detail?.includes("응답 시간 초과");
+    type === "student_disconnected" && detail?.includes("응답 시간 초과");
   return {
-    ...log,
-    seatNumber: log.seatNumber ?? Number(log.seatId.slice(5)),
+    id,
+    type,
     level: timeout ? "warn" : "info",
-    source:
-      log.type === "error_analysis"
-        ? "analysis"
-        : log.type === "student_question"
-          ? "question"
-          : "connection",
+    source: EVENT_SOURCES[type] ?? "connection",
+    occurredAt,
+    seatId,
+    seatNumber: seatNumber ?? Number(seatId.slice(5)),
+    detail,
+    ...rest,
   };
+}
+
+function deduplicateLogs(entries) {
+  const latestById = new Map();
+  for (const entry of entries) {
+    if (!entry || typeof entry.id !== "string") continue;
+    latestById.set(entry.id, entry);
+  }
+  return [...latestById.values()];
+}
+
+function formatHelpCompletedDetail(request) {
+  const lines = [];
+  if (request.errorRelated === true) lines.push("오류 관련: 예");
+  else if (request.errorRelated === false) lines.push("오류 관련: 아니오");
+  if (request.reason) lines.push(`사유: ${request.reason}`);
+  if (request.notes) lines.push(`비고: ${request.notes}`);
+  return lines.length ? lines.join("\n") : "지원 완료";
 }
 
 // 이전 저장 형식의 경로도 읽을 수 있도록 기존 storageKey를 우선 사용한다.
@@ -71,29 +109,91 @@ export function createActivityLogStore(
       createHash("sha256").update(entryId).digest("hex") + ".json",
     );
   const historicalCache = new Map();
+  const sessionMetadataCache = new Map();
+  const occurredAtMsCache = new WeakMap();
   let sortedCurrent = null;
   let filterCache = null;
+  let directoryEnsured = false;
+
+  function occurredAtMs(log) {
+    let timestamp = occurredAtMsCache.get(log);
+    if (timestamp === undefined) {
+      timestamp = Date.parse(log.occurredAt);
+      occurredAtMsCache.set(log, timestamp);
+    }
+    return timestamp;
+  }
+
+  function readSessionMetadata(sessionFile) {
+    const info = statSync(sessionFile);
+    const version = `${info.size}:${info.mtimeMs}`;
+    const cached = sessionMetadataCache.get(sessionFile);
+    if (cached?.version === version) return cached.session;
+    const session = JSON.parse(readFileSync(sessionFile, "utf8"));
+    sessionMetadataCache.delete(sessionFile);
+    sessionMetadataCache.set(sessionFile, { version, session });
+    while (sessionMetadataCache.size > 128) {
+      sessionMetadataCache.delete(sessionMetadataCache.keys().next().value);
+    }
+    return session;
+  }
+
+  function listDirectories(directory) {
+    try {
+      return readdirSync(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    }
+  }
+
+  function ensureRunDirectory() {
+    if (!runDirectory || directoryEnsured) return;
+    mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
+    if (!existsSync(journalPath)) writeJsonRecords(journalPath, []);
+    const sessionFile = join(runDirectory, "session.json");
+    if (!existsSync(sessionFile)) {
+      writeFileSync(sessionFile, JSON.stringify(run, null, 2), {
+        flag: "wx",
+        mode: 0o600,
+      });
+    }
+    directoryEnsured = true;
+  }
 
   function flushPending() {
-    for (const [id, pending] of pendingWrites) {
+    for (const [entryId, pending] of pendingWrites) {
       try {
         ensureRunDirectory();
-        const path = pendingPath(runDirectory, id);
+        const path = pendingPath(runDirectory, entryId);
         if (!pending.persisted) {
           writeAtomicJson(path, pending.log);
           pending.persisted = true;
         }
-        // 응답 유실 또는 부분 쓰기 후 재시도 시 이미 기록된 ID는 다시 추가하지 않는다.
-        if (
-          !pending.attempted ||
-          !readJsonRecords(journalPath).some((item) => item.id === id)
-        ) {
+        if (pending.overwrite) {
+          const existing = readJsonRecords(journalPath);
+          const index = existing.findIndex((item) => item.id === entryId);
+          if (index !== -1) {
+            existing[index] = pending.log;
+            writeJsonRecords(journalPath, existing);
+          } else {
+            appendJsonRecord(journalPath, pending.log);
+          }
           pending.attempted = true;
-          appendJsonRecord(journalPath, pending.log);
+        } else {
+          // 재시도 시에만 파일을 읽어 이미 기록된 ID의 중복 추가를 방지한다.
+          const alreadyRecorded =
+            pending.attempted &&
+            readJsonRecords(journalPath).some((item) => item.id === entryId);
+          pending.attempted = true;
+          if (!alreadyRecorded) {
+            appendJsonRecord(journalPath, pending.log);
+          }
         }
         rmSync(path, { force: true });
-        pendingWrites.delete(id);
+        pendingWrites.delete(entryId);
       } catch (error) {
+        directoryEnsured = false;
         onWriteError(error);
         break;
       }
@@ -107,30 +207,31 @@ export function createActivityLogStore(
     );
     if (!entries.length) return;
     const target = join(directory, "activity.jsonl");
-    const ids = new Set(readJsonRecords(target).map((item) => item.id));
+    const existing = readJsonRecords(target);
+    const indexById = new Map(existing.map((item, idx) => [item.id, idx]));
+    let overwritten = false;
+    const appended = [];
     for (const entry of entries) {
       const path = join(pendingDirectory, entry.name);
       const log = JSON.parse(readFileSync(path, "utf8"));
       if (!Object.hasOwn(EVENT_LABELS, log.type) || typeof log.id !== "string")
         throw Error("Invalid pending activity record");
-      if (!ids.has(log.id)) {
-        appendJsonRecord(target, log);
-        ids.add(log.id);
+      const existingIndex = indexById.get(log.id);
+      if (existingIndex !== undefined) {
+        existing[existingIndex] = log;
+        overwritten = true;
+      } else {
+        indexById.set(log.id, existing.length);
+        existing.push(log);
+        appended.push(log);
       }
       rmSync(path, { force: true });
     }
-  }
-
-  function ensureRunDirectory() {
-    if (!runDirectory) return;
-    mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
-    if (!existsSync(journalPath)) writeJsonRecords(journalPath, []);
-    if (!existsSync(join(runDirectory, "session.json")))
-      writeFileSync(
-        join(runDirectory, "session.json"),
-        JSON.stringify(run, null, 2),
-        { flag: "wx", mode: 0o600 },
-      );
+    if (overwritten) {
+      writeJsonRecords(target, existing);
+    } else {
+      for (const log of appended) appendJsonRecord(target, log);
+    }
   }
 
   ensureRunDirectory();
@@ -146,28 +247,36 @@ export function createActivityLogStore(
     }
   }
 
-  // 활동 로그에는 네 가지 업무 이벤트만 기록한다.
-  function record(entry) {
+  // 활동 로그에는 허용된 업무 이벤트만 기록한다.
+  function record(entry, { overwrite = false } = {}) {
     if (!Object.hasOwn(EVENT_LABELS, entry.type)) return;
     const log = normalizeLog(entry);
-    if (recordedIds.has(log.id)) return;
+    const exists = recordedIds.has(log.id);
+    if (exists && !overwrite) return;
+    if (exists && overwrite) {
+      const index = logs.findIndex((item) => item.id === log.id);
+      if (index !== -1) logs[index] = log;
+      else logs.push(log);
+    } else {
+      logs.push(log);
+      recordedIds.add(log.id);
+    }
     if (journalPath) {
       // 업무 이벤트는 유지하면서 디스크 쓰기 실패는 다음 주기에 재시도한다.
-      const pending = { log, persisted: false, attempted: false };
+      const pending = { log, persisted: false, attempted: false, overwrite };
       pendingWrites.set(log.id, pending);
       try {
         ensureRunDirectory();
         writeAtomicJson(pendingPath(runDirectory, log.id), log);
         pending.persisted = true;
       } catch (error) {
+        directoryEnsured = false;
         onWriteError(error);
       }
       flushPending();
     }
-    logs.push(log);
     sortedCurrent = null;
     filterCache = null;
-    recordedIds.add(log.id);
   }
 
   function recordConnection(student, type, detail = "") {
@@ -181,7 +290,12 @@ export function createActivityLogStore(
     });
   }
 
-  function recordQuestion(question) {
+  function recordQuestion(question, { attachmentPath = null } = {}) {
+    const resolvedAttachmentPath =
+      attachmentPath ??
+      (typeof question.attachmentPath === "string"
+        ? question.attachmentPath
+        : null);
     record({
       id: `question:${question.id}`,
       type: "student_question",
@@ -189,10 +303,22 @@ export function createActivityLogStore(
       seatNumber: question.seatNumber,
       occurredAt: question.askedAt,
       detail: question.text,
+      ...(question.attached
+        ? {
+            attached: true,
+            attachmentId: question.id,
+            ...(resolvedAttachmentPath
+              ? { attachmentPath: resolvedAttachmentPath }
+              : {}),
+          }
+        : {}),
     });
   }
 
   function recordAnalysis(student, analysis) {
+    const errorType = analysis.errorType ?? "unknown";
+    const estimatedCause = analysis.estimatedCause ?? "원인 추정 불가";
+    const solution = analysis.solution ?? "";
     record({
       id: `analysis:${analysis.analysisId}`,
       type: "error_analysis",
@@ -200,37 +326,104 @@ export function createActivityLogStore(
       seatNumber: student.seatNumber,
       occurredAt: analysis.analyzedAt,
       detail: [
-        `오류 유형: ${analysis.errorType ?? "unknown"}`,
-        analysis.estimatedCause ?? "원인 추정 불가",
-        analysis.reasoning,
-        analysis.solution,
-        ...(analysis.additionalData ?? []),
+        `오류 유형: ${errorType}`,
+        `추정 오류 원인: ${estimatedCause}`,
+        solution ? `해결 방법: ${solution}` : null,
       ]
         .filter(Boolean)
         .join("\n"),
       analysis: {
         model: analysis.model,
-        errorType: analysis.errorType ?? "unknown",
-        estimatedCause: analysis.estimatedCause,
-        reasoning: analysis.reasoning,
-        solution: analysis.solution,
-        additionalData: analysis.additionalData,
+        errorType,
+        estimatedCause: analysis.estimatedCause ?? null,
+        solution: analysis.solution ?? null,
         validationStatus: analysis.validationStatus ?? null,
         evidence: analysis.evidence ?? [],
         cumulativeEstimatedInputTokens:
           analysis.cumulativeEstimatedInputTokens ?? null,
         snapshotId: analysis.snapshotId,
+        ...(analysis.trigger ? { trigger: analysis.trigger } : {}),
+        ...(analysis.helpRequestId
+          ? { helpRequestId: analysis.helpRequestId }
+          : {}),
       },
     });
   }
 
-  function listDirectories(directory) {
-    try {
-      return readdirSync(directory, { withFileTypes: true });
-    } catch (error) {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    }
+  function recordHelpCapture(request, { attachmentPath = null } = {}) {
+    if (!request?.attached) return;
+    const errorType =
+      typeof request.errorType === "string" ? request.errorType.trim() : "";
+    const captureNote =
+      typeof request.captureNote === "string" ? request.captureNote.trim() : "";
+    const hasLabel = Boolean(errorType || captureNote);
+    const resolvedAttachmentPath =
+      attachmentPath ??
+      (typeof request.attachmentPath === "string"
+        ? request.attachmentPath
+        : null);
+    const lines = [];
+    if (errorType) lines.push(`오류 유형: ${errorType}`);
+    if (captureNote) lines.push(`비고: ${captureNote}`);
+    record(
+      {
+        id: `help_capture:${request.id}`,
+        type: "help_capture",
+        seatId: request.seatId,
+        seatNumber: request.seatNumber,
+        occurredAt:
+          request.labelUpdatedAt ??
+          request.labeledAt ??
+          request.requestedAt ??
+          new Date().toISOString(),
+        helpRequestId: request.id,
+        attached: true,
+        attachmentId: request.id,
+        ...(resolvedAttachmentPath
+          ? { attachmentPath: resolvedAttachmentPath }
+          : {}),
+        detail: lines.length
+          ? lines.join("\n")
+          : "조교 호출 캡처 이미지가 첨부되었습니다.",
+        ...(hasLabel
+          ? {
+              captureLabel: {
+                errorType,
+                captureNote,
+                labeledAt: request.labeledAt ?? null,
+                labelUpdatedAt: request.labelUpdatedAt ?? null,
+              },
+            }
+          : {}),
+      },
+      { overwrite: true },
+    );
+  }
+
+  function recordHelpCompleted(request) {
+    if (!request || request.status !== "completed") return;
+    record(
+      {
+        id: `help_completed:${request.id}`,
+        type: "help_completed",
+        seatId: request.seatId,
+        seatNumber: request.seatNumber,
+        occurredAt:
+          request.completedAt ??
+          request.recordUpdatedAt ??
+          new Date().toISOString(),
+        helpRequestId: request.id,
+        detail: formatHelpCompletedDetail(request),
+        supportRecord: {
+          errorRelated: request.errorRelated ?? null,
+          reason: request.reason ?? "",
+          notes: request.notes ?? "",
+          completedAt: request.completedAt ?? null,
+          recordUpdatedAt: request.recordUpdatedAt ?? null,
+        },
+      },
+      { overwrite: true },
+    );
   }
 
   function listRuns() {
@@ -242,8 +435,9 @@ export function createActivityLogStore(
       for (const runEntry of listDirectories(lectureDirectory)) {
         if (!runEntry.isDirectory()) continue;
         const directory = join(lectureDirectory, runEntry.name);
+        const sessionFile = join(directory, "session.json");
         if (
-          !existsSync(join(directory, "session.json")) ||
+          !existsSync(sessionFile) ||
           (!existsSync(join(directory, "activity.jsonl")) &&
             !existsSync(join(directory, "activity.json")))
         )
@@ -251,9 +445,7 @@ export function createActivityLogStore(
         if (runEntry.name === run.id && lectureEntry.name === storageKey)
           continue;
         try {
-          const session = JSON.parse(
-            readFileSync(join(directory, "session.json"), "utf8"),
-          );
+          const session = readSessionMetadata(sessionFile);
           if (
             session.id === runEntry.name &&
             runStorageKey(session) === lectureEntry.name
@@ -286,6 +478,20 @@ export function createActivityLogStore(
     return selected;
   }
 
+  function getRunDirectory(runId, lectureName = null) {
+    if (!runRoot) return null;
+    if (!runId || runId === run.id) return runDirectory;
+    const params = new URLSearchParams({ runId });
+    if (lectureName) params.set("lectureName", lectureName);
+    try {
+      const selected = selectedRun(params);
+      if (selected.id === run.id) return runDirectory;
+      return join(runRoot, runStorageKey(selected), selected.id);
+    } catch {
+      return null;
+    }
+  }
+
   const sortLogs = (entries) =>
     [...entries].sort(
       (first, second) =>
@@ -302,10 +508,10 @@ export function createActivityLogStore(
       : join(directory, "activity.json");
     if (!existsSync(path)) return [];
     const info = statSync(path);
-    const version = info.size + ":" + info.mtimeMs;
+    const version = `${info.size}:${info.mtimeMs}`;
     const cached = historicalCache.get(path);
     if (cached?.version === version) return cached.entries;
-    const entries = sortLogs(readJsonRecords(path));
+    const entries = sortLogs(deduplicateLogs(readJsonRecords(path)));
     // 최근 조회한 실행만 캐싱해 반복적인 정렬 및 디스크 읽기를 줄인다.
     historicalCache.delete(path);
     historicalCache.set(path, { version, entries });
@@ -336,13 +542,12 @@ export function createActivityLogStore(
     ) {
       throw new RequestBodyError("INVALID_LOG_FILTERS", "Invalid log filters");
     }
-    // 동일한 조회 조건과 원본 버전이면 페이지 이동 시 필터링을 재사용한다.
     const source = sortedSnapshot(selected);
     const key = JSON.stringify([type, level, seat, from, to]);
     if (filterCache?.source === source && filterCache.key === key)
       return filterCache.entries;
     const entries = source.filter((log) => {
-      const time = Date.parse(log.occurredAt);
+      const time = occurredAtMs(log);
       return (
         (type === "all" || log.type === type) &&
         (level === "all" || log.level === level) &&
@@ -372,6 +577,8 @@ export function createActivityLogStore(
       disconnected: 0,
       analysis: 0,
       questions: 0,
+      helpCaptures: 0,
+      helpCompleted: 0,
       warnings: 0,
     };
     for (const log of logs) {
@@ -379,6 +586,8 @@ export function createActivityLogStore(
       else if (log.type === "student_disconnected") summary.disconnected++;
       else if (log.type === "error_analysis") summary.analysis++;
       else if (log.type === "student_question") summary.questions++;
+      else if (log.type === "help_capture") summary.helpCaptures++;
+      else if (log.type === "help_completed") summary.helpCompleted++;
       if (log.level === "warn") summary.warnings++;
     }
     const totalPages = Math.max(1, Math.ceil(logs.length / pageSize));
@@ -397,7 +606,7 @@ export function createActivityLogStore(
     // 헤더 전송 전에 필터를 검증하고 레코드별로 직렬화한다.
     const records = filter(params);
     return (function* () {
-      for (const log of records) yield JSON.stringify(log) + "\n";
+      for (const log of records) yield `${JSON.stringify(log)}\n`;
     })();
   }
 
@@ -414,8 +623,11 @@ export function createActivityLogStore(
     flushPending,
     recordQuestion,
     recordAnalysis,
+    recordHelpCapture,
+    recordHelpCompleted,
     listRuns,
     selectedRun,
+    getRunDirectory,
     // 이전 호출 이벤트는 중복 기록하지 않고 처리 완료만 확인한다.
     recordHelp: () => {},
     snapshot,

@@ -4,11 +4,6 @@
   align-items: center;
   gap: 8px;
 }
-.floating-link {
-  color: var(--color-primary);
-  font-size: 13px;
-  margin: 0 0 12px;
-}
 .floating-attachment {
   margin: 10px 0;
 }
@@ -26,23 +21,33 @@
 }
 .floating-attachment dialog {
   width: min(95vw, 1600px);
+  height: min(94vh, 1080px);
   padding: 16px;
   border: 0;
   border-radius: 14px;
   margin: auto;
-  max-height: 94vh;
+  max-height: 98vh;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.floating-attachment dialog[open] {
+  display: flex;
+  flex-direction: column;
 }
 .floating-attachment dialog::backdrop {
   background: rgba(9, 17, 43, 0.72);
 }
 .floating-attachment header {
+  flex-shrink: 0;
   justify-content: space-between;
   margin-bottom: 12px;
 }
 .floating-attachment img {
   display: block;
   width: 100%;
-  max-height: 78vh;
+  height: 100%;
+  min-height: 0;
+  max-height: 88vh;
   object-fit: contain;
 }
 .floating-attachment small {
@@ -80,4 +85,163 @@
 .lct-work-toolbar .help-snapshot-button[aria-pressed="true"] {
   background: var(--color-primary);
   color: white;
+}
+
+/* 모달 너비에 따라 캡처와 입력 영역의 배치를 전환한다. */
+.floating-attachment dialog {
+  container-type: inline-size;
+}
+.capture-preview-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+.capture-preview-layout.has-label-form {
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 300px);
+}
+.capture-preview-layout .capture-label-form {
+  align-self: start;
+}
+@container (max-width: 680px) {
+  .capture-preview-layout {
+    overflow-y: auto;
+    align-items: start;
+  }
+  .capture-preview-layout.has-label-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .floating-attachment img {
+    height: auto;
+    max-height: 75vh;
+  }
+}
+
+.capture-label-form {
+  box-sizing: border-box;
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-muted);
+  color: var(--color-text);
+  font-size: 13px;
+  container-type: inline-size;
+}
+.capture-label-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.capture-label-fields label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.capture-label-fields :is(input, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-weight: 400;
+  line-height: 1.45;
+}
+.capture-label-fields textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+.capture-label-fields :is(input, textarea):focus-visible {
+  border-color: var(--color-primary);
+  outline: 2px solid var(--brand-line);
+  outline-offset: 1px;
+}
+.capture-label-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  border-top: 1px solid var(--color-border);
+  padding-top: 10px;
+}
+.capture-label-actions small {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.floating-attachment .capture-label-actions button {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 7px 14px;
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: white;
+  font-size: 13px;
+}
+.floating-attachment .capture-label-actions button:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+.floating-attachment .capture-label-actions button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+@container (max-width: 380px) {
+  .capture-label-fields { grid-template-columns: minmax(0, 1fr); }
+  .capture-label-actions { flex-wrap: wrap; }
+  .capture-label-actions small { flex-basis: 100%; }
+}
+/* 좌석 상세 정보와 조교 호출 카드에서 동일한 라벨 레이아웃을 사용한다. */
+.capture-label-summary,
+.lct-detail .capture-label-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-muted);
+  font-size: 13px;
+}
+.capture-label-summary > div,
+.lct-detail .capture-label-summary > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.capture-label-summary dt,
+.lct-detail .capture-label-summary dt {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.capture-label-summary dd,
+.lct-detail .capture-label-summary dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.floating-attachment dialog:has(.capture-label-form) img {
+  max-height: 88vh;
 }

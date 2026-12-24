@@ -7,13 +7,13 @@ import { COURSE_BY_SLUG } from "../survey/questions.js";
 
 const projectRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const surveyDatabase = fileURLToPath(
-  new URL("../../data/survey/responses.sqlite3", import.meta.url),
+  new URL("../../data/survey/responses.jsonl", import.meta.url),
 );
-// 기존 설치의 설문 DB가 남아 있다면 새 DB를 생성하지 않고 기존 응답을 유지한다.
+// 기존 설치의 설문 JSONL 파일이 남아 있다면 기존 응답을 유지한다.
 const legacyDatabases = [
-  "backend/lecture-survey/survey/data/responses.sqlite3",
-  "floating-client/survey/data/responses.sqlite3",
-  "backend/lecture-survey/data/responses.sqlite3",
+  "backend/lecture-survey/survey/data/responses.jsonl",
+  "floating-client/survey/data/responses.jsonl",
+  "backend/lecture-survey/data/responses.jsonl",
 ].map((relativePath) => resolvePath(projectRoot, relativePath));
 const defaultDatabase =
   [surveyDatabase, ...legacyDatabases].find(existsSync) ?? surveyDatabase;

@@ -2,57 +2,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getAnalysisPresentation } from "../../src/features/studentWork/utils/analysisPresentation.ts";
 
-test("estimated result exposes only cause and reasoning", () => {
-  assert.deepEqual(
-    getAnalysisPresentation({
-      estimatedCause: "변수가 정의되지 않음",
-      reasoning: "NameError 발생",
-      additionalData: ["표시하지 않을 데이터"],
-      evidence: [{ quote: "NameError" }],
-      cumulativeEstimatedInputTokens: 100,
-      validationStatus: "verified",
-    }),
-    {
-      kind: "estimated",
-      cause: "변수가 정의되지 않음",
-      reasoning: "NameError 발생",
-    },
-  );
-});
+const candidate = { estimatedCause: "변수가 정의되지 않음", reasoning: "NameError", solution: "변수 정의", additionalData: [] };
 
-test("unavailable result exposes required data instead of reasoning", () => {
-  const presentation = getAnalysisPresentation({
-    estimatedCause: null,
-    reasoning: "표시하지 않을 근거",
-    additionalData: ["오류 메시지", "관련 소스 코드", "오류 메시지", " "],
+test("verified result displays cause and solution", () => {
+  assert.deepEqual(getAnalysisPresentation({ ...candidate, validationStatus: "verified" }), {
+    kind: "estimated", cause: candidate.estimatedCause, solution: candidate.solution,
   });
-  assert.equal(presentation.kind, "unavailable");
-  assert.equal(presentation.cause, "원인 추정 불가");
-  assert.deepEqual(presentation.additionalData, [
-    "오류 메시지",
-    "관련 소스 코드",
-  ]);
-  assert.equal("reasoning" in presentation, false);
 });
-
-test("verification failure without data requests does not invent them", () => {
-  const presentation = getAnalysisPresentation({
-    estimatedCause: null,
-    reasoning: "검증 실패",
-    additionalData: [],
-    validationStatus: "verification_failed",
+test("semantic rejection preserves the candidate and displays a warning", () => {
+  assert.deepEqual(getAnalysisPresentation({ ...candidate, validationStatus: "semantic_rejected" }), {
+    kind: "estimated", cause: candidate.estimatedCause, solution: candidate.solution,
+    warning: "검증 모델이 해당 분석 결과를 승인하지 않았습니다.",
   });
-  assert.equal(presentation.cause, "원인 추정 불가");
-  assert.deepEqual(presentation.additionalData, []);
-  assert.match(presentation.emptyMessage, /다시 분석/);
 });
-
-test("empty cause is handled as unavailable", () => {
-  const presentation = getAnalysisPresentation({
-    estimatedCause: " ",
-    reasoning: "근거",
-    additionalData: [],
+test("missing cause displays the requested guidance", () => {
+  assert.deepEqual(getAnalysisPresentation({ ...candidate, estimatedCause: null }), {
+    kind: "unavailable", message: "오류 원인을 찾을 수 없습니다. 수강생의 최근 실습 상황을 확인해 주세요.",
   });
-  assert.equal(presentation.kind, "unavailable");
-  assert.match(presentation.emptyMessage, /제시되지 않았습니다/);
+});
+test("verification transport failure is distinct from missing cause", () => {
+  assert.match(getAnalysisPresentation({ ...candidate, estimatedCause: null, validationStatus: "verification_failed" }).message, /검증 모델의 검증을 완료하지 못했습니다/);
 });

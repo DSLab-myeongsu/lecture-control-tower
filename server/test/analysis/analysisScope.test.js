@@ -46,24 +46,16 @@ function createResponse() {
   return response;
 }
 
-test("the server rejects an analysis result after recovery, a new error, or a changed selected snapshot", async () => {
+test("the server rejects an analysis result after consent revocation or session change", async () => {
   for (const change of [
     (student) => {
-      student.telemetry = {
-        errorEvidenceAt: null,
-        diagnostics: { counts: { errors: 0 } },
-        runtimeError: false,
-      };
+      student.aiAllowed = false;
     },
     (student) => {
-      student.telemetry.errorEvidenceAt = "2026-12-19T10:01:00.000Z";
+      student.telemetrySessionId = "new-session";
     },
     (student) => {
-      student.workSnapshots.unshift({
-        ...snapshot,
-        id: "new-save",
-        capturedAt: "2026-12-19T10:01:00.000Z",
-      });
+      student.workSnapshots[0].aiAllowedAtCapture = false;
     },
   ]) {
     const student = createStudent();
@@ -91,14 +83,13 @@ test("the server rejects an analysis result after recovery, a new error, or a ch
     const response = createResponse();
     await handler(requestForSnapshot(), response);
     assert.equal(response.status, 409);
-    assert.equal(response.body.code, "ANALYSIS_SCOPE_CHANGED");
     assert.equal(recorded, 0);
     assert.equal(student.aiResults.size, 0);
     assert.equal(student.aiInFlight.size, 0);
   }
 });
 
-test("scope changes abort an in-flight provider request and prevent Tool dispatch", async () => {
+test("consent revocation aborts an in-flight provider request and prevents Tool dispatch", async () => {
   const student = createStudent();
   let providerCalls = 0;
   let providerAborted = false;
@@ -109,13 +100,13 @@ test("scope changes abort an in-flight provider request and prevent Tool dispatc
       verification: [verificationModel],
     }),
     apiKey: "mock",
-    model: "mock/model",
+    model: "openai/gpt-6-luna",
+    verificationModel: "anthropic/claude-sonnet-4",
     budget: async () => null,
     countTokens: async () => ({ inputTokens: 100 }),
     fetchImpl: async (_url, { signal }) => {
       providerCalls++;
-      student.telemetry.diagnostics.counts.errors = 0;
-      student.telemetry.errorEvidenceAt = null;
+      student.aiAllowed = false;
       return new Promise((_resolve, reject) => {
         signal.addEventListener(
           "abort",

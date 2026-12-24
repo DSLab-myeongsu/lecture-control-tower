@@ -694,10 +694,11 @@ async function saveEditorSession(session) {
   }
 }
 
-async function clearEditorSession({ force = false } = {}) {
+async function clearEditorSession({ force = false, expected = undefined } = {}) {
   try {
     const saved = await secretStorage?.get(SESSION_STORAGE_KEY);
-    if (saved && !force && JSON.parse(saved).hostId !== extensionHostId) return;
+    if (expected !== undefined && saved !== expected) return;
+    if (expected === undefined && saved && !force && JSON.parse(saved).hostId !== extensionHostId) return;
     await secretStorage?.delete(SESSION_STORAGE_KEY);
   } catch (error) {
     log("warn", "session_storage_clear_failed", error);
@@ -707,10 +708,15 @@ async function clearEditorSession({ force = false } = {}) {
 async function restoreEditorSession() {
   if (!secretStorage || connecting || activeSession) return;
   connecting = true;
+  let saved;
   try {
-    const saved = await secretStorage.get(SESSION_STORAGE_KEY);
+    saved = await secretStorage.get(SESSION_STORAGE_KEY);
     if (!saved) return;
-    const identity = parseConnectionIdentity(saved, isDevelopmentHost);
+    // 저장된 로컬 세션은 일반 VS Code 창에서도 복원한다.
+    const identity = parseConnectionIdentity(
+      saved,
+      JSON.parse(saved).serverUrl === "http://localhost:3000",
+    );
     const session = {
       serverUrl: identity.serverUrl, clientId: identity.clientId,
       seatId: identity.seatId, runId: identity.runId,
@@ -730,7 +736,8 @@ async function restoreEditorSession() {
     await saveEditorSession(session);
     completeConnection(session);
   } catch (error) {
-    await clearEditorSession({ force: true });
+    if (error.status === 403 || error.status === 404)
+      await clearEditorSession({ expected: saved });
     log("warn", "session_restore_failed", error);
     updateStatus("Chrome 연결 대기");
   } finally {
@@ -1203,6 +1210,27 @@ function connectionEnvironment() {
   };
 }
 
+// 폴더 전환으로 개발 호스트가 재시작되면 일회용 티켓보다 저장된 세션을 우선한다.
+async function connectDevelopmentSession(connectionIdentity) {
+  try {
+    const identity = parseConnectionIdentity(connectionIdentity, true);
+    const saved = await secretStorage?.get(SESSION_STORAGE_KEY);
+    if (saved) {
+      const previous = parseConnectionIdentity(saved, true);
+      if (previous.serverUrl === identity.serverUrl &&
+          previous.clientId === identity.clientId &&
+          previous.seatId === identity.seatId &&
+          previous.runId === identity.runId) {
+        await restoreEditorSession();
+        if (activeSession) return;
+      }
+    }
+  } catch (error) {
+    log("warn", "development_session_restore_failed", error);
+  }
+  await connectFromChrome({ path: "/connect", query: connectionIdentity }, true);
+}
+
 function activate(context) {
   secretStorage = context.secrets;
   logChannel = vscode.window.createOutputChannel?.("Application Name");
@@ -1273,10 +1301,7 @@ function activate(context) {
   if (isDevelopmentHost && process.env.LCT_DEV_CONNECTION) {
     const connectionIdentity = process.env.LCT_DEV_CONNECTION;
     delete process.env.LCT_DEV_CONNECTION;
-    void connectFromChrome(
-      { path: "/connect", query: connectionIdentity },
-      true,
-    );
+    void connectDevelopmentSession(connectionIdentity);
   } else {
     void restoreEditorSession();
   }

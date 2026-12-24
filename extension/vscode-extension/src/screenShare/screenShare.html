@@ -189,7 +189,70 @@
         sharing = false,
         finished = false,
         selecting = false,
-        starting = false;
+        starting = false,
+        relayActive = false,
+        relayTimer = null,
+        relayInFlight = false,
+        relayCanvas = null;
+      function stopRelay() {
+        relayActive = false;
+        if (relayTimer) {
+          clearTimeout(relayTimer);
+          relayTimer = null;
+        }
+      }
+      const MAX_RELAY_FRAME_BASE64 = 1_200_000;
+      function captureJpegBase64() {
+        if (!captureStream || !preview.videoWidth || !preview.videoHeight)
+          return null;
+        if (!relayCanvas) relayCanvas = document.createElement("canvas");
+        const ctx = relayCanvas.getContext("2d");
+        if (!ctx) return null;
+        for (const [maxWidth, quality] of [
+          [1280, 0.6],
+          [960, 0.55],
+          [640, 0.5],
+        ]) {
+          const scale = Math.min(1, maxWidth / preview.videoWidth);
+          const width = Math.max(1, Math.round(preview.videoWidth * scale));
+          const height = Math.max(1, Math.round(preview.videoHeight * scale));
+          if (relayCanvas.width !== width) relayCanvas.width = width;
+          if (relayCanvas.height !== height) relayCanvas.height = height;
+          ctx.drawImage(preview, 0, 0, width, height);
+          const dataUrl = relayCanvas.toDataURL("image/jpeg", quality);
+          const comma = dataUrl.indexOf(",");
+          const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : null;
+          if (base64 && base64.length <= MAX_RELAY_FRAME_BASE64) return base64;
+        }
+        return null;
+      }
+      function scheduleRelay() {
+        if (!relayActive || finished || relayTimer) return;
+        relayTimer = setTimeout(async () => {
+          relayTimer = null;
+          if (!relayActive || finished || relayInFlight) return;
+          relayInFlight = true;
+          try {
+            const frame = captureJpegBase64();
+            if (frame) await call("frame", { frame });
+          } catch (error) {
+            if ([400, 401, 403, 404, 409, 410].includes(error?.status)) {
+              stopRelay();
+              return;
+            }
+            // 시그널링 루프가 종료 여부를 판단한다.
+          } finally {
+            relayInFlight = false;
+            scheduleRelay();
+          }
+        }, 500);
+      }
+      function setRelay(enabled) {
+        if (relayActive === enabled) return;
+        relayActive = enabled;
+        if (enabled) scheduleRelay();
+        else stopRelay();
+      }
       function message(text, error = false) {
         byId("message").textContent = text;
         byId("message").dataset.error = String(error);
@@ -244,6 +307,7 @@
         return response.json();
       }
       function releaseCapture() {
+        stopRelay();
         for (const peer of peers.values()) peer.connection.close();
         peers.clear();
         if (captureStream)
@@ -368,9 +432,13 @@
           consecutiveFailures = 0;
         while (sharing && !finished) {
           try {
-            const { viewers, iceServers: updatedIceServers } =
-              await call("signal");
+            const {
+              viewers,
+              iceServers: updatedIceServers,
+              relayRequested,
+            } = await call("signal");
             updateIceServers(updatedIceServers);
+            setRelay(relayRequested === true);
             if (finished) return;
             for (const [id, peer] of peers)
               if (!viewers.some((viewer) => viewer.viewerId === id)) {
@@ -493,12 +561,20 @@
               connections.every(
                 (connectionState) => connectionState === "failed",
               );
-            byId("badge").textContent = connected ? "공유 중" : "연결 대기";
+            const badge = byId("badge");
+            badge.dataset.state = connected || relayActive ? "sharing" : "idle";
+            badge.textContent = connected
+              ? "공유 중"
+              : relayActive
+                ? "중계 공유 중"
+                : "연결 대기";
             message(
               connectionFailed
-                ? "직접 연결에 실패했습니다. 네트워크 상태를 확인하세요."
+                ? relayActive
+                  ? "직접 연결 실패로 서버 중계 모드(P2P 대체)로 화면을 전송 중입니다."
+                  : "직접 연결에 실패했습니다. 네트워크 상태를 확인하세요."
                 : "",
-              connectionFailed,
+              connectionFailed && !relayActive,
             );
             failureSince = null;
             consecutiveFailures = 0;

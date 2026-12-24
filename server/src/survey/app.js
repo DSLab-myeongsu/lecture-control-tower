@@ -6,13 +6,7 @@ import {
   SEAT_LIMIT,
   evaluationQuestions,
 } from "./questions.js";
-import {
-  currentSurveyRound,
-  evaluationIsOpen,
-  openSurveyDatabase,
-  responseRows,
-  transaction,
-} from "./database.js";
+import { openSurveyStore } from "./database.js";
 import {
   TEXT_LIMIT,
   csvCell,
@@ -86,15 +80,6 @@ function parseForm(body, contentType) {
   } catch {
     return {};
   }
-}
-
-function countsByCourse(db, sql, ...values) {
-  return Object.fromEntries(
-    db
-      .prepare(sql)
-      .all(...values)
-      .map((row) => [row.course, row.count]),
-  );
 }
 
 function surveyCsv(course, rows, evaluation, day) {
@@ -174,7 +159,7 @@ export function handleSurvey({
   const route = url.pathname.replace(/^\/+|\/+$/g, "");
   const params = url.searchParams;
   const form = parseForm(body, headers["content-type"]);
-  const db = openSurveyDatabase(database);
+  const store = openSurveyStore(database);
   const send = (body, status = 200, contentType = HTML, extraHeaders = {}) => {
     if (contentType === HTML)
       body = body.replace(
@@ -286,38 +271,24 @@ export function handleSurvey({
       );
     const table = evaluation ? "evaluations" : "responses";
     const thanksPath = evaluation ? "/evaluation/thanks" : "/thanks";
-    return transaction(db, () => {
-      if (
-        db
-          .prepare(
-            `SELECT 1 FROM ${table} WHERE submission_id = ? AND course = ?`,
-          )
-          .get(submissionId, course.slug)
-      )
+    return store.withLock(() => {
+      if (store.hasSubmission(table, course.slug, submissionId))
         return redirect(thanksPath);
-      if (evaluation && !evaluationIsOpen(db, course.slug))
+      if (evaluation && !store.evaluationIsOpen(course.slug))
         return closedEvaluation();
-      if (!evaluation && surveyRound !== currentSurveyRound(db, course.slug))
+      if (!evaluation && surveyRound !== store.currentSurveyRound(course.slug))
         return message(
           "설문이 초기화되었습니다",
           "강의 안내에서 강의 전 설문을 다시 열어 주세요.",
           409,
         );
-      const timestamp = kstNow();
-      if (evaluation)
-        db.prepare(
-          "INSERT INTO evaluations (submission_id,course,submitted_at,answers) VALUES (?,?,?,?) ON CONFLICT(submission_id) DO NOTHING",
-        ).run(submissionId, course.slug, timestamp, JSON.stringify(answers));
-      else
-        db.prepare(
-          "INSERT INTO responses (submission_id,course,submitted_at,answers,survey_round) VALUES (?,?,?,?,?) ON CONFLICT(submission_id) DO NOTHING",
-        ).run(
-          submissionId,
-          course.slug,
-          timestamp,
-          JSON.stringify(answers),
-          surveyRound,
-        );
+      store.saveSubmission(table, {
+        submissionId,
+        courseSlug: course.slug,
+        submittedAt: kstNow(),
+        answers,
+        surveyRound,
+      });
       return redirect(thanksPath);
     });
   }
@@ -328,13 +299,13 @@ export function handleSurvey({
     if (method !== "POST" && ["survey/status", "evaluation/status"].includes(route)) {
       if (!validSubmissionId(requestedId)) return send("{}", 400, "application/json");
       const table = route === "survey/status" ? "responses" : "evaluations";
-      const completed = Boolean(db.prepare(`SELECT 1 FROM ${table} WHERE submission_id = ? AND course = ?`).get(requestedId, course.slug));
+      const completed = store.hasSubmission(table, course.slug, requestedId);
       return send(JSON.stringify({ completed }), 200, "application/json");
     }
     if (method === "POST") {
       if (route === "evaluation/start") {
         const seat = (form.seat ?? "").trim();
-        if (!evaluationIsOpen(db, course.slug)) return closedEvaluation();
+        if (!store.evaluationIsOpen(course.slug)) return closedEvaluation();
         if (!validSeat(seat))
           return send(
             views.evaluationEntry(course, seat.slice(0, SEAT_LIMIT), true, validSubmissionId(form.submission_id) ? form.submission_id : ""),
@@ -351,7 +322,7 @@ export function handleSurvey({
       return notFound();
     }
     if (!route)
-      return send(views.landingPage(course, evaluationIsOpen(db, course.slug)));
+      return send(views.landingPage(course, store.evaluationIsOpen(course.slug)));
     if (route === "survey") {
       const seats = params.getAll("seat").filter(Boolean);
       const seat = seats.length === 1 ? seats[0].trim() : "";
@@ -361,12 +332,12 @@ export function handleSurvey({
           validSubmissionId(requestedId) ? requestedId : newSubmissionId(),
           validSeat(seat) ? { seat } : {},
           [],
-          { surveyRound: currentSurveyRound(db, course.slug) },
+          { surveyRound: store.currentSurveyRound(course.slug) },
         ),
       );
     }
     if (route === "evaluation")
-      return evaluationIsOpen(db, course.slug)
+      return store.evaluationIsOpen(course.slug)
         ? send(views.evaluationEntry(course, validSeat(params.get("seat") ?? "") ? params.get("seat") : "", false, validSubmissionId(requestedId) ? requestedId : ""))
         : closedEvaluation();
     if (route === "thanks" || route === "evaluation/thanks")
@@ -393,20 +364,15 @@ export function handleSurvey({
       COURSE_BY_SLUG.has(parts[1])
     ) {
       const slug = parts[1];
-      return transaction(db, () => {
-        const activeRound = currentSurveyRound(db, slug);
+      return store.withLock(() => {
+        const activeRound = store.currentSurveyRound(slug);
         if (form.reset_version !== String(activeRound))
           return message(
             "초기화 요청을 다시 확인해 주세요",
             "강의 전 설문 응답 현황에서 다시 시도해 주세요.",
             409,
           );
-        db.prepare(
-          "DELETE FROM responses WHERE course = ? AND survey_round = ?",
-        ).run(slug, activeRound);
-        db.prepare(
-          "INSERT INTO survey_rounds (course,current_round) VALUES (?,?) ON CONFLICT(course) DO UPDATE SET current_round=excluded.current_round",
-        ).run(slug, activeRound + 1n);
+        store.resetCourseSurvey(slug, activeRound);
         return redirect(`/admin/${slug}`);
       });
     }
@@ -429,9 +395,9 @@ export function handleSurvey({
           "접수 버튼을 다시 눌러주세요.",
           400,
         );
-      db.prepare(
-        "INSERT INTO evaluation_intake (course,is_open) VALUES (?,?) ON CONFLICT(course) DO UPDATE SET is_open=excluded.is_open",
-      ).run(parts[2], Number(form.state === "open"));
+      store.withLock(() => {
+        store.setEvaluationIntake(parts[2], form.state === "open");
+      });
       return redirect(`/admin/evaluations/${parts[2]}?date=${day ?? "all"}`);
     }
     return notFound();
@@ -466,9 +432,7 @@ export function handleSurvey({
       } catch {
         return invalidDay();
       }
-    return transaction(
-      db,
-      () => {
+    return store.withLock(() => {
         if (seats) {
           let seatSearch;
           try {
@@ -481,10 +445,10 @@ export function handleSurvey({
               400,
             );
           }
-          const surveyRows = responseRows(db, "responses", selected, {
-            surveyRound: currentSurveyRound(db, selected.slug),
+          const surveyRows = store.responseRows("responses", selected, {
+            surveyRound: store.currentSurveyRound(selected.slug),
           });
-          const evaluationRows = responseRows(db, "evaluations", selected, {
+          const evaluationRows = store.responseRows("evaluations", selected, {
             day,
           });
           const surveyQuestions = surveyResultQuestions(selected, surveyRows);
@@ -495,14 +459,7 @@ export function handleSurvey({
           );
           if (action === "csv")
             return csv(seatsCsv(selected, groups, surveyQuestions, day));
-          const days = new Set(
-            db
-              .prepare(
-                "SELECT DISTINCT substr(submitted_at,1,10) AS day FROM evaluations WHERE course=?",
-              )
-              .all(selected.slug)
-              .map((row) => row.day),
-          );
+          const days = store.evaluationDays(selected.slug);
           days.add(today());
           if (day) days.add(day);
           return send(
@@ -517,48 +474,35 @@ export function handleSurvey({
           );
         }
         if (evaluation) {
-          const rows = responseRows(db, "evaluations", selected, { day });
+          const rows = store.responseRows("evaluations", selected, { day });
           if (action === "report")
             return send(views.evaluationReport(selected, rows, day));
           if (action === "csv")
             return csv(surveyCsv(selected, rows, true, day));
-          const counts = countsByCourse(
-            db,
-            "SELECT course,COUNT(*) AS count FROM evaluations" +
-              (day ? " WHERE substr(submitted_at,1,10)=?" : "") +
-              " GROUP BY course",
-            ...(day ? [day] : []),
-          );
+          const counts = store.countsByCourse("evaluations", { day });
           return send(
             views.dashboard(selected, counts, rows, {
               evaluation: true,
               day,
-              evaluationOpen: evaluationIsOpen(db, selected.slug),
+              evaluationOpen: store.evaluationIsOpen(selected.slug),
             }),
           );
         }
-        const activeRound = currentSurveyRound(db, selected.slug);
+        const activeRound = store.currentSurveyRound(selected.slug);
         if (action === "reset") {
-          const { count } = db
-            .prepare(
-              "SELECT COUNT(*) AS count FROM responses WHERE course=? AND survey_round=?",
-            )
-            .get(selected.slug, activeRound);
+          const count = store.countResponses(selected.slug, activeRound);
           return send(views.surveyResetPage(selected, activeRound, count));
         }
-        const rows = responseRows(db, "responses", selected, {
+        const rows = store.responseRows("responses", selected, {
           surveyRound: activeRound,
         });
         if (action === "csv")
           return csv(surveyCsv(selected, rows, false, null));
-        const counts = countsByCourse(
-          db,
-          "SELECT r.course,COUNT(*) AS count FROM responses r LEFT JOIN survey_rounds s ON s.course=r.course WHERE r.survey_round=COALESCE(s.current_round,1) GROUP BY r.course",
-        );
+        const counts = store.countsByCourse("responses", {
+          activeRoundsOnly: true,
+        });
         return send(views.dashboard(selected, counts, rows));
-      },
-      "DEFERRED",
-    );
+    });
   }
 
   try {
@@ -571,6 +515,6 @@ export function handleSurvey({
         : adminGet()
       : publicRoute();
   } finally {
-    db.close();
+    store.close();
   }
 }

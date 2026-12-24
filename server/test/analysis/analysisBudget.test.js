@@ -22,7 +22,7 @@ import { makeClient } from "../../test-support/httpClient.js";
 
 const summary = {
   estimatedCause: "오류",
-  reasoning: "근거",
+  solution: "근거",
   additionalData: [],
 };
 const pricing = {
@@ -98,6 +98,7 @@ test("approval is required only above limit and bound to exact request, scope an
     requestBody: "full payload",
     messages: [],
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     getMaxInputTokens: () => limit,
     scope: { sessionId: "first", snapshotId: "snap" },
   };
@@ -155,6 +156,7 @@ test("HTTP: request and follow-up approvals send exact pending input without rep
     }),
     apiKey: "test",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     budget,
     fetchImpl: async (_url, options) => {
       calls++;
@@ -199,6 +201,24 @@ test("HTTP: request and follow-up approvals send exact pending input without rep
     ],
   };
   await post("student/connect", student);
+  let stopToolPump = false;
+  t.after(() => {
+    stopToolPump = true;
+  });
+  void (async () => {
+    while (!stopToolPump) {
+      const hb = await post("student/heartbeat", student).catch(() => null);
+      const tool = hb?.body?.agentTool;
+      if (tool) {
+        await post("student/agent:result", {
+          ...student,
+          toolId: tool.id,
+          result: { ok: true, data: { files: ["main.py"], nextOffset: null } },
+        }).catch(() => {});
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  })();
   await post("student/work:sync", {
     ...student,
     aiAnalysisAllowed: true,
@@ -303,6 +323,7 @@ test("HTTP uses the exact unresolved error-event snapshot rather than the later 
     }),
     apiKey: "test",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     budget: async () => null,
     countTokens: async () => ({ inputTokens: 100 }),
     fetchImpl: async (_url, options) => {
@@ -314,7 +335,7 @@ test("HTTP uses the exact unresolved error-event snapshot rather than the later 
             message: {
               content: JSON.stringify({
                 estimatedCause: null,
-                reasoning: "조회 근거 부족",
+                solution: "조회 근거 부족",
                 additionalData: ["진단 정보"],
               }),
             },
@@ -368,8 +389,9 @@ test("HTTP uses the exact unresolved error-event snapshot rather than the later 
   assert.equal(result.status, 200);
   assert.equal(result.body.snapshotId, laterSave.id);
   const firstRequest = JSON.stringify(requests[0]);
-  assert.match(firstRequest, /EXACT_EVENT_ERROR/);
-  assert.doesNotMatch(firstRequest, /UNRELATED_OLDER_ERROR|NEWER_SAVE_STATE/);
+  assert.match(firstRequest, /later_snapshot/);
+  assert.match(firstRequest, /NEWER_SAVE_STATE/);
+  assert.doesNotMatch(firstRequest, /UNRELATED_OLDER_ERROR/);
 });
 
 test("HTTP retains the exact event through dashboard eviction and revocation invalidates archived consent", async (t) => {
@@ -381,7 +403,7 @@ test("HTTP retains the exact event through dashboard eviction and revocation inv
       return {
         analysisId: randomUUID(),
         estimatedCause: null,
-        reasoning: "test",
+        solution: "test",
         additionalData: ["test"],
       };
     },
@@ -454,8 +476,8 @@ test("HTTP retains the exact event through dashboard eviction and revocation inv
       snapshotId: item.id,
     });
   assert.equal((await diagnose(latest)).status, 200);
-  assert.equal(loadedEvents[0].id, event.id);
-  assert.equal(loadedEvents[0].diagnostics[0].message, "ORIGINAL_EVENT");
+  assert.equal(loadedEvents[0].id, latest.id);
+  assert.equal(loadedEvents[0].diagnostics[0].message, "LATER_SAVE");
 
   assert.equal(
     (await sync(snapshot(23, "file_saved", "REVOKED"), false)).status,

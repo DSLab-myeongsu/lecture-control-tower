@@ -200,44 +200,6 @@ export function buildEventEvidence(snapshot, expectedEventAt = null) {
               String(item.message ?? "").length > 1000,
           }))
       : [];
-  const relatedFiles = new Set(diagnostics.map((item) => item.file));
-  if (triggerFile && (!target || target.file)) relatedFiles.add(triggerFile);
-  const sources = (snapshot.sources ?? [])
-    .filter(
-      (item) => relatedFiles.has(item.file) && !sensitivePath.test(item.file),
-    )
-    .sort(
-      (first, second) =>
-        Number(second.file === triggerFile) -
-        Number(first.file === triggerFile),
-    )
-    .slice(0, 4)
-    .map((item) => {
-      const lines = safeText(item.content).split("\n");
-      const firstLine = item.startLine ?? 1;
-      const diagnosticLine = diagnostics.find(
-        (diagnostic) =>
-          diagnostic.file === item.file &&
-          diagnostic.line >= firstLine &&
-          diagnostic.line < firstLine + lines.length,
-      )?.line;
-      const offset = diagnosticLine
-        ? Math.max(0, diagnosticLine - firstLine - 12)
-        : 0;
-      const selectedContent = lines.slice(offset, offset + 30).join("\n");
-      return {
-        file: item.file,
-        startLine: firstLine + offset,
-        content: selectedContent.slice(0, 4000),
-        truncated: Boolean(
-          item.truncated ||
-          offset ||
-          lines.length > 30 ||
-          selectedContent.length > 4000,
-        ),
-        totalLines: item.totalLines,
-      };
-    });
   const terminalCandidates = snapshot.terminalErrorExecution
     ? [snapshot.terminalErrorExecution]
     : (snapshot.terminalExecutions ?? []);
@@ -278,6 +240,91 @@ export function buildEventEvidence(snapshot, expectedEventAt = null) {
         truncated: item.truncated === true || selected.truncated,
         outputIncomplete: item.outputIncomplete,
         transcript: false,
+      };
+    });
+  const relatedFiles = new Set(diagnostics.map((item) => item.file));
+  if (triggerFile && (!target || target.file)) relatedFiles.add(triggerFile);
+  const terminalFocusLines = new Map();
+  if (terminalExecutions.length && (snapshot.sources ?? []).length) {
+    const normalizePath = (value) =>
+      String(value ?? "")
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "");
+    const terminalText = terminalExecutions
+      .map((item) => `${item.command ?? ""}\n${item.output ?? ""}`)
+      .join("\n");
+    const referencedPaths = [];
+    for (const match of terminalText.matchAll(
+      /File\s+"([^"\r\n]+)",\s+line\s+(\d+)/g,
+    )) {
+      referencedPaths.push({
+        path: normalizePath(match[1]),
+        line: Number(match[2]),
+      });
+    }
+    for (const match of terminalText.matchAll(
+      /(?:^|[\s"'(\[])((?:[A-Za-z]:[\\/]|[\\/]|\.\/)?[\w./\\-]+\.[A-Za-z0-9]{1,8})(?::(\d+))?/gm,
+    )) {
+      referencedPaths.push({
+        path: normalizePath(match[1]),
+        line: match[2] ? Number(match[2]) : null,
+      });
+    }
+    for (const source of snapshot.sources ?? []) {
+      if (!source?.file || sensitivePath.test(source.file)) continue;
+      const sourcePath = normalizePath(source.file);
+      const sourceWithoutRoot = sourcePath.includes("/")
+        ? sourcePath.slice(sourcePath.indexOf("/") + 1)
+        : sourcePath;
+      const matched = referencedPaths.find(
+        ({ path }) =>
+          path === sourcePath ||
+          path === sourceWithoutRoot ||
+          path.endsWith(`/${sourcePath}`) ||
+          path.endsWith(`/${sourceWithoutRoot}`),
+      );
+      if (matched) {
+        relatedFiles.add(source.file);
+        if (Number.isInteger(matched.line) && matched.line > 0)
+          terminalFocusLines.set(source.file, matched.line);
+      }
+    }
+  }
+  const sources = (snapshot.sources ?? [])
+    .filter(
+      (item) => relatedFiles.has(item.file) && !sensitivePath.test(item.file),
+    )
+    .sort(
+      (first, second) =>
+        Number(second.file === triggerFile) -
+        Number(first.file === triggerFile),
+    )
+    .slice(0, 4)
+    .map((item) => {
+      const lines = safeText(item.content).split("\n");
+      const firstLine = item.startLine ?? 1;
+      const focusLine =
+        diagnostics.find(
+          (diagnostic) =>
+            diagnostic.file === item.file &&
+            diagnostic.line >= firstLine &&
+            diagnostic.line < firstLine + lines.length,
+        )?.line ?? terminalFocusLines.get(item.file);
+      const offset = focusLine
+        ? Math.max(0, focusLine - firstLine - 12)
+        : 0;
+      const selectedContent = lines.slice(offset, offset + 30).join("\n");
+      return {
+        file: item.file,
+        startLine: firstLine + offset,
+        content: selectedContent.slice(0, 4000),
+        truncated: Boolean(
+          item.truncated ||
+          offset ||
+          lines.length > 30 ||
+          selectedContent.length > 4000,
+        ),
+        totalLines: item.totalLines,
       };
     });
   const notebooks = [...(snapshot.notebooks ?? [])]
@@ -1000,7 +1047,32 @@ function matchingEvidenceEntry(evidence, quote, recordIndex) {
       ]),
     ),
   );
-  if (identities.size > 1) return undefined;
+  if (identities.size > 1) {
+    // 동일 스냅샷(S1)에서 트레이스백과 소스 본문에 같은 코드 줄이 함께 나타나는 경우는 모호한 인용으로 거부하지 않는다.
+    if (
+      evidence.source === "snapshot" &&
+      entries.every(
+        (entry) =>
+          !entry.anchor &&
+          (entry.kind === "source" || entry.kind === "terminal"),
+      )
+    ) {
+      const sourceFiles = new Set(
+        entries
+          .filter((entry) => entry.kind === "source")
+          .map((entry) => entry.file),
+      );
+      const terminalIds = new Set(
+        entries
+          .filter((entry) => entry.kind === "terminal")
+          .map((entry) => `${entry.executionId ?? ""}:${entry.executionAt ?? ""}`),
+      );
+      if (sourceFiles.size === 1 && terminalIds.size === 1) {
+        return entries.find((entry) => entry.kind === "source");
+      }
+    }
+    return undefined;
+  }
   return entries.find((entry) => entry.anchor) ?? entries[0];
 }
 

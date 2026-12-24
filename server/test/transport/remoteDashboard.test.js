@@ -265,16 +265,6 @@ test("six independent remote dashboards receive shared changes, reconnect and sc
       ),
     );
   }
-  assert.equal(
-    (
-      await action(
-        "screen-share/request",
-        { seatId: onlineStudent.seatId },
-        next[0],
-      )
-    ).status,
-    200,
-  );
   const onsiteClientId = randomUUID();
   const onsiteRegistration = await students.post("student/connect", {
     seatNumber: 1,

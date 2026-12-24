@@ -303,3 +303,42 @@ test("transient RPC server errors fall back only for reads and respect cooldown"
   assert.equal(requests.length, 2);
   await realtimePost(session, "disconnect");
 });
+
+test("chrome/screen-share/frame always bypasses WebSocket RPC and uses HTTP POST", async (t) => {
+  const original = globalThis.WebSocket;
+  let socketOpened = 0;
+  class FailIfUsedSocket {
+    static OPEN = 1;
+    constructor() {
+      socketOpened++;
+      throw Error("WebSocket must not be used for chrome/screen-share/frame");
+    }
+  }
+  globalThis.WebSocket = FailIfUsedSocket;
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push({ url, packet: JSON.parse(init.body) });
+    return Response.json({ ok: true });
+  });
+  const session = { ...identity, sessionToken: identity.ticket };
+  const id = crypto.randomUUID();
+  const result = await realtimePost(
+    session,
+    "chrome/screen-share/frame",
+    { shareId: "share-1", frame: "AA==" },
+    id,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(socketOpened, 0);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    requests[0].url,
+    identity.serverUrl + "/api/student/chrome/screen-share/frame",
+  );
+  assert.equal(requests[0].packet.id, id);
+  assert.equal(requests[0].packet.body.shareId, "share-1");
+  assert.equal(requests[0].packet.body.frame, "AA==");
+});

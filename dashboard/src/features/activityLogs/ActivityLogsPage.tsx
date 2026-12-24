@@ -1,29 +1,46 @@
-import { ClipboardList, RefreshCw, Download } from "lucide-react";
+import {
+  ClipboardList,
+  Download,
+  RefreshCw,
+  RotateCcw,
+  Search,
+} from "lucide-react";
 import { useEffect, useState } from "react";
+import { StudentAttachment } from "../../shared/components/StudentAttachment";
 import {
   dashboardReadSignal,
   LOG_EXPORT_TIMEOUT_MS,
 } from "../../shared/dashboardReadTimeout";
 import type { useLiveDashboard } from "../../shared/hooks/useLiveDashboard";
 import type {
+  ActivityLog,
   ActivityLogPage,
   ActivityLogType,
+  ServerRun,
 } from "../../shared/types/dashboard";
+
 const EVENT_LABELS: Record<ActivityLogType, string> = {
   student_connected: "수강생 연결",
   student_disconnected: "수강생 연결 해제",
   error_analysis: "실습 오류 분석",
   student_question: "수강생 질문",
+  help_capture: "조교 호출 캡처",
+  help_completed: "지원 완료",
 };
+
 const EMPTY_SUMMARY = {
   total: 0,
   connected: 0,
   disconnected: 0,
   analysis: 0,
   questions: 0,
+  helpCaptures: 0,
+  helpCompleted: 0,
   warnings: 0,
 };
+
 const DEFAULT_FILTERS = { type: "all", level: "all", seat: "" };
+
 type Props = Pick<
   ReturnType<typeof useLiveDashboard>,
   "logRevision" | "connectionStatus" | "serverRun"
@@ -38,12 +55,196 @@ function createFilterParams(filters: typeof DEFAULT_FILTERS) {
   return params;
 }
 
+function formatDateTime(value: string) {
+  return new Date(value).toLocaleString("ko-KR", { hour12: false });
+}
+
+function renderLogDetail(
+  log: ActivityLog,
+  context: { runId?: string; lectureName?: string },
+) {
+  if (log.type === "error_analysis") {
+    const errorType = log.analysis?.errorType ?? null;
+    const estimatedCause = log.analysis?.estimatedCause ?? null;
+    const solution = log.analysis?.solution ?? null;
+    const isAutoHelp = log.analysis?.trigger === "help_requested";
+    if (errorType || estimatedCause || solution) {
+      return (
+        <div className="lct-log-detail-stack">
+          {isAutoHelp && (
+            <span className="lct-log-chip neutral">조교 호출 자동 진단</span>
+          )}
+          <dl className="lct-log-structured">
+            <div>
+              <dt>오류 유형</dt>
+              <dd>
+                <span className="lct-log-chip error">
+                  {errorType || "unknown"}
+                </span>
+              </dd>
+            </div>
+            <div>
+              <dt>추정 오류 원인</dt>
+              <dd>{estimatedCause || "원인 추정 불가"}</dd>
+            </div>
+            {solution && (
+              <div>
+                <dt>해결 방법</dt>
+                <dd>{solution}</dd>
+              </div>
+            )}
+          </dl>
+        </div>
+      );
+    }
+    return <div className="lct-log-detail-text">{log.detail || "—"}</div>;
+  }
+
+  if (log.type === "student_question") {
+    const attachmentId = log.attached ? log.attachmentId : undefined;
+    return (
+      <div className="lct-log-detail-stack">
+        <div className="lct-log-detail-text">{log.detail || "—"}</div>
+        {attachmentId && (
+          <StudentAttachment
+            id={attachmentId}
+            attachmentPath={log.attachmentPath}
+            runId={context.runId}
+            lectureName={context.lectureName}
+          />
+        )}
+      </div>
+    );
+  }
+
+  if (log.type === "help_capture") {
+    const attachmentId = log.attachmentId ?? log.helpRequestId;
+    const label = log.captureLabel;
+    const hasLabel = Boolean(label?.errorType || label?.captureNote);
+    const wasEdited = Boolean(
+      label?.labelUpdatedAt &&
+        label.labeledAt &&
+        label.labelUpdatedAt !== label.labeledAt,
+    );
+    return (
+      <div className="lct-log-detail-stack">
+        {hasLabel ? (
+          <dl className="lct-log-structured">
+            {label?.errorType && (
+              <div>
+                <dt>오류 유형</dt>
+                <dd>
+                  <span className="lct-log-chip warn">{label.errorType}</span>
+                </dd>
+              </div>
+            )}
+            {label?.captureNote && (
+              <div>
+                <dt>비고</dt>
+                <dd>{label.captureNote}</dd>
+              </div>
+            )}
+          </dl>
+        ) : (
+          <span className="lct-log-muted-text">
+            {log.detail || "조교 호출 캡처 이미지가 첨부되었습니다."}
+          </span>
+        )}
+        {wasEdited && label?.labelUpdatedAt && (
+          <span className="lct-log-edited-note">
+            라벨 수정: {formatDateTime(label.labelUpdatedAt)}
+          </span>
+        )}
+        {attachmentId && (
+          <StudentAttachment
+            id={attachmentId}
+            attachmentPath={log.attachmentPath}
+            runId={context.runId}
+            lectureName={context.lectureName}
+          />
+        )}
+      </div>
+    );
+  }
+
+  if (log.type === "help_completed") {
+    const record = log.supportRecord;
+    const hasFields =
+      record &&
+      (record.errorRelated !== null ||
+        Boolean(record.reason) ||
+        Boolean(record.notes));
+    const wasEdited = Boolean(
+      record?.recordUpdatedAt &&
+        record.completedAt &&
+        record.recordUpdatedAt !== record.completedAt,
+    );
+    return (
+      <div className="lct-log-detail-stack">
+        {hasFields ? (
+          <dl className="lct-log-structured">
+            {record.errorRelated !== null && (
+              <div>
+                <dt>오류 관련</dt>
+                <dd>
+                  <span
+                    className={`lct-log-chip ${record.errorRelated ? "warn" : "neutral"}`}
+                  >
+                    {record.errorRelated ? "예" : "아니오"}
+                  </span>
+                </dd>
+              </div>
+            )}
+            {record.reason && (
+              <div>
+                <dt>사유</dt>
+                <dd>{record.reason}</dd>
+              </div>
+            )}
+            {record.notes && (
+              <div>
+                <dt>비고</dt>
+                <dd>{record.notes}</dd>
+              </div>
+            )}
+          </dl>
+        ) : (
+          <div className="lct-log-detail-text">{log.detail || "지원 완료"}</div>
+        )}
+        {wasEdited && record?.recordUpdatedAt && (
+          <span className="lct-log-edited-note">
+            기록 수정: {formatDateTime(record.recordUpdatedAt)}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="lct-log-detail-stack">
+      <div className="lct-log-detail-text">{log.detail || "—"}</div>
+      {log.level === "warn" && (
+        <span className="lct-log-level warn">응답 시간 초과</span>
+      )}
+    </div>
+  );
+}
+
 export default function ActivityLogsPage({
   logRevision,
   connectionStatus,
   serverRun,
 }: Props) {
-  const selectedRunId = serverRun?.id || "";
+  const [availableRuns, setAvailableRuns] = useState<ServerRun[]>([]);
+  const [chosenRunId, setChosenRunId] = useState("");
+  const currentRunId = serverRun?.id || "";
+  const selectedRunId =
+    chosenRunId && availableRuns.some((item) => item.id === chosenRunId)
+      ? chosenRunId
+      : currentRunId;
+  const selectedRun =
+    availableRuns.find((item) => item.id === selectedRunId) ?? serverRun;
+  const isCurrentRun = Boolean(selectedRunId && selectedRunId === currentRunId);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState(DEFAULT_FILTERS);
   const [page, setPage] = useState(1);
@@ -57,12 +258,36 @@ export default function ActivityLogsPage({
   const validFilters =
     !filters.seat ||
     (/^\d{1,9}$/.test(filters.seat) && Number(filters.seat) > 0);
+  const isFiltered =
+    filters.type !== DEFAULT_FILTERS.type ||
+    filters.seat !== DEFAULT_FILTERS.seat ||
+    appliedFilters.type !== DEFAULT_FILTERS.type ||
+    appliedFilters.seat !== DEFAULT_FILTERS.seat;
+
+  useEffect(() => {
+    if (connectionStatus !== "connected" || !serverRun) return;
+    const controller = new AbortController();
+    fetch("/api/dashboard/logs/runs", {
+      signal: dashboardReadSignal(controller.signal),
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { runs?: ServerRun[] } | null) => {
+        if (!controller.signal.aborted && Array.isArray(data?.runs)) {
+          setAvailableRuns(data.runs);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [connectionStatus, serverRun, refreshRevision]);
 
   useEffect(() => {
     if (connectionStatus !== "connected" || !serverRun) return;
     const controller = new AbortController();
     const params = createFilterParams(appliedFilters);
     params.set("runId", selectedRunId);
+    if (selectedRun?.lectureName) {
+      params.set("lectureName", selectedRun.lectureName);
+    }
     params.set("page", String(page));
     params.set("pageSize", String(pageSize));
     const timer = window.setTimeout(async () => {
@@ -96,6 +321,7 @@ export default function ActivityLogsPage({
     connectionStatus,
     serverRun,
     selectedRunId,
+    selectedRun?.lectureName,
   ]);
 
   // 서버 재실행 직후 이전 실행의 결과를 표시하지 않는다.
@@ -112,6 +338,9 @@ export default function ActivityLogsPage({
     try {
       const params = createFilterParams(appliedFilters);
       params.set("runId", selectedRunId);
+      if (selectedRun?.lectureName) {
+        params.set("lectureName", selectedRun.lectureName);
+      }
       const response = await fetch(`/api/dashboard/logs/export?${params}`, {
         signal: dashboardReadSignal(undefined, LOG_EXPORT_TIMEOUT_MS),
       });
@@ -153,13 +382,17 @@ export default function ActivityLogsPage({
         </p>
       )}
       <section className="lct-summary" aria-label="조회 결과 요약">
-        {[
-          ["전체 이벤트", summary.total],
-          ["연결", summary.connected],
-          ["연결 해제", summary.disconnected],
-          ["실습 오류 분석", summary.analysis],
-          ["수강생 질문", summary.questions],
-        ].map(([label, count]) => (
+        {(
+          [
+            ["전체 이벤트", summary.total],
+            ["연결", summary.connected],
+            ["연결 해제", summary.disconnected],
+            ["실습 오류 분석", summary.analysis],
+            ["수강생 질문", summary.questions],
+            ["호출 캡처", summary.helpCaptures ?? 0],
+            ["지원 완료", summary.helpCompleted ?? 0],
+          ] as const
+        ).map(([label, count]) => (
           <article key={label} className="lct-card lct-stat">
             <span>{label}</span>
             <strong>
@@ -174,7 +407,7 @@ export default function ActivityLogsPage({
           <div>
             <h3>활동 로그</h3>
             <span className="lct-log-caption">
-              현재 서버 실행 기준 · 조회 결과 {summary.total}건 · 최신순 · 발생
+              {isCurrentRun ? "현재 서버 실행 기준" : "이전 서버 실행 기준"} · 조회 결과 {summary.total}건 · 최신순 · 발생
               시각은 PC 현지 시간
             </span>
           </div>
@@ -207,47 +440,81 @@ export default function ActivityLogsPage({
             setPage(1);
           }}
         >
-          <label>
-            유형{" "}
-            <select
-              value={filters.type}
-              onChange={(event) => setFilter("type", event.target.value)}
+          <div className="lct-log-filter-fields">
+            {availableRuns.length > 1 && (
+              <label className="lct-log-field">
+                <span>실행</span>
+                <select
+                  value={selectedRunId}
+                  onChange={(event) => {
+                    setChosenRunId(event.target.value);
+                    setPage(1);
+                  }}
+                >
+                  {availableRuns.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.id === currentRunId ? "현재 실행" : formatDateTime(item.startedAt)}
+                      {item.lectureName ? ` · ${item.lectureName}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="lct-log-field">
+              <span>유형</span>
+              <select
+                value={filters.type}
+                onChange={(event) => setFilter("type", event.target.value)}
+              >
+                <option value="all">전체 유형</option>
+                {Object.entries(EVENT_LABELS).map(([type, label]) => (
+                  <option key={type} value={type}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="lct-log-field">
+              <span>좌석</span>
+              <input
+                className="lct-log-seat-input"
+                inputMode="numeric"
+                placeholder="예: 12"
+                maxLength={9}
+                value={filters.seat}
+                aria-invalid={!validFilters}
+                onChange={(event) => setFilter("seat", event.target.value)}
+              />
+            </label>
+          </div>
+          <div className="lct-log-filter-actions">
+            <button
+              type="submit"
+              className="lct-log-btn-primary"
+              disabled={!validFilters}
             >
-              <option value="all">전체</option>
-              {Object.entries(EVENT_LABELS).map(([type, label]) => (
-                <option key={type} value={type}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            좌석{" "}
-            <input
-              className="lct-log-seat-input"
-              inputMode="numeric"
-              placeholder="번호"
-              maxLength={9}
-              value={filters.seat}
-              onChange={(event) => setFilter("seat", event.target.value)}
-            />
-          </label>
-          <div className="lct-log-actions">
-            <button type="submit" disabled={!validFilters}>
+              <Search size={15} aria-hidden="true" />
               조회
             </button>
             <button
               type="button"
+              className="lct-log-btn-secondary"
+              disabled={!isFiltered}
               onClick={() => {
                 setFilters(DEFAULT_FILTERS);
                 setAppliedFilters({ ...DEFAULT_FILTERS });
                 setPage(1);
               }}
             >
+              <RotateCcw size={15} aria-hidden="true" />
               초기화
             </button>
           </div>
-          {!validFilters && <span role="alert">좌석 번호를 확인하세요.</span>}
+          {!validFilters && (
+            <span role="alert" className="lct-log-filter-error">
+              1 이상의 좌석 번호를 입력하세요.
+            </span>
+          )}
         </form>
         {error && (
           <p role="alert" className="lct-log-error">
@@ -272,12 +539,7 @@ export default function ActivityLogsPage({
             <tbody>
               {result?.items.map((log) => (
                 <tr key={log.id}>
-                  <td>
-                    {new Date(log.occurredAt).toLocaleString("ko-KR", {
-                      hour12: false,
-                    })}
-                  </td>
-
+                  <td>{formatDateTime(log.occurredAt)}</td>
                   <td>
                     <span className={`lct-log-type ${log.type}`}>
                       {EVENT_LABELS[log.type]}
@@ -287,11 +549,7 @@ export default function ActivityLogsPage({
                     {log.seatId.startsWith("online-") ? "온라인 " : ""}
                     {log.seatNumber}번
                   </td>
-                  <td className="lct-log-detail">
-                    <div className="lct-log-detail-scroll">
-                      {log.detail || "—"}
-                    </div>
-                  </td>
+                  <td className="lct-log-detail">{renderLogDetail(log, { runId: selectedRunId, lectureName: selectedRun?.lectureName })}</td>
                 </tr>
               ))}
             </tbody>

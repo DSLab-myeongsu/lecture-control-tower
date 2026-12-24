@@ -9,12 +9,12 @@ test("online screen share is session scoped, local-view only, and stops without 
   const student = { seatId: "online-2", clientId: randomUUID() };
   await post("student/connect", student);
   const viewer = await dashboard();
+  // 대시보드에서의 직접 화면 공유 요청은 차단된다.
   assert.equal(
     (await post("dashboard/screen-share/request", { seatId: student.seatId }))
       .status,
-    200,
+    403,
   );
-  assert.ok((await post("student/work:sync", student)).body.screenShareInvite);
   assert.equal(
     (
       await post("student/screen-share/start", {

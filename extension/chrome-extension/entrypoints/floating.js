@@ -6,6 +6,7 @@ const dispose = mountFloatingPanel(
   window,
   chrome.runtime.getURL("popup.html"),
   chrome.runtime.getURL("assistant.webp"),
+  (cancel, id) => chrome.runtime.sendMessage({ type: "floating-help", cancel, id }),
 );
 
 const disposeInstructor = mountInstructorSignals(document, window, (active) =>

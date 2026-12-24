@@ -11,6 +11,26 @@ let finished = false;
 let selecting = false;
 let starting = false;
 let startRequest;
+let relayActive = false;
+let relayTimer = null;
+let relayInFlight = false;
+let relayCanvas = null;
+let sharePort = null;
+function bindSharePort() {
+  if (!chrome.runtime.connect) return;
+  try {
+    if (!sharePort) {
+      sharePort = chrome.runtime.connect({ name: "screen-share" });
+      sharePort.onDisconnect?.addListener(() => {
+        sharePort = null;
+      });
+    }
+    sharePort.postMessage({ type: "bind", invite, shareId });
+  } catch {
+    sharePort = null;
+  }
+}
+bindSharePort();
 
 function status(message) {
   element("status").textContent = message;
@@ -29,7 +49,67 @@ async function call(action, body = {}) {
     });
   return response.result;
 }
+function stopRelay() {
+  relayActive = false;
+  if (relayTimer) {
+    clearTimeout(relayTimer);
+    relayTimer = null;
+  }
+}
+const MAX_RELAY_FRAME_BASE64 = 1_200_000;
+function captureJpegBase64() {
+  if (!stream || !preview.videoWidth || !preview.videoHeight) return null;
+  if (!relayCanvas) relayCanvas = document.createElement("canvas");
+  const ctx = relayCanvas.getContext("2d");
+  if (!ctx) return null;
+  for (const [maxWidth, quality] of [
+    [1280, 0.6],
+    [960, 0.55],
+    [640, 0.5],
+  ]) {
+    const scale = Math.min(1, maxWidth / preview.videoWidth);
+    const width = Math.max(1, Math.round(preview.videoWidth * scale));
+    const height = Math.max(1, Math.round(preview.videoHeight * scale));
+    if (relayCanvas.width !== width) relayCanvas.width = width;
+    if (relayCanvas.height !== height) relayCanvas.height = height;
+    ctx.drawImage(preview, 0, 0, width, height);
+    const dataUrl = relayCanvas.toDataURL("image/jpeg", quality);
+    const comma = dataUrl.indexOf(",");
+    const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : null;
+    if (base64 && base64.length <= MAX_RELAY_FRAME_BASE64) return base64;
+  }
+  return null;
+}
+function scheduleRelay() {
+  if (!relayActive || finished || relayTimer) return;
+  relayTimer = setTimeout(async () => {
+    relayTimer = null;
+    if (!relayActive || finished || relayInFlight) return;
+    relayInFlight = true;
+    try {
+      const frame = captureJpegBase64();
+      if (frame) await call("frame", { frame });
+    } catch (error) {
+      if ([400, 401, 403, 404, 409, 410].includes(error?.status)) {
+        stopRelay();
+        if (!finished) status(error.message || "화면 중계 전송에 실패했습니다.");
+        return;
+      }
+      // 시그널링 루프에서 세션 종료 여부를 판단하므로 일시적 단일 프레임 실패는 무시한다.
+    } finally {
+      relayInFlight = false;
+      scheduleRelay();
+    }
+  }, 500);
+}
+function setRelay(enabled) {
+  if (relayActive === enabled) return;
+  relayActive = enabled;
+  if (enabled) scheduleRelay();
+  else stopRelay();
+}
 function releaseCapture() {
+  stopRelay();
   for (const peer of peers.values()) peer.connection.close();
   peers.clear();
   stream?.getTracks().forEach((track) => {
@@ -47,8 +127,17 @@ async function finish(message = "화면 공유가 종료되었습니다.") {
   selectButton.hidden = startButton.hidden = stopButton.hidden = true;
   status(message);
   // 시작 응답이 늦게 도착하더라도 등록된 공유를 종료한다.
-  if (startRequest) await startRequest.catch(() => {});
+  if (startRequest && !shareId) await startRequest.catch(() => {});
   await call(shareId ? "stop" : "cancel").catch(() => {});
+  if (sharePort) {
+    try {
+      sharePort.postMessage({ type: "done" });
+      sharePort.disconnect();
+    } catch {
+      /* 이미 닫힌 포트는 무시 */
+    }
+    sharePort = null;
+  }
 }
 selectButton.onclick = async () => {
   if (selecting || starting || finished) return;
@@ -66,9 +155,12 @@ selectButton.onclick = async () => {
     }
     releaseCapture();
     stream = selected;
-    stream.getVideoTracks()[0].onended = () => void finish();
+    const track = stream.getVideoTracks()[0];
+    if ("contentHint" in track) track.contentHint = "text";
+    track.onended = () => void finish();
     preview.srcObject = stream;
     preview.hidden = false;
+    await preview.play().catch(() => {});
     startButton.hidden = false;
     status("선택한 화면을 확인한 후 공유를 시작하세요.");
   } catch (error) {
@@ -95,80 +187,166 @@ function gatherIce(connection) {
 }
 async function transmit(iceServers) {
   let failureSince = null;
+  let consecutiveFailures = 0;
   while (!finished) {
     try {
-      const { viewers } = await call("signal");
+      const { viewers, relayRequested } = await call("signal");
       if (finished) return;
+      setRelay(relayRequested === true);
       for (const [id, peer] of peers) {
         if (!viewers.some((viewer) => viewer.viewerId === id)) {
           peer.connection.close();
           peers.delete(id);
         }
       }
-      await Promise.all(
-        viewers.map(async (viewer) => {
-          let peer = peers.get(viewer.viewerId);
-          if (peer?.offerSdp !== viewer.offer.sdp) {
-            peer?.connection.close();
-            const connection = new RTCPeerConnection({ iceServers });
-            peer = { connection, offerSdp: viewer.offer.sdp };
-            peers.set(viewer.viewerId, peer);
-            try {
-              await connection.setRemoteDescription(viewer.offer);
-              if (finished) return;
-              for (const track of stream.getTracks())
-                connection.addTrack(track, stream);
-              await connection.setLocalDescription(
-                await connection.createAnswer(),
-              );
-              await gatherIce(connection);
-              peer.answer = connection.localDescription?.toJSON();
-            } catch {
-              connection.close();
-              peers.delete(viewer.viewerId);
-              return;
-            }
+      const connectViewer = async (viewer) => {
+        let peer = peers.get(viewer.viewerId);
+        if (peer?.offerSdp !== viewer.offer.sdp) {
+          peer?.connection.close();
+          const connection = new RTCPeerConnection({ iceServers });
+          peer = {
+            connection,
+            offerSdp: viewer.offer.sdp,
+            trickle: viewer.trickle === true,
+            localCandidates: [],
+            appliedCandidates: 0,
+            sentCandidates: 0,
+            localIceComplete: false,
+            sentIceComplete: false,
+            appliedIceComplete: false,
+            answer: null,
+          };
+          if (peer.trickle) {
+            connection.onicecandidate = ({ candidate }) => {
+              if (finished || peers.get(viewer.viewerId) !== peer) return;
+              if (!candidate) peer.localIceComplete = true;
+              else if (candidate.candidate && peer.localCandidates.length < 32)
+                peer.localCandidates.push(candidate.toJSON());
+            };
           }
-          if (!finished && !viewer.answered && peer.answer)
-            await call("signal", {
-              answers: [
-                {
-                  viewerId: viewer.viewerId,
-                  offerSdp: peer.offerSdp,
-                  answer: peer.answer,
-                },
-              ],
-            });
-        }),
-      );
+          peers.set(viewer.viewerId, peer);
+          try {
+            await connection.setRemoteDescription(viewer.offer);
+            if (finished) return;
+            for (const track of stream.getTracks())
+              connection.addTrack(track, stream);
+            await connection.setLocalDescription(
+              await connection.createAnswer(),
+            );
+            if (!peer.trickle) await gatherIce(connection);
+            peer.answer = connection.localDescription?.toJSON();
+          } catch {
+            connection.close();
+            peers.delete(viewer.viewerId);
+            return;
+          }
+        }
+        if (finished) return;
+        if (peer.trickle) {
+          const candidates = viewer.offerCandidates ?? [];
+          for (
+            ;
+            peer.appliedCandidates < candidates.length;
+            peer.appliedCandidates++
+          )
+            await peer.connection
+              .addIceCandidate(candidates[peer.appliedCandidates])
+              .catch(() => {});
+          if (viewer.offerIceComplete && !peer.appliedIceComplete) {
+            await peer.connection.addIceCandidate(null).catch(() => {});
+            peer.appliedIceComplete = true;
+          }
+        }
+        if (!viewer.answered && peer.answer)
+          await call("signal", {
+            answers: [
+              {
+                viewerId: viewer.viewerId,
+                offerSdp: peer.offerSdp,
+                answer: peer.answer,
+              },
+            ],
+          });
+        if (
+          peer.trickle &&
+          (peer.localCandidates.length > peer.sentCandidates ||
+            (peer.localIceComplete && !peer.sentIceComplete))
+        ) {
+          const candidates = peer.localCandidates.slice(peer.sentCandidates);
+          const iceComplete = peer.localIceComplete;
+          await call("signal", {
+            candidateUpdates: [
+              {
+                viewerId: viewer.viewerId,
+                offerSdp: peer.offerSdp,
+                candidates,
+                iceComplete,
+              },
+            ],
+          });
+          peer.sentCandidates += candidates.length;
+          if (iceComplete) peer.sentIceComplete = true;
+        }
+      };
+      // 한 조교의 ICE 수집 지연이 다른 조교의 연결을 막지 않도록 제한적으로 병렬 처리한다.
+      for (let index = 0; index < viewers.length && !finished; index += 4) {
+        const results = await Promise.allSettled(
+          viewers.slice(index, index + 4).map(connectViewer),
+        );
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed) throw failed.reason;
+      }
       if (finished) return;
       failureSince = null;
+      consecutiveFailures = 0;
+      const connected = [...peers.values()].some(
+        ({ connection }) => connection.connectionState === "connected",
+      );
       status(
-        [...peers.values()].some(
-          ({ connection }) => connection.connectionState === "connected",
-        )
+        connected
           ? "화면 공유 중"
-          : "조교의 화면 연결을 기다리는 중입니다.",
+          : relayActive
+            ? "서버 중계 모드로 화면 공유 중 (P2P 대체)"
+            : "조교의 화면 연결을 기다리는 중입니다.",
       );
     } catch (error) {
+      if (finished) return;
       failureSince ??= Date.now();
       if (
         [401, 403, 404, 409, 410].includes(error.status) ||
         Date.now() - failureSince >= 30000
       )
         throw error;
+      consecutiveFailures++;
       status("화면 공유 연결을 복구하는 중입니다.");
+      await new Promise((resolve) =>
+        setTimeout(
+          resolve,
+          Math.min(1000 * 2 ** Math.min(consecutiveFailures, 3), 8000) *
+            (0.75 + Math.random() * 0.25),
+        ),
+      );
+      continue;
     }
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const allConnected =
+      peers.size > 0 &&
+      [...peers.values()].every(
+        (peer) => peer.connection.connectionState === "connected",
+      );
+    await new Promise((resolve) =>
+      setTimeout(resolve, allConnected ? 2000 : 800),
+    );
   }
 }
 startButton.onclick = async () => {
   if (starting || selecting || finished || !stream) return;
   starting = true;
-  selectButton.disabled = startButton.disabled = true;
+  startButton.disabled = true;
+  selectButton.disabled = true;
   try {
-    startRequest = call("start").then((result) => {
+    startRequest = call("start", { trickle: true }).then((result) => {
       shareId = result.shareId;
+      bindSharePort();
       return result;
     });
     const { iceServers } = await startRequest;

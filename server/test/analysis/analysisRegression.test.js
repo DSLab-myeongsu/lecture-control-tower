@@ -76,7 +76,7 @@ test("invalid model pair stops before external requests", async () => {
     {},
     { invokeTool: () => assert.fail("unexpected tool") },
   );
-  assert.equal(result.verificationFailureReason, "model_identity_unconfirmed");
+  assert.equal(result.verificationFailureReason, "model_preflight_failed");
 });
 
 test("repeated observations do not count as new evidence", () => {

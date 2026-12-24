@@ -133,18 +133,6 @@ test(
       401,
     );
     const viewer = await local.dashboard();
-    assert.equal(
-      (
-        await local.post("dashboard/screen-share/request", {
-          seatId: student.seatId,
-        })
-      ).status,
-      200,
-    );
-    assert.ok(
-      (await external.post("student/work:sync", student)).data
-        .screenShareInvite,
-    );
     const { shareId } = (
       await external.post("student/screen-share/start", student)
     ).data;

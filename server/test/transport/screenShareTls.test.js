@@ -99,18 +99,6 @@ test(
       200,
     );
     const viewer = await local.dashboard();
-    assert.equal(
-      (
-        await local.post("dashboard/screen-share/request", {
-          seatId: student.seatId,
-        })
-      ).status,
-      200,
-    );
-    assert.ok(
-      (await external.post("student/work:sync", student)).data
-        .screenShareInvite,
-    );
     const started = await external.post("student/screen-share/start", student);
     assert.equal(started.status, 200);
     const expectedIceServers = [{ urls: "stun:stun.l.google.com:19302" }];

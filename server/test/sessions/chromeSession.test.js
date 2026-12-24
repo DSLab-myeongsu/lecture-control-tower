@@ -60,18 +60,21 @@ test("Chrome pairing preserves VS Code seat and triggers server-issued capture",
   await assert.rejects(call(browser, "heartbeat"), { status: 403 });
   await assert.rejects(post(browser, "work:sync"), { status: 403 });
   assert.deepEqual((await call(browser, "questions/list")).questions, []);
-  await assert.rejects(
-    call(browser, "questions/send", { text: "실습", kind: "question" }),
-    { status: 403 },
-  );
+  const practice = await call(browser, "questions/send", {
+    text: "실습",
+    kind: "question",
+  });
+  assert.equal(practice.question.kind, "question");
   const professor = await call(browser, "questions/send", {
     text: "강의 질문",
     kind: "professor",
   });
   assert.equal(professor.question.kind, "professor");
   assert.equal(
-    (await call(browser, "questions/list")).questions[0].id,
-    professor.question.id,
+    (await call(browser, "questions/list")).questions.some(
+      (question) => question.id === professor.question.id,
+    ),
+    true,
   );
   const { request } = await call(browser, "help-request");
   const heartbeat = await native("heartbeat", {
@@ -188,7 +191,19 @@ test("Chrome consent gates editor pairing and external AI analysis", async (t) =
     true,
   );
   await assert.rejects(call(browser, "work:sync"), { status: 403 });
-  await editorRequest(editor, "suspend");
+  await assert.rejects(call(browser, "chrome/editor-ticket", {
+    workSharingAllowed: true, aiAnalysisAllowed: false,
+  }), { status: 409 });
+  const upgradedTicket = await call(browser, "chrome/editor-ticket", {
+    workSharingAllowed: true, aiAnalysisAllowed: true,
+  });
+  await assert.rejects(editorRequest(editor, "heartbeat"), { status: 403 });
+  const upgradedPair = await editorRequest(
+    { ...browser, sessionToken: upgradedTicket.ticket }, "editor/pair",
+  );
+  assert.equal(upgradedPair.aiAnalysisAllowed, true);
+  await editorRequest({ ...browser, sessionToken: upgradedPair.sessionToken }, "suspend");
+
   assert.equal((await call(browser, "chrome/state")).editorConnected, false);
   await assert.rejects(editorRequest(editor, "heartbeat"), { status: 403 });
   await call(browser, "disconnect");
@@ -369,33 +384,35 @@ test("instructor WebSocket rejects unauthorized origins and closes on write atte
   assert.equal(closeCode, 1008);
 });
 
-test("Chrome captures reach the authenticated dashboard and expire on answer", async (t) => {
-  const { call, connect, serverUrl } = await setup(t);
-  const browser = await connect("online", true);
-  const image =
-    "data:image/jpeg;base64," +
-    Buffer.from([255, 216, 255, 217]).toString("base64");
-  const { question } = await call(browser, "questions/send", {
-    text: "화면 캡처",
-    kind: "question",
-    image,
+for (const mode of ["online", "onsite"]) {
+  test(`Chrome captures reach the authenticated dashboard and expire on answer: ${mode}`, async (t) => {
+    const { call, connect, serverUrl } = await setup(t);
+    const browser = await connect(mode, true);
+    const image =
+      "data:image/jpeg;base64," +
+      Buffer.from([255, 216, 255, 217]).toString("base64");
+    const { question } = await call(browser, "questions/send", {
+      text: "화면 캡처",
+      kind: "question",
+      image,
+    });
+    assert.equal(question.attached, true);
+    const { post: dashboard } = makeClient(t, serverUrl);
+    const attachment = await dashboard("dashboard/attachment", {
+      id: question.id,
+    });
+    assert.equal(attachment.status, 200);
+    assert.equal(attachment.body.image, image);
+    await dashboard("dashboard/questions/answer", {
+      id: question.id,
+      text: "확인",
+    });
+    assert.equal(
+      (await dashboard("dashboard/attachment", { id: question.id })).status,
+      404,
+    );
   });
-  assert.equal(question.attached, true);
-  const { post: dashboard } = makeClient(t, serverUrl);
-  const attachment = await dashboard("dashboard/attachment", {
-    id: question.id,
-  });
-  assert.equal(attachment.status, 200);
-  assert.equal(attachment.body.image, image);
-  await dashboard("dashboard/questions/answer", {
-    id: question.id,
-    text: "확인",
-  });
-  assert.equal(
-    (await dashboard("dashboard/attachment", { id: question.id })).status,
-    404,
-  );
-});
+}
 
 test("Chrome student share request reaches dashboard; approval gates browser sharing", async (t) => {
   const { call, connect, serverUrl } = await setup(t);

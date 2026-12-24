@@ -35,7 +35,7 @@ const verificationReply = () =>
   });
 const final = {
   estimatedCause: "정의되지 않은 변수",
-  reasoning: "현재 진단에 NameError가 있음",
+  solution: "누락된 변수를 선언하거나 이름을 수정하세요.",
   additionalData: [],
   evidence: [{ id: "T1", quote: "NameError" }],
 };
@@ -47,6 +47,7 @@ const diagnosticData = () => ({
 const opts = {
   apiKey: "test-key",
   model: "anthropic/claude-haiku-5.5",
+  verificationModel: "openai/gpt-5.4",
   budget: async () => null,
   countTokens: async () => ({ inputTokens: 1 }),
 };
@@ -384,11 +385,30 @@ test(
       body: JSON.stringify({ seatId, snapshotId }),
     });
     let job;
-    for (let i = 0; i < 100 && !job; i++) {
-      job = (await student("heartbeat")).data.agentTool;
-      if (!job) await delay(30);
+    for (let i = 0; i < 100; i++) {
+      const next = (await student("heartbeat")).data.agentTool;
+      if (!next) {
+        await delay(30);
+        continue;
+      }
+      if (next.name === "find_workspace_files") {
+        await student("agent:result", {
+          toolId: next.id,
+          result: { ok: true, data: { files: ["main.py"], nextOffset: null } },
+        });
+        continue;
+      }
+      if (next.name === "read_source_file") {
+        await student("agent:result", {
+          toolId: next.id,
+          result: { ok: true, data: { file: "main.py", content: "print(missing)" } },
+        });
+        continue;
+      }
+      job = next;
+      break;
     }
-    assert.equal(job.name, "get_diagnostics");
+    assert.equal(job?.name, "get_diagnostics");
     assert.notEqual(
       (
         await student(

@@ -1,5 +1,4 @@
 import { StudentAttachment } from "../../../shared/components/StudentAttachment";
-import { HelpCaptureStatus } from "../../../shared/components/HelpCaptureStatus";
 import { Monitor, ArrowUpLeft, History, Unplug } from "lucide-react";
 import { useState } from "react";
 import { dashboardMutation } from "../../../shared/dashboardEvents";
@@ -151,13 +150,7 @@ export default function SeatDetailPanel({
           </dd>
         </div>
       </dl>
-      {studentStatus?.floating && !studentStatus.editorConnected && (
-        <p className="floating-link">플로팅 사용 중</p>
-      )}
-      {helpRequest && (
-        <HelpCaptureStatus student={studentStatus} requestId={helpRequest.id} />
-      )}
-      {helpRequest?.attached && <StudentAttachment id={helpRequest.id} />}
+      {helpRequest?.attached && <StudentAttachment id={helpRequest.id} request={helpRequest} runId={serverRunId} />}
       {!isOnline && helpRequest && (
         <HelpRequestActions
           key={helpRequest.id}

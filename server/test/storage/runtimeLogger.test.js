@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
-import { createRuntimeLogger } from "../../src/logging/runtimeLogger.js";
+import { createRuntimeLogger, formatConsoleLogEntry } from "../../src/logging/runtimeLogger.js";
 import { createRuntimeJournal } from "../../test-support/runtimeJournal.js";
 import { createLectureServer, fetch } from "../../test-support/studentAuth.js";
 
@@ -118,13 +118,13 @@ test("connection logs correlate client request IDs even on tunnel rejection", as
   );
   assert.equal(response.status, 403);
   await response.json();
-  const received = entries.find(
-    (entry) => entry.event === "student_connection_request_received",
+  assert.equal(
+    entries.some((entry) => entry.event === "student_connection_request_received"),
+    false,
   );
   const completed = entries.find(
     (entry) => entry.event === "http_request_completed",
   );
-  assert.equal(received.clientRequestId, clientRequestId);
   assert.equal(completed.clientRequestId, clientRequestId);
   assert.equal(completed.correlationId, response.headers.get("X-Request-Id"));
   assert.equal(completed.statusCode, 403);
@@ -146,4 +146,34 @@ test("snapshot diagnostic metadata is retained without source payload", () => {
   assert.equal(entries[0].sourceCount, 3);
   assert.equal(entries[0].projectFileCount, 10);
   assert.equal(entries[0].body, undefined);
+});
+
+test("console formatter produces readable structured lines and /api/health 200 logs at debug level", async (t) => {
+  const formatted = formatConsoleLogEntry({
+    timestamp: "2026-12-23T10:15:30.000Z",
+    level: "info",
+    event: "student_connected",
+    seatId: "seat-1",
+    statusCode: 200,
+    durationMs: 12,
+  });
+  assert.match(formatted, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[INFO \] student_connected seatId=seat-1 statusCode=200 durationMs=12$/);
+
+  const infoEntries = [];
+  const server = createLectureServer({
+    logLevel: "info",
+    logger: (entry) => infoEntries.push(entry),
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/api/health`);
+  assert.equal(res.status, 200);
+  assert.equal(
+    infoEntries.some((entry) => entry.event === "http_request_completed"),
+    false,
+  );
 });

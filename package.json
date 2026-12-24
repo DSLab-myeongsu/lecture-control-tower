@@ -11,6 +11,6 @@
   },
   "version": "0.0.1",
   "dependencies": {
-    "cross-spawn": "^8.0.0"
+    "cross-spawn": "^7.1.2"
   }
 }

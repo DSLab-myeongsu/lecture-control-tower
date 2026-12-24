@@ -21,7 +21,7 @@ export const NAVIGATION_ITEMS = [
   },
   {
     id: "online-questions",
-    label: "실습 질문",
+    label: "조교 질문",
     icon: MessageSquare,
   },
   {

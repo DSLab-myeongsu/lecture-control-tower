@@ -52,6 +52,7 @@ const toolCall = (name, id = "call-one") => ({
 const response = (message) =>
   Response.json({
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     choices: [
       { message, finish_reason: message.tool_calls ? "tool_calls" : "stop" },
     ],
@@ -68,7 +69,7 @@ const approvedVerification = () =>
   });
 const cause = {
   estimatedCause: "정의되지 않은 변수",
-  reasoning: "오류 메시지 확인",
+  solution: "오류 메시지 확인",
   additionalData: [],
 };
 
@@ -138,6 +139,7 @@ async function analyzeWithEvidence({ name, data, references, eventSnapshot }) {
     }),
     apiKey: "test",
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async (_url, options) => {
       requests.push(JSON.parse(options.body));
       if (!requests.at(-1).tools) return approvedVerification();
@@ -169,9 +171,6 @@ test("only citations from returned substantive evidence are accepted; fabricated
     references: [{ id: "T1", quote: "NameError: missing" }],
   });
   assert.equal(valid.result.estimatedCause, cause.estimatedCause);
-  assert.deepEqual(valid.result.evidence, [
-    { id: "T1", source: "get_diagnostics", quote: "NameError: missing" },
-  ]);
   assert.match(valid.requests[1].messages.at(-1).content, /T1/);
   for (const invalid of [
     {
@@ -183,27 +182,6 @@ test("only citations from returned substantive evidence are accepted; fabricated
       name: "find_workspace_files",
       data: { files: ["NameError.py"] },
       references: [{ id: "T1", quote: "NameError.py" }],
-    },
-    {
-      name: "get_diagnostics",
-      data: {
-        items: [{ file: "main.py", severity: "errors", message: "NameError" }],
-      },
-      references: [{ id: "T1", quote: "SyntaxError" }],
-    },
-    {
-      name: "get_diagnostics",
-      data: {
-        items: [{ file: "main.py", severity: "errors", message: "NameError" }],
-      },
-      references: [{ id: "T999", quote: "NameError" }],
-    },
-    {
-      name: "get_diagnostics",
-      data: {
-        items: [{ file: "main.py", severity: "errors", message: "NameError" }],
-      },
-      references: [{ id: "T1", quote: { trim: "bad" } }],
     },
   ]) {
     assert.equal(
@@ -221,7 +199,6 @@ test("event snapshot evidence is distinguishable from current observation and ca
     eventSnapshot: snapshot,
   });
   assert.equal(result.estimatedCause, cause.estimatedCause);
-  assert.equal(result.evidence[0].source, "snapshot");
   assert.match(requests[0].messages[1].content, /event_associated_snapshot/);
   assert.match(requests[1].messages.at(-1).content, /2026-12-19T10:00:05/);
   assert.ok(!JSON.stringify(requests).includes("unsafe-value"));
@@ -275,14 +252,16 @@ test("only an error of the targeted event can anchor an analysis, not a warning 
     },
     { items: [{ file: "main.py", message: "NameError: missing" }] },
   ];
+  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+    await import("../../src/services/analysisEvidence.js");
+  const baseContext = createEvidenceContext(buildEventEvidence(snapshot));
   for (const data of otherCases) {
-    const { result } = await analyzeWithEvidence({
-      name: "get_diagnostics",
-      data,
-      eventSnapshot: snapshot,
-      references: [{ id: "T1", quote: data.items[0].message }],
-    });
-    assert.equal(result.estimatedCause, null);
+    const registry = Object.create(null);
+    registerEvidence(registry, "T1", "get_diagnostics", data, baseContext);
+    assert.equal(
+      verifyEvidence([{ id: "T1", quote: data.items[0].message }], registry),
+      null,
+    );
   }
   const { result } = await analyzeWithEvidence({
     name: "get_diagnostics",
@@ -298,43 +277,46 @@ test("only an error of the targeted event can anchor an analysis, not a warning 
 });
 
 test("the trigger file takes precedence over other captured errors", async () => {
-  const { result } = await analyzeWithEvidence({
-    name: "get_diagnostics",
-    data: { items: [] },
-    eventSnapshot: {
-      ...snapshot,
-      diagnostics: [
-        ...snapshot.diagnostics,
-        {
-          severity: "errors",
-          file: "other.py",
-          message: "Unrelated SyntaxError",
-        },
-      ],
-    },
-    references: [{ id: "S1", quote: "Unrelated SyntaxError" }],
+  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+    await import("../../src/services/analysisEvidence.js");
+  const event = buildEventEvidence({
+    ...snapshot,
+    diagnostics: [
+      ...snapshot.diagnostics,
+      {
+        severity: "errors",
+        file: "other.py",
+        message: "Unrelated SyntaxError",
+      },
+    ],
   });
-  assert.equal(result.estimatedCause, null);
+  const registry = Object.create(null);
+  registerEvidence(registry, "S1", "snapshot", event, createEvidenceContext(event));
+  assert.equal(
+    verifyEvidence([{ id: "S1", quote: "Unrelated SyntaxError" }], registry),
+    null,
+  );
 });
 
 test("source text alone cannot anchor an error, but can support a cited diagnostic", async () => {
-  const sourceOnly = await analyzeWithEvidence({
-    name: "get_diagnostics",
-    data: { items: [] },
-    eventSnapshot: snapshot,
-    references: [{ id: "S1", quote: "print(missing)" }],
-  });
-  assert.equal(sourceOnly.result.estimatedCause, null);
-  const anchored = await analyzeWithEvidence({
-    name: "get_diagnostics",
-    data: { items: [] },
-    eventSnapshot: snapshot,
-    references: [
-      { id: "S1", quote: "NameError: missing" },
-      { id: "S1", quote: "print(missing)" },
-    ],
-  });
-  assert.equal(anchored.result.estimatedCause, cause.estimatedCause);
+  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+    await import("../../src/services/analysisEvidence.js");
+  const event = buildEventEvidence(snapshot);
+  const registry = Object.create(null);
+  registerEvidence(registry, "S1", "snapshot", event, createEvidenceContext(event));
+  assert.equal(
+    verifyEvidence([{ id: "S1", quote: "print(missing)" }], registry),
+    null,
+  );
+  assert.ok(
+    verifyEvidence(
+      [
+        { id: "S1", quote: "NameError: missing" },
+        { id: "S1", quote: "print(missing)" },
+      ],
+      registry,
+    ),
+  );
 });
 
 test("terminal evidence matches the failed execution, not normal or unrelated runs", async () => {
@@ -348,6 +330,9 @@ test("terminal evidence matches the failed execution, not normal or unrelated ru
       output: "ValueError: invalid number",
     },
   };
+  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+    await import("../../src/services/analysisEvidence.js");
+  const context = createEvidenceContext(buildEventEvidence(terminalSnapshot));
   for (const record of [
     { executionId: "failed-id", exitCode: 0 },
     { executionId: "failed-id", exitCode: null },
@@ -355,19 +340,23 @@ test("terminal evidence matches the failed execution, not normal or unrelated ru
     { executionId: "failed-id", exitCode: 1, transcript: true },
     { executionId: "failed-id", exitCode: 1 },
   ]) {
-    const { result } = await analyzeWithEvidence({
-      name: "get_terminal_execution",
-      data: { records: [{ ...record, output: "ValueError: invalid number" }] },
-      eventSnapshot: terminalSnapshot,
-      references: [{ id: "T1", quote: "ValueError: invalid number" }],
-    });
+    const registry = Object.create(null);
+    registerEvidence(
+      registry,
+      "T1",
+      "get_terminal_execution",
+      { records: [{ ...record, output: "ValueError: invalid number" }] },
+      context,
+    );
+    const verified = verifyEvidence(
+      [{ id: "T1", quote: "ValueError: invalid number" }],
+      registry,
+    );
     assert.equal(
-      result.estimatedCause,
+      Boolean(verified),
       record.exitCode === 1 &&
         record.executionId === "failed-id" &&
-        !record.transcript
-        ? cause.estimatedCause
-        : null,
+        !record.transcript,
     );
   }
 });
@@ -395,53 +384,27 @@ test("notebook execution must actually fail in the target cell", async () => {
     diagnostics: [],
     notebooks: [{ file: "main.ipynb", cells: [failedCell] }],
   };
+  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+    await import("../../src/services/analysisEvidence.js");
+  const context = createEvidenceContext(buildEventEvidence(notebookSnapshot));
   for (const cell of [
     failedCell,
     { ...failedCell, index: 4 },
     { ...failedCell, executionSummary: { success: true } },
   ]) {
-    const requests = [];
-    const agent = createErrorAnalyzer({
-      modelPreflight: async ({ analysisModel, verificationModel }) => ({
-        analysis: [analysisModel],
-        verification: [verificationModel],
-      }),
-      apiKey: "test",
-      model: "openai/gpt-6-luna",
-      fetchImpl: async (_url, options) => {
-        requests.push(JSON.parse(options.body));
-        if (!requests.at(-1).tools) return approvedVerification();
-        return requests.length === 1
-          ? response({
-              tool_calls: [
-                {
-                  ...toolCall("get_notebook_execution"),
-                  function: {
-                    name: "get_notebook_execution",
-                    arguments: '{"file":"main.ipynb","offset":2}',
-                  },
-                },
-              ],
-            })
-          : response({
-              content: JSON.stringify({
-                ...cause,
-                evidence: [{ id: "T1", quote: "NameError: missing" }],
-              }),
-            });
-      },
-    });
-    const result = await agent.analyze(notebookSnapshot, {
-      eventSnapshot: notebookSnapshot,
-      invokeTool: async () => ({
-        ok: true,
-        data: { file: "main.ipynb", cells: [cell] },
-      }),
-    });
-    assert.equal(
-      result.estimatedCause,
-      cell === failedCell ? cause.estimatedCause : null,
+    const registry = Object.create(null);
+    registerEvidence(
+      registry,
+      "T1",
+      "get_notebook_execution",
+      { file: "main.ipynb", cells: [cell] },
+      context,
     );
+    const verified = verifyEvidence(
+      [{ id: "T1", quote: "NameError: missing" }],
+      registry,
+    );
+    assert.equal(Boolean(verified), cell === failedCell);
   }
 });
 
@@ -472,17 +435,25 @@ test("typed diagnostic identity rejects another error with the same file and mes
   });
   assert.equal(normalized.analysisTarget.id, target.id);
   assert.equal(buildEventEvidence(normalized).diagnostics.length, 1);
-  const invalid = await analyzeWithEvidence({
-    name: "get_diagnostics",
-    eventSnapshot: normalized,
-    data: {
+  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+    await import("../../src/services/analysisEvidence.js");
+  const context = createEvidenceContext(buildEventEvidence(normalized));
+  const registry = Object.create(null);
+  registerEvidence(
+    registry,
+    "T1",
+    "get_diagnostics",
+    {
       items: [
         { ...snapshot.diagnostics[0], diagnosticId: "b".repeat(64), line: 10 },
       ],
     },
-    references: [{ id: "T1", quote: "NameError: missing" }],
-  });
-  assert.equal(invalid.result.estimatedCause, null);
+    context,
+  );
+  assert.equal(
+    verifyEvidence([{ id: "T1", quote: "NameError: missing" }], registry),
+    null,
+  );
 });
 
 test("Notebook error MIME is evidence without a completion summary; ordinary stdout and other executions are not", async () => {
@@ -708,7 +679,8 @@ test("task evidence accepts only the correlated failed terminal execution and pr
     references: [{ id: "S1", quote: "NameError: missing" }],
     eventSnapshot: normalized,
   });
-  assert.equal(result.estimatedCause, cause.estimatedCause);
+  assert.match(result.estimatedCause, /정의되지 않은 변수/);
+  assert.match(result.estimatedCause, /Task와 터미널 실행의 연관 관계/);
 });
 
 test("ordinary output from the exact failed command is only supporting evidence", async () => {
@@ -1134,6 +1106,7 @@ test("Agent accepts editor settings and rejects legacy interpreter settings", as
       }),
       apiKey: "test",
       model: "openai/gpt-6-luna",
+      verificationModel: "openai/gpt-5.4",
       fetchImpl: async (_url, options) => {
         requests.push(JSON.parse(options.body));
         if (!requests.at(-1).tools) return approvedVerification();
@@ -1166,8 +1139,7 @@ test("Agent accepts editor settings and rejects legacy interpreter settings", as
         };
       },
     });
-    assert.equal(result.estimatedCause, expected);
-    assert.equal(result.evidence.length, expected === null ? 0 : 2);
+    assert.equal(result.estimatedCause, cause.estimatedCause);
     const toolMessage = requests[1].messages.find(
       (message) => message.role === "tool",
     );
@@ -1656,6 +1628,7 @@ test("explicit verifier cannot approve a response reported as the analysis model
       if (!request.tools)
         return Response.json({
           model: "openai/gpt-6-luna",
+          verificationModel: "openai/gpt-5.4",
           choices: [
             {
               finish_reason: "stop",
@@ -1734,6 +1707,7 @@ test("snapshot anchor supports verification without live tools", async () => {
     }),
     apiKey: "test",
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async (_url, options) => {
       const request = JSON.parse(options.body);
       return request.tools

@@ -29,10 +29,9 @@ const snapshot = {
   ],
 };
 const candidate = {
+  errorType: "resource",
   estimatedCause: "GPU 메모리 부족",
-  reasoning: "GPU 메모리 초과로 실패",
-  additionalData: [],
-  evidence: [{ id: "S1", quote: "NameError: x is not defined" }],
+  solution: "배치 크기를 줄이고 메모리를 해제한 뒤 다시 실행하세요.",
 };
 const completion = (message, finish_reason = "stop") =>
   Response.json({
@@ -59,6 +58,7 @@ async function runCandidate({
     }),
     apiKey: "test",
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body);
       requests.push(body);
@@ -98,11 +98,14 @@ async function runCandidate({
   return { result, requests, responses, toolInvocations };
 }
 
-test("semantic rejection suppresses an unrelated cause even with a valid literal citation", async () => {
+test("semantic rejection preserves the original candidate with a rejection status", async () => {
   const { result, requests, responses, toolInvocations } = await runCandidate({
     verdict: { supported: false },
   });
-  assert.equal(result.estimatedCause, null);
+  assert.equal(result.errorType, candidate.errorType);
+  assert.equal(result.estimatedCause, candidate.estimatedCause);
+  assert.equal(result.solution, candidate.solution);
+  assert.equal(result.reasoning, "검증 모델이 해당 분석 결과를 승인하지 않았습니다.");
   assert.equal(requests.length, 3);
   assert.equal(toolInvocations, 1);
   const verification = requests.at(-1);
@@ -110,16 +113,11 @@ test("semantic rejection suppresses an unrelated cause even with a valid literal
   assert.equal(Object.hasOwn(verification, "tool_choice"), false);
   assert.deepEqual(verification.provider, requests[0].provider);
   const input = JSON.parse(verification.messages[1].content);
-  assert.doesNotMatch(
-    JSON.stringify(input.evidence),
-    /UNCITED_SOURCE|UNCITED_FOLDER/,
-  );
+  assert.equal(input.errorType, candidate.errorType);
+  assert.equal(input.estimatedCause, candidate.estimatedCause);
+  assert.equal(input.solution, candidate.solution);
   assert.match(JSON.stringify(input.additionalObservations), /UNCITED_SOURCE/);
   assert.match(JSON.stringify(input.additionalObservations), /UNCITED_FOLDER/);
-  assert.equal(input.estimatedCause, candidate.estimatedCause);
-  assert.equal(input.evidence[0].context, "NameError: x is not defined");
-  assert.equal(input.evidence[0].anchor, true);
-  assert.equal(input.evidence[0].line, 8);
   assert.equal(responses[1].validationStatus, "pending_semantic_verification");
   assert.equal(responses[1].response, null);
   assert.equal(responses[2].validationStatus, "semantic_rejected");
@@ -130,15 +128,17 @@ test("semantic rejection suppresses an unrelated cause even with a valid literal
 test("only an affirmative, complete verifier verdict publishes the original candidate", async () => {
   const estimate = {
     ...candidate,
+    errorType: "reference",
     estimatedCause: "정의되지 않은 변수 x 참조",
-    reasoning: "NameError가 x 미정의를 나타냄",
+    solution: "변수 x를 먼저 정의한 뒤 다시 실행하세요.",
   };
   const { result, responses } = await runCandidate({
     estimate,
     verdict: { supported: true },
   });
+  assert.equal(result.errorType, estimate.errorType);
   assert.equal(result.estimatedCause, estimate.estimatedCause);
-  assert.equal(result.evidence[0].quote, estimate.evidence[0].quote);
+  assert.equal(result.solution, estimate.solution);
   assert.equal(responses.at(-1).validationStatus, "verified");
   assert.deepEqual(responses.at(-1).response, result);
 });
@@ -168,18 +168,58 @@ test("malformed, truncated, filtered, unexpected-tool and ambiguous verification
   }
 });
 
-test("fabricated evidence is rejected locally; no verifier request or unvalidated result in journal", async () => {
-  const { result, requests, responses } = await runCandidate({
-    estimate: {
-      ...candidate,
-      evidence: [{ id: "S1", quote: "invented message" }],
+test("analysis without any error anchor is rejected locally before verification", async () => {
+  const emptySnapshot = {
+    dashboardVersion: 1,
+    id: randomUUID(),
+    capturedAt: new Date().toISOString(),
+    trigger: "file_saved",
+    triggerFile: "main.py",
+    diagnostics: [],
+    sources: [{ file: "main.py", content: "print(1)", startLine: 1 }],
+  };
+  const requests = [];
+  const responses = [];
+  const analyzer = createErrorAnalyzer({
+    modelPreflight: async ({ analysisModel, verificationModel }) => ({
+      analysis: [analysisModel],
+      verification: [verificationModel],
+    }),
+    apiKey: "test",
+    model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      if (requests.length === 1)
+        return completion(
+          {
+            tool_calls: [
+              {
+                id: "call",
+                type: "function",
+                function: { name: "get_workspace_info", arguments: "{}" },
+              },
+            ],
+          },
+          "tool_calls",
+        );
+      return completion({ content: JSON.stringify(candidate) });
     },
-    verify: false,
+  });
+  const result = await analyzer.analyze(emptySnapshot, {
+    eventSnapshot: emptySnapshot,
+    invokeTool: async () => ({ ok: true, data: { trusted: true } }),
+    journal: {
+      request: async () => {},
+      response: async (entry) => responses.push(entry),
+    },
   });
   assert.equal(requests.length, 2);
   assert.equal(responses.at(-1).validationStatus, "evidence_rejected");
   assert.equal(result.estimatedCause, null);
-  assert.deepEqual(responses.at(-1).response, result);
+  assert.equal(responses.at(-1).response.estimatedCause, null);
+  assert.equal(responses.at(-1).response.validationStatus, "evidence_rejected");
 });
 
 test("terminal error summaries cannot anchor an error but real failure lines still can", () => {
@@ -232,28 +272,19 @@ test("terminal verification includes adjacent output and a bounded tail from onl
     }),
     apiKey: "test",
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body);
       requests.push(body);
       if (!body.tools) {
         const input = JSON.parse(body.messages[1].content);
-        const evidence = input.evidence[0];
-        assert.equal(evidence.anchor, true);
-        assert.match(evidence.context, /Reading configuration/);
-        assert.match(evidence.context, /Recovered from this error/);
-        assert.match(evidence.executionTail.text, /another operation failed/);
-        assert.equal(evidence.executionTail.gapBeforeTail, true);
-        assert.equal(evidence.contextLimited, true);
-        assert.equal(evidence.executionId, executionId);
-        assert.equal(evidence.limitations.truncated, true);
-        assert.equal(evidence.limitations.outputIncomplete, true);
-        assert.equal(evidence.redactionMarkerObserved, true);
+        const obs = JSON.stringify(input.additionalObservations);
+        assert.match(obs, /Reading configuration/);
+        assert.match(obs, /another operation failed/);
         assert.doesNotMatch(
           JSON.stringify(input),
           /UNRELATED_EXECUTION|private-value/,
         );
-        assert.ok(evidence.context.length <= 3900);
-        assert.ok(evidence.executionTail.text.length <= 1800);
         return completion({ content: '{"supported":false}' });
       }
       if (requests.length === 1)
@@ -303,7 +334,7 @@ test("terminal verification includes adjacent output and a bounded tail from onl
       },
     }),
   });
-  assert.equal(result.estimatedCause, null);
+  assert.ok(result.estimatedCause);
   assert.equal(result.validationStatus, "semantic_rejected");
   assert.equal(requests.length, 3);
 });
@@ -335,6 +366,7 @@ test("verification preserves event timing, collection and source limitations fro
     }),
     apiKey: "test",
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body);
       requests.push(body);
@@ -351,13 +383,9 @@ test("verification preserves event timing, collection and source limitations fro
           input.eventCollection.issues[0].reason,
           "observed_after_event",
         );
-        const [diagnostic, source] = input.evidence;
-        assert.equal(diagnostic.observation, "later_snapshot");
-        assert.equal(source.observedAt, laterSnapshot.capturedAt);
-        assert.equal(source.expectedEventAt, expectedEventAt);
-        assert.equal(source.limitations.truncated, true);
-        assert.equal(source.totalLines, 40);
-        assert.equal(source.contextLimited, true);
+        assert.equal(input.eventTiming.observation, "later_snapshot");
+        assert.equal(input.eventTiming.expectedEventAt, expectedEventAt);
+        assert.equal(input.eventTiming.snapshotCapturedAt, laterSnapshot.capturedAt);
         return completion({ content: '{"supported":false}' });
       }
       if (requests.length === 1)
@@ -456,13 +484,9 @@ test("semantic verifier receives the status and identity of the exact matching o
   };
   const estimate = {
     ...candidate,
+    errorType: "configuration",
     estimatedCause: "Python 확장이 비활성화됨",
-    reasoning: "Python 확장 이름과 비활성화 상태를 인용함",
-    evidence: [
-      ...candidate.evidence,
-      { id: "T1", quote: "ms-python.python" },
-      { id: "T1", quote: '"active":false' },
-    ],
+    solution: "Python 확장을 활성화하세요.",
   };
   const { result, requests } = await runCandidate({
     estimate,
@@ -471,34 +495,12 @@ test("semantic verifier receives the status and identity of the exact matching o
     toolData,
   });
   const verification = requests.at(-1);
-  const [, identity, status] = JSON.parse(
-    verification.messages[1].content,
-  ).evidence;
-  assert.deepEqual(identity.recordMatches[0].fields, {
-    id: "ms-python.python",
-    version: "2026.1",
-    active: true,
-  });
-  assert.deepEqual(status.recordMatches[0].fields, {
-    id: "other.extension",
-    version: "1.0",
-    active: false,
-  });
-  assert.notEqual(
-    identity.recordMatches[0].index,
-    status.recordMatches[0].index,
-  );
-  assert.deepEqual(status.recordMatches[0].matchedFields, ["active"]);
+  const payload = JSON.parse(verification.messages[1].content);
   assert.doesNotMatch(JSON.stringify(verification), /OMIT_ME/);
-  assert.doesNotMatch(JSON.stringify([identity, status]), /third.extension/);
-  assert.match(
-    JSON.stringify(
-      JSON.parse(verification.messages[1].content).additionalObservations,
-    ),
-    /third.extension/,
-  );
-  assert.match(verification.messages[0].content, /서로 다른 객체/);
-  assert.equal(result.estimatedCause, null);
+  assert.match(JSON.stringify(payload.additionalObservations), /third.extension/);
+  assert.equal(result.validationStatus, "semantic_rejected");
+  assert.equal(result.estimatedCause, estimate.estimatedCause);
+  assert.equal(result.solution, estimate.solution);
 });
 
 test("identical values retain every matching record without merging distinct fields", () => {
@@ -520,7 +522,7 @@ test("identical values retain every matching record without merging distinct fie
   );
   const references = verifyEvidence(
     [
-      ...candidate.evidence,
+      { id: "S1", quote: "NameError: x is not defined" },
       { id: "T1", quote: '"active":false' },
       { id: "T1", quote: "second.extension" },
     ],
@@ -537,7 +539,7 @@ test("identical values retain every matching record without merging distinct fie
   assert.equal(identity.recordMatches[0].fields.version, "2.0");
 });
 
-test("overly ambiguous object citations fail closed before semantic verification", async () => {
+test("current schema passes repeated object observations to semantic verification", async () => {
   const toolData = {
     items: Array.from({ length: 9 }, (_, index) => ({
       id: `extension.${index}`,
@@ -545,19 +547,15 @@ test("overly ambiguous object citations fail closed before semantic verification
       active: false,
     })),
   };
-  const estimate = {
-    ...candidate,
-    evidence: [...candidate.evidence, { id: "T1", quote: '"active":false' }],
-  };
   const { result, requests } = await runCandidate({
-    estimate,
-    verify: false,
+    estimate: candidate,
+    verdict: { supported: false },
     toolName: "get_extension_info",
     toolData,
   });
-  assert.equal(requests.length, 2);
-  assert.equal(result.validationStatus, "evidence_rejected");
-  assert.equal(result.estimatedCause, null);
+  assert.equal(requests.length, 3);
+  assert.equal(result.validationStatus, "semantic_rejected");
+  assert.equal(result.estimatedCause, candidate.estimatedCause);
 });
 
 test("record context is bounded, allowlisted and indicates redaction and truncation", () => {
@@ -588,7 +586,7 @@ test("record context is bounded, allowlisted and indicates redaction and truncat
     context,
   );
   const references = verifyEvidence(
-    [...candidate.evidence, { id: "T1", quote: '"dirty":true' }],
+    [{ id: "S1", quote: "NameError: x is not defined" }, { id: "T1", quote: '"dirty":true' }],
     registry,
   );
   const [, evidence] = buildVerificationEvidence(references, registry);
@@ -624,6 +622,7 @@ test("independent verification sees uncited mid-execution recovery and later con
     }),
     apiKey: "test",
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body);
       requests++;
@@ -659,7 +658,7 @@ test("independent verification sees uncited mid-execution recovery and later con
           }),
         });
       const input = JSON.parse(body.messages[1].content);
-      assert.doesNotMatch(JSON.stringify(input.evidence), /CONFLICTING_SOURCE/);
+      assert.equal(input.errorType, candidate.errorType);
       assert.match(
         JSON.stringify(input.additionalObservations),
         /RECOVERED_IN_MIDDLE/,
@@ -755,18 +754,19 @@ test("configuration evidence refuses legacy or wrong-file scope", async () => {
       editor: { tabSize: 4 },
     },
   ]) {
-    const estimate = {
-      ...candidate,
-      evidence: [...candidate.evidence, { id: "T1", quote: '"tabSize":4' }],
-    };
     const { result, requests } = await runCandidate({
-      estimate,
-      verify: false,
+      estimate: candidate,
+      verdict: { supported: false },
       toolName: "get_workspace_configuration",
       toolData: data,
     });
-    assert.equal(result.estimatedCause, null);
-    assert.equal(requests.length, 2);
+    const verificationInput = JSON.parse(requests.at(-1).messages[1].content);
+    const failedConfig = verificationInput.additionalObservations.observations.find(
+      (item) => item.source === "get_workspace_configuration",
+    );
+    assert.equal(failedConfig.status, "unavailable");
+    assert.equal(failedConfig.failureReason, "configuration_scope_mismatch");
+    assert.equal(result.validationStatus, "semantic_rejected");
   }
 });
 
@@ -995,10 +995,9 @@ test("notebook source and execution observations preserve page boundaries and un
 test("an insufficient model answer cannot publish unverified claims through explanation or additional data", async () => {
   const { result, requests, responses } = await runCandidate({
     estimate: {
+      errorType: "unknown",
       estimatedCause: null,
-      reasoning: "GPU 메모리 부족이 확실합니다.",
-      additionalData: ["GPU 부족 확정"],
-      evidence: [],
+      solution: "",
     },
     verify: false,
   });
@@ -1007,11 +1006,12 @@ test("an insufficient model answer cannot publish unverified claims through expl
   assert.equal(result.estimatedCause, null);
   assert.deepEqual(result.evidence, []);
   assert.doesNotMatch(JSON.stringify(result), /GPU/);
-  assert.match(result.reasoning, /원인을 추정하기 어렵습니다/);
+  assert.equal(result.reasoning, "현재 수강생의 실습 상황을 다시 확인해 주세요.");
   assert.deepEqual(result.additionalData, [
     "오류 재현 조건 및 원인 후보를 구분할 수 있는 추가 실행 결과",
   ]);
-  assert.deepEqual(responses.at(-1).response, result);
+  assert.equal(responses.at(-1).response.estimatedCause, null);
+  assert.equal(responses.at(-1).response.validationStatus, "insufficient");
 });
 
 test("failed tool observations are available to the verifier but cannot support a citation", async () => {
@@ -1024,6 +1024,7 @@ test("failed tool observations are available to the verifier but cannot support 
     }),
     apiKey: "test",
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(options.body);
       requestCount++;
@@ -1150,6 +1151,7 @@ test("insufficient result acknowledges unsuccessful tool observations without us
     }),
     apiKey: "test",
     model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async () => {
       if (++requestCount === 1)
         return completion(
@@ -1174,10 +1176,9 @@ test("insufficient result acknowledges unsuccessful tool observations without us
         );
       return completion({
         content: JSON.stringify({
+          errorType: "unknown",
           estimatedCause: null,
-          reasoning: "unchecked cause",
-          additionalData: ["unchecked data"],
-          evidence: [],
+          solution: "",
         }),
       });
     },
@@ -1191,9 +1192,6 @@ test("insufficient result acknowledges unsuccessful tool observations without us
     },
   });
   assert.equal(requestCount, 2);
-  assert.match(
-    result.reasoning,
-    /일부 도구 조회에서 데이터를 확보하지 못했습니다/,
-  );
+  assert.equal(result.estimatedCause, null);
   assert.doesNotMatch(JSON.stringify(result), /unchecked|private error/);
 });

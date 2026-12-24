@@ -94,9 +94,14 @@ test("authenticated student socket wakes for TA actions and closes on revocation
   const [local] = await setup(t);
   const client = makeClient(t, local);
   const student = { seatId: "online-1", clientId: randomUUID() };
-  const registration = await client.post("student/connect", student);
+  const registration = await client.post("student/connect", {
+    seatNumber: 1,
+    attendanceMode: "online",
+    chromeOwner: true,
+    clientId: student.clientId,
+  });
   assert.equal(registration.status, 200);
-  const { runId } = registration.data;
+  const { runId, sessionId } = registration.data;
   const headers = authHeaders("heartbeat", student, runId);
   const { socket, events } = connect(t, local, "/api/student/socket", headers);
   assert.equal((await waitForEvent(events, "wake")).adaptiveHeartbeat, true);
@@ -107,8 +112,6 @@ test("authenticated student socket wakes for TA actions and closes on revocation
     await waitForEvent(targetEvents, "wake", before);
   }
   await expectWake("ping", { seatId: student.seatId });
-  const heartbeat = await client.post("student/heartbeat", student);
-  assert.ok(heartbeat.data.pingId);
   const onsite = { seatId: "seat-1", clientId: randomUUID() };
   assert.equal((await client.post("student/connect", onsite)).status, 200);
   const onsiteEvents = connect(
@@ -137,7 +140,21 @@ test("authenticated student socket wakes for TA actions and closes on revocation
     id: question.data.question.id,
     text: "answer",
   });
-  await expectWake("screen-share/request", { seatId: student.seatId });
+  assert.equal(
+    (await client.post("student/chrome/screen-share/request", student)).status,
+    200,
+  );
+  const { events: snapEvents } = await (
+    await fetch(local + "/api/dashboard/snapshot")
+  ).json();
+  const seatSessionId = snapEvents
+    .find(({ event }) => event === "students")
+    .payload.find((seat) => seat.seatId === student.seatId).sessionId;
+  await expectWake("screen-share/request", {
+    seatId: student.seatId,
+    sessionId: seatSessionId,
+    accept: true,
+  });
   const closed = once(socket, "close", { signal: AbortSignal.timeout(2000) });
   const { events: stateEvents } = await (
     await fetch(local + "/api/dashboard/snapshot")

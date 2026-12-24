@@ -222,3 +222,17 @@ test("failed link does not block unrelated calls or prematurely acknowledge rest
   });
   assert.deepEqual(attempted, []);
 });
+
+test("capture labels remain independent of support completion", () => {
+  const run = { id: "run" };
+  const store = createHelpRequestStore(null, run);
+  const student = { seatId: "seat-1", clientId: "student", telemetrySessionId: "session" };
+  const call = store.create(student, null, 1, null, true);
+  const label = store.transition(call.id, "label", { errorType: "TypeError", captureNote: "비고" }, run.id, call.revision);
+  assert.equal(label.status, 200);
+  const started = store.transition(call.id, "start", {}, run.id, label.request.revision, () => true);
+  const completed = store.transition(call.id, "complete", {}, run.id, started.request.revision);
+  assert.equal(completed.request.errorType, "TypeError");
+  assert.equal(completed.request.captureNote, "비고");
+  assert.equal(store.transition(call.id, "label", { errorType: "", captureNote: "수정" }, run.id, completed.request.revision).status, 200);
+});

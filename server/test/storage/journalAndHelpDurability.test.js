@@ -133,3 +133,14 @@ test("capture link waits for persisted body and recovers arrival-before-request 
   assert.equal(journal[1].helpRequestId, request.id);
   assert.equal(journal[1].snapshotId, snapshot.id);
 });
+
+test("appendJsonRecord repairs externally corrupted tail even after a prior append in the same process", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "lct-journal-corrupt-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const filePath = join(root, "events.jsonl");
+  appendJsonRecord(filePath, { seq: 1 });
+  // 외부 프로세스 또는 비정상 종료로 마지막 줄이 손상된 상황 시뮬레이션
+  writeFileSync(filePath, '{"seq":1}\n{"seq":2,"broken":', "utf8");
+  appendJsonRecord(filePath, { seq: 3 });
+  assert.deepEqual(readJsonRecords(filePath), [{ seq: 1 }, { seq: 3 }]);
+});

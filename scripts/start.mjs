@@ -1,12 +1,18 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadServerConfig } from "../server/src/config.js";
 import { projectRoot, resolveNpmCli } from "./project-paths.mjs";
+import { installDevelopmentExtension } from "./dev-extension.mjs";
+import { prepareDevelopmentExtension } from "./prepare-dev-extension.mjs";
 import { chromeBuildEnvironment } from "./chrome-build.mjs";
+
+const require = createRequire(import.meta.url);
+const crossSpawn = require("cross-spawn");
 
 const isWindows = process.platform === "win32";
 const isDevelopment = process.argv.includes("--dev");
@@ -59,10 +65,25 @@ function shutdown(exitCode = 0) {
   }
 
   process.exitCode = exitCode;
+
+  // 정상 종료에 응답하지 않는 프로세스 그룹도 제한 시간 후 정리한다.
+  if (!isWindows && childProcesses.size > 0) {
+    const shutdownTimer = setTimeout(() => {
+      for (const childProcess of childProcesses) {
+        if (!childProcess.pid) continue;
+        try {
+          process.kill(-childProcess.pid, "SIGKILL");
+        } catch (error) {
+          if (error.code !== "ESRCH") console.error(error.message);
+        }
+      }
+    }, 2000);
+    shutdownTimer.unref();
+  }
 }
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.once(signal, () => shutdown());
+  process.on(signal, () => shutdown());
 }
 
 // 종료 시 함께 정리할 자식 프로세스를 등록한다.
@@ -72,13 +93,16 @@ function spawnManaged(
   env,
   executable = process.execPath,
   stdio = "inherit",
+  detached = true,
 ) {
   if (isStopping) throw new Error("Startup cancelled");
 
   const childProcess = spawn(executable, args, {
     cwd: resolve(projectRoot, directory),
     stdio,
-    detached: !isWindows,
+    // Windows의 일회성 명령은 부모 콘솔을 유지한다.
+    detached: detached && !isWindows,
+    windowsHide: true,
     env,
   });
   childProcesses.add(childProcess);
@@ -89,13 +113,22 @@ function spawnManaged(
 // 빌드처럼 완료를 기다리는 명령은 실패를 호출자에게 전달한다.
 function runCommand(args, directory, env) {
   return new Promise((resolvePromise, reject) => {
-    const childProcess = spawnManaged(args, directory, env);
+    const childProcess = spawnManaged(
+      args,
+      directory,
+      env,
+      process.execPath,
+      "inherit",
+      !isWindows,
+    );
     childProcess.once("error", reject);
     childProcess.once("close", (exitCode, signal) => {
       if (exitCode === 0) resolvePromise();
       else
         reject(
-          new Error(`${directory}: command failed (${signal ?? exitCode})`),
+          new Error(
+            `${directory}: ${args.slice(1).join(" ")} failed (${signal ?? exitCode})`,
+          ),
         );
     });
   });
@@ -186,6 +219,8 @@ async function startTunnel() {
     });
     for (const stream of [tunnel.stdout, tunnel.stderr])
       stream.on("data", (chunk) => {
+        // 정상 종료 과정의 터널 로그는 출력하지 않는다.
+        if (isStopping) return;
         process.stdout.write(chunk);
         output = (output + chunk.toString()).slice(-8192);
         const match = output.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
@@ -202,7 +237,11 @@ try {
   }
 
   const npmCliPath = resolveNpmCli();
-  loadServerConfig();
+  try {
+    loadServerConfig();
+  } catch (error) {
+    throw new Error(`${error.message}\nEdit server/.env before starting the server.`);
+  }
   await checkPort(3000);
   const launchToken = isDevelopment ? randomBytes(32).toString("hex") : "";
 
@@ -210,13 +249,17 @@ try {
   await runCommand([npmCliPath, "run", "build"], "dashboard");
 
   // 백엔드 서버 실행
-
-  startService([npmCliPath, "run", "start"], "server", {
-    env: {
-      ...process.env,
-      LCT_DEV_LAUNCH_TOKEN: launchToken,
+  // npm 중간 프로세스 없이 서버를 직접 실행한다.
+  startService(
+    ["--use-system-ca", "--env-file-if-exists=.env", "src/index.js"],
+    "server",
+    {
+      env: {
+        ...process.env,
+        LCT_DEV_LAUNCH_TOKEN: launchToken,
+      },
     },
-  });
+  );
 
   await waitForServiceReady("http://127.0.0.1:3000/api/health", true);
 
@@ -233,18 +276,41 @@ try {
   }
 
   // 양쪽 환경 모두 일반 Chrome에서 수동 로드할 동일한 경로에 빌드한다.
-  await runCommand(
-    [npmCliPath, "run", "build"],
-    "extension/chrome-extension",
-    chromeBuildEnvironment({ publicUrl, launchToken }),
-  );
-  console.log(
-    "Chrome extension: extension/chrome-extension/.output/chrome-mv3\n" +
-      "chrome://extensions: Developer mode → Load unpacked (or Reload)",
-  );
+  try {
+    await runCommand(
+      [npmCliPath, "run", "build"],
+      "extension/chrome-extension",
+      chromeBuildEnvironment({ publicUrl, launchToken }),
+    );
+    console.log(
+      "Chrome extension: extension/chrome-extension/.output/chrome-mv3\n" +
+        "chrome://extensions: Developer mode → Load unpacked (or Reload)",
+    );
+  } catch (error) {
+    if (!isStopping) console.error(`Chrome extension build failed: ${error.message}. Server remains running; rebuild the extension before use.`);
+  }
+
+  if (isDevelopment) {
+    const packagePath = resolve(
+      projectRoot,
+      "extension/vscode-extension",
+      "lecture-control-student.vsix",
+    );
+    await prepareDevelopmentExtension({
+      packageExtension: () => runCommand(
+        [npmCliPath, "run", "package", "--", "--out", packagePath],
+        "extension/vscode-extension",
+      ),
+      installExtension: () => {
+        if (isStopping) throw new Error("Startup cancelled");
+        return installDevelopmentExtension({ packagePath, spawnSync: crossSpawn.sync });
+      },
+      warn: (message) => { if (!isStopping) console.warn(message); },
+    });
+  }
 
   // Windows 기본 브라우저에서 개발 대시보드 열기
-  if (isDevelopment && isWindows) {
+  if (!isStopping && isDevelopment && isWindows) {
     spawn("rundll32.exe", [
       "url.dll,FileProtocolHandler",
       `${serverUrl}/dashboard/`,

@@ -80,7 +80,7 @@ async function loadSnapshotQueue(
                 0,
               );
               const match =
-                /^\{"dashboardVersion":1,"id":"[^"]+","capturedAt":"[^"]+","trigger":"([^"]+)","hasError":(true|false)/.exec(
+                /^\{"dashboardVersion":1,(?:"environment":\{[^}]*\},)?"id":"[^"]+","capturedAt":"[^"]+","trigger":"([^"]+)","hasError":(true|false)/.exec(
                   header.toString("utf8", 0, bytesRead),
                 );
               if (match)

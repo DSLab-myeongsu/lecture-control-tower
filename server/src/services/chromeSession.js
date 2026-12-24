@@ -10,6 +10,7 @@ export const chromeActions = new Set([
   "chrome/screen-share/dismiss",
   "chrome/screen-share/start",
   "chrome/screen-share/signal",
+  "chrome/screen-share/frame",
   "chrome/screen-share/stop",
   "chrome/screen-share/cancel",
   "chrome/signal",

@@ -212,7 +212,7 @@ test("server dev command does not restart a live lecture on source file saves", 
   const { scripts } = JSON.parse(requireFile("package.json"));
   assert.ok(!scripts.start.includes("--watch"));
   const launcher = requireFile("../scripts/start.mjs");
-  assert.match(launcher, /\[npmCliPath, "run", "start"\],\s*"server"/);
+  assert.match(launcher, /\["--use-system-ca", "--env-file-if-exists=\.env", "src\/index\.js"\],\s*"server"/);
 });
 
 function requireFile(relativePath) {

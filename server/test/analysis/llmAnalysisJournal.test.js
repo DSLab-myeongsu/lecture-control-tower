@@ -49,18 +49,20 @@ test("HTTP analysis caches the result and retains only business logs, not raw AI
     }),
     apiKey,
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async (_url, options) => {
       calls++;
       requests.push(options.body);
       return new Response(
         JSON.stringify({
           model: "test/model",
+          verificationModel: "openai/gpt-5.4",
           choices: [
             {
               message: {
                 content: JSON.stringify({
                   estimatedCause: "analysis result",
-                  reasoning: "evidence",
+                  solution: "evidence",
                   additionalData: [],
                 }),
               },

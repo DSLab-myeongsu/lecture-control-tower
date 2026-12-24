@@ -23,6 +23,8 @@ function revokeAnalysisConsent(student) {
   for (const snapshot of student.analysisEventReferences?.values() ?? [])
     snapshot.aiAllowedAtCapture = false;
   student.aiResults?.clear();
+  student.diagnosisHistory?.clear();
+  student.pendingDiagnosisSnapshots?.clear();
 }
 
 import {
@@ -105,7 +107,23 @@ export function createSessionActions({
     }
     try {
       if (actionKey === "dashboard/attachment") {
-        const image = attachments.get(readBody().id);
+        const {
+          id,
+          path: attachmentPath = null,
+          runId = null,
+          lectureName = null,
+        } = readBody();
+        const targetRunDirectory =
+          runId || lectureName
+            ? activityLogs.getRunDirectory?.(runId, lectureName) ?? null
+            : activityLogs.runDirectory;
+        if ((runId || lectureName) && !targetRunDirectory) {
+          return reply(404, { error: "저장된 실행 기록을 찾을 수 없어요." });
+        }
+        const image = attachments.get(id, {
+          path: attachmentPath,
+          runDirectory: targetRunDirectory,
+        });
         return image
           ? reply(200, { image })
           : reply(404, { error: "화면이 만료되었거나 이미 처리됐어요." });
@@ -120,20 +138,15 @@ export function createSessionActions({
         const student = students.get(seatId);
         if (!student || student.clientId !== clientId)
           return reply(404, { error: "Session not found" });
-        const online = seatId.startsWith("online-");
         if (action === "questions/list")
           return reply(200, {
-            questions: onlineQuestions
-              .forStudent(student)
-              .filter((question) => online || question.kind === "professor"),
+            questions: onlineQuestions.forStudent(student),
           });
         if (kind !== undefined && !["question", "professor"].includes(kind))
           return reply(400, { error: "Invalid question kind" });
-        if (!online && kind !== "professor")
-          return reply(403, { error: "온라인 수강생 전용 기능입니다." });
-        if (image && (!online || kind !== "question"))
+        if (image && kind !== "question")
           return reply(403, {
-            error: "온라인 실습 질문에만 화면을 첨부할 수 있습니다.",
+            error: "조교에게 보내는 질문에만 화면을 첨부할 수 있습니다.",
           });
         if (image) {
           const error = attachments.validate(image);
@@ -146,11 +159,22 @@ export function createSessionActions({
           requestId ?? connectId,
           { kind, attached: Boolean(image) },
         );
-        if (!result.error && image && !result.question.answeredAt)
-          attachments.save(result.question.id, image);
+        let questionAttachmentPath = null;
+        if (!result.error && image && !result.question.answeredAt) {
+          questionAttachmentPath = attachments.save(result.question.id, image, {
+            category: "questions",
+            persist: true,
+          });
+        }
         if (result.error) return reply(result.status, { error: result.error });
         if (result.question.runId === activityLogs.run.id) {
-          activityLogs.recordQuestion(result.question);
+          activityLogs.recordQuestion(result.question, {
+            attachmentPath:
+              questionAttachmentPath ??
+              (result.question.attached
+                ? attachments.getPath?.(result.question.id, "questions") ?? null
+                : null),
+          });
           broadcastActivityLogs();
         }
         notify("online-question-changed", result.question);
@@ -181,6 +205,7 @@ export function createSessionActions({
           candidates,
           iceComplete,
           offerSdp,
+          relayRequested,
         } = readBody(131072);
         if (
           connectionId !== undefined &&
@@ -228,19 +253,29 @@ export function createSessionActions({
               error: status === 429 ? "Too many viewers" : "Viewer closed",
             });
         }
+        const now = Date.now();
+        const relayViewers = (share.relayViewers ??= new Map());
+        for (const [id, expiresAt] of relayViewers)
+          if (expiresAt <= now) relayViewers.delete(id);
+        if (relayRequested === true) relayViewers.set(viewerKey, now + 25_000);
+        else if (relayRequested === false) relayViewers.delete(viewerKey);
         const viewer = viewers.get(viewerKey);
         if (viewer) {
-          viewer.updatedAt = Date.now();
+          viewer.updatedAt = now;
+          if (relayRequested !== undefined)
+            viewer.relayRequested = relayRequested === true;
           if (viewer.trickle && offerSdp === viewer.offer.sdp) {
             mergeIceCandidates(viewer.offerCandidates, candidates);
             if (iceComplete === true) viewer.offerIceComplete = true;
           }
         }
+        const frameAt = share.frameUpdatedAt ?? share.updatedAt ?? 0;
         return reply(200, {
           shareId: share.id,
           answer: viewer?.answer ?? null,
           viewerRegistered: !!viewer,
           trickle: share.trickle === true,
+          relayActive: Boolean(share.frame && Date.now() - frameAt <= 15000),
           ...(viewer?.trickle
             ? {
                 answerCandidates: viewer.answerCandidates,
@@ -279,36 +314,24 @@ export function createSessionActions({
           wakeStudent(student);
           return reply(200, { ok: true });
         }
-        if (cancel) {
-          const studentRequested =
-            student.screenShareRequestState === "student_pending";
+        if (cancel === true) {
+          if (
+            sessionId !== student.telemetrySessionId ||
+            student.screenShareRequestState !== "student_pending" ||
+            student.screenShareRequestExpiresAt <= Date.now()
+          )
+            return reply(409, { error: "화면 공유 요청이 만료되었습니다." });
           student.screenShareInvite = null;
           student.acceptedScreenShareInvite = null;
-          student.screenShareRequestState = studentRequested
-            ? "declined"
-            : "cancelled";
+          student.screenShareRequestState = "declined";
           student.screenShareRequestExpiresAt = null;
           broadcastStudents();
           wakeStudent(student);
           return reply(200, { ok: true });
         }
-        if (student.screenShare)
-          return reply(409, { error: "이미 화면을 공유하고 있습니다." });
-        if (
-          ["pending", "accepted", "student_pending"].includes(
-            student.screenShareRequestState,
-          ) &&
-          student.screenShareRequestExpiresAt > Date.now()
-        )
-          return reply(200, { ok: true });
-        student.acceptedScreenShareInvite = null;
-        student.screenShareInvite = randomUUID();
-        student.screenShareRequestExpiresAt = Date.now() + 120000;
-        student.screenShareRequestState = "pending";
-        broadcastStudents();
-        wakeStudent(student);
-
-        return reply(200, { ok: true });
+        return reply(403, {
+          error: "화면 공유 요청은 수강생의 플로팅 UI에서만 가능합니다.",
+        });
       }
       if (actionKey.startsWith("student/screen-share/")) {
         if (!secureStudent)
@@ -471,7 +494,16 @@ export function createSessionActions({
               if (entry.iceComplete === true) viewer.answerIceComplete = true;
             }
           }
+          const now = Date.now();
+          const relayViewers = (share.relayViewers ??= new Map());
+          for (const [id, expiresAt] of relayViewers)
+            if (expiresAt <= now) relayViewers.delete(id);
           return reply(200, {
+            relayRequested:
+              relayViewers.size > 0 ||
+              [...viewers.values()].some(
+                (viewer) => viewer.relayRequested === true,
+              ),
             viewers: [...viewers].map(([viewerId, viewer]) => ({
               viewerId,
               offer: viewer.offer,
@@ -503,9 +535,12 @@ export function createSessionActions({
           frame.at(-1) !== 217
         )
           return reply(400, { error: "Invalid frame" });
-        if (!share.frame || Date.now() - share.updatedAt >= 150) {
+        const now = Date.now();
+        const lastFrameAt = share.frameUpdatedAt ?? 0;
+        share.updatedAt = now;
+        if (!share.frame || now - lastFrameAt >= 150) {
           share.frame = frame;
-          share.updatedAt = Date.now();
+          share.frameUpdatedAt = now;
           screenFrame(seatId, share);
         }
         return reply(200, { ok: true });
@@ -890,11 +925,6 @@ export function createSessionActions({
           student.seenWorkIds = student.workSyncById;
           student.seatNumber =
             seatLayout.numberFor(seatId) ?? student.seatNumber;
-          if (workSnapshots.length)
-            log("info", "work_snapshot_received", {
-              seatId,
-              snapshotCount: workSnapshots.length,
-            });
           for (const input of workSnapshots.slice(0, 2)) {
             stage = "normalize_snapshot";
             const validation = normalizedWork
@@ -962,8 +992,8 @@ export function createSessionActions({
                 liveWorkspaceRevision,
                 hasCompleteProject: Boolean(
                   item.projectTruncated !== true &&
-                    item.projectUnchanged !== true &&
-                    (item.projectFiles?.length || item.projectFileCount > 0),
+                  item.projectUnchanged !== true &&
+                  (item.projectFiles?.length || item.projectFileCount > 0),
                 ),
               };
               // 실시간 동기화는 최근 20건의 화면 이력과 분리한다. 본문은 기존 저장소를 재사용한다.
@@ -1114,10 +1144,16 @@ export function createSessionActions({
           requestCapture(student, helpRequest.captureSnapshotId);
           wakeStudent(student);
         }
-        if (!existingRequest && image) attachments.save(helpRequest.id, image);
+        if (!existingRequest && image) {
+          attachments.save(helpRequest.id, image, {
+            retain: true,
+            category: "help",
+            persist: false,
+          });
+        }
         // 호출 통지는 작업 로그의 비동기 저장 완료를 기다리지 않는다.
         if (!existingRequest) {
-          void analyzeHelp(student);
+          void analyzeHelp(student, helpRequest);
           void helpRequests.flushLinks(
             telemetryStore.writePendingHelpLink,
             (error) =>
@@ -1145,7 +1181,7 @@ export function createSessionActions({
         });
       }
       if (
-        ["start", "requeue", "complete", "record"].some(
+        ["start", "requeue", "complete", "record", "label"].some(
           (action) => actionKey === `dashboard/help-requests/${action}`,
         )
       ) {
@@ -1156,9 +1192,12 @@ export function createSessionActions({
           errorRelated = null,
           reason = "",
           notes = "",
+          errorType = "",
+          captureNote = "",
         } = readBody();
         const action = actionKey.split("/").at(-1);
         if (
+          (action === "label" && (typeof errorType !== "string" || typeof captureNote !== "string" || errorType.length > 300 || captureNote.length > 1000)) ||
           typeof id !== "string" ||
           typeof runId !== "string" ||
           (expectedRevision !== undefined &&
@@ -1180,7 +1219,7 @@ export function createSessionActions({
           action,
           ["complete", "record"].includes(action)
             ? { errorRelated, reason: reason.trim(), notes: notes.trim() }
-            : {},
+            : action === "label" ? { errorType: errorType.trim(), captureNote: captureNote.trim() } : {},
           runId,
           expectedRevision,
           (request) => {
@@ -1197,9 +1236,25 @@ export function createSessionActions({
             error: result.error,
             ...(result.code ? { code: result.code } : {}),
           });
+        if (action === "complete" || action === "record") {
+          // 미라벨 호출 이미지가 volatileBytes에 영구 누적되지 않도록 지원 완료 시 디스크·LRU 캐시로 전환한다.
+          if (action === "complete" && result.request.attached) {
+            attachments.persist?.(result.request.id, "help");
+          }
+          activityLogs.recordHelpCompleted(result.request);
+          broadcastActivityLogs();
+        } else if (
+          action === "label" &&
+          (result.request.errorType || result.request.captureNote)
+        ) {
+          const attachmentPath = result.request.attached
+            ? attachments.persist?.(result.request.id, "help") ?? null
+            : null;
+          activityLogs.recordHelpCapture(result.request, { attachmentPath });
+          broadcastActivityLogs();
+        }
         broadcastHelpRequests();
         broadcastStudents();
-        if (action === "complete") attachments?.remove(id);
         wakeStudent(students.get(result.request.seatId));
         const logsChanged = flushHelpActivity();
         // 이전 실행의 기록은 별도 조회이므로 로그 장애 중에도 화면을 갱신할 수 있게 한다.
@@ -1212,6 +1267,7 @@ export function createSessionActions({
             requeue: "help_requeued",
             complete: "help_completed",
             record: "help_record_updated",
+            label: "help_capture_labeled",
           }[action],
           {
             runId,

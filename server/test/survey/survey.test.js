@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { DatabaseSync } from "node:sqlite";
 import { handleSurvey } from "../../src/survey/app.js";
 import { COURSES, evaluationQuestions } from "../../src/survey/questions.js";
 
 function fixture(context) {
   const directory = mkdtempSync(join(tmpdir(), "lct-survey-node-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
-  const database = join(directory, "responses.sqlite3");
+  const database = join(directory, "responses.jsonl");
   const course = COURSES[0];
   function request(
     path,
@@ -81,21 +80,20 @@ test("survey routes, styles and seat prefill remain unchanged", (context) => {
   }
 });
 
-test("legacy SQLite responses remain readable; submission retry and reset preserve policy", (context) => {
+test("JSONL responses remain readable; submission retry and reset preserve policy", (context) => {
   const { database, request, course } = fixture(context);
-  const oldDb = new DatabaseSync(database);
-  oldDb.exec(
-    "CREATE TABLE responses (submission_id TEXT PRIMARY KEY NOT NULL, course TEXT NOT NULL, submitted_at TEXT NOT NULL, answers TEXT NOT NULL)",
+  const responsesFile = database.replace(/\.jsonl$/, ".responses.jsonl");
+  writeFileSync(
+    responsesFile,
+    JSON.stringify({
+      submissionId: "legacy",
+      course: course.slug,
+      submittedAt: "2026-01-01T12:00:00+09:00",
+      surveyRound: "1",
+      answers: { seat: "77", pace: "기존 응답" },
+    }) + "\n",
+    "utf8",
   );
-  oldDb
-    .prepare("INSERT INTO responses VALUES (?,?,?,?)")
-    .run(
-      "legacy",
-      course.slug,
-      "2026-01-01T12:00:00+09:00",
-      JSON.stringify({ seat: "77", pace: "기존 응답" }),
-    );
-  oldDb.close();
   assert.match(
     request("/admin/" + course.slug + "/csv", { admin: true }).body.toString(),
     /77/,

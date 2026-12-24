@@ -6,6 +6,7 @@ import {
   LifeBuoy,
   Lock,
   Globe,
+  MonitorUp,
 } from "lucide-react";
 import type { Seat, StudentStatus } from "../../../shared/types/dashboard";
 import {
@@ -42,6 +43,9 @@ export default function SeatCard({
   const isSupporting = helpStatus === "in_progress";
   const hasError = !!studentStatus?.hasError;
   const isConnected = !!studentStatus?.isConnected;
+  const hasScreenShareRequest =
+    statusKnown && !isEditing && isConnected &&
+    studentStatus?.screenShareRequestState === "student_pending";
 
   const isRecovering = Boolean(studentStatus?.isRecovering);
   const isProtected = isSeatProtected(studentStatus);
@@ -61,8 +65,7 @@ export default function SeatCard({
         connectionLabel,
         isSupporting && "지원 중",
         hasHelpRequest && "조교 호출",
-        studentStatus?.screenShareRequestState === "student_pending" &&
-          "화면 공유 요청",
+        hasScreenShareRequest && "화면 공유 요청",
         hasError && "오류 발생",
       ]
         .filter(Boolean)
@@ -70,13 +73,18 @@ export default function SeatCard({
   return (
     <button
       type="button"
-      className={`lct-seat ${isOnline ? `online-seat ${!statusKnown ? "" : isConnected ? "online-connected" : "online-disconnected"}` : ""} ${tone} ${isEditing && isOnline && isProtected ? "protected" : ""} ${isSelected ? "selected" : ""} ${isEditing ? "editable" : ""}`}
+      className={`lct-seat ${isOnline ? `online-seat ${!statusKnown ? "" : isConnected ? "online-connected" : "online-disconnected"}` : ""} ${tone} ${hasScreenShareRequest ? "share-pending" : ""} ${isEditing && isOnline && isProtected ? "protected" : ""} ${isSelected ? "selected" : ""} ${isEditing ? "editable" : ""}`}
       title={`${seat.label} · ${statusLabel}${isEditing && statusKnown ? (isProtected ? " · 번호 유지 · 이동·삭제 불가" : " · 클릭: 삭제 · 오른쪽 클릭: 선택 · 드래그: 이동") : ""}`}
       aria-label={`${seat.label}, ${statusLabel}`}
       aria-pressed={isSelected}
       disabled={disabled}
       onClick={onSelect}
     >
+      {hasScreenShareRequest && (
+        <span className="lct-seat-share-notification" title="화면 공유 요청">
+          <MonitorUp size={12} aria-hidden="true" />
+        </span>
+      )}
       <SeatIcon size={22} aria-hidden="true" />
       <strong>{seat.label}</strong>
       <span className="lct-seat-indicators">
@@ -98,12 +106,6 @@ export default function SeatCard({
                 <LifeBuoy size={11} aria-hidden="true" /> 지원 중
               </span>
             )}
-            {studentStatus?.screenShareRequestState === "student_pending" &&
-              isConnected && (
-                <span className="lct-seat-help-label">
-                  <Bell size={11} aria-hidden="true" /> 화면 공유 요청
-                </span>
-              )}
             {hasHelpRequest && (
               <span className="lct-seat-help-label">
                 <Bell size={11} aria-hidden="true" /> 호출

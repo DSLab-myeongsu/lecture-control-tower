@@ -1,4 +1,10 @@
-import { setText, setAttribute, createQuestionList } from "./popupView.js";
+import {
+  setText,
+  setAttribute,
+  createQuestionList,
+  editorConsentNote,
+  renderSurveyConsents,
+} from "./popupView.js";
 import { hostPermission } from "./protocol.js";
 import { STUDENT_SERVER_URL } from "./server-config.js";
 if (window.parent !== window) document.body.classList.add("embedded");
@@ -8,6 +14,8 @@ let refreshInProgress = false;
 let actionRevision = 0;
 let captureInProgress = false;
 let activeHelpId = null;
+let helpCaptureConsent;
+let editorConsent;
 let connected = false;
 let previousConnectionText;
 const renderQuestions = createQuestionList(document, element("questions"));
@@ -20,6 +28,7 @@ let composeKind = "question";
 let surveyState = {
   surveyAvailable: false,
   surveyCompleted: false,
+  surveySkipped: false,
   postSurveyAvailable: false,
   postSurveyCompleted: false,
   registrationPending: false,
@@ -33,7 +42,13 @@ function syncExpandedModal(forceExpanded) {
   if (window.parent !== window)
     window.parent.postMessage({ questionsExpanded: expanded }, "*");
 }
+function setHelpExpanded(expanded) {
+  document.body.classList.toggle("help-expanded", expanded);
+  if (window.parent !== window)
+    window.parent.postMessage({ helpExpanded: expanded }, "*");
+}
 function closeAllModals() {
+  setHelpExpanded(false);
   if (questionsDialog.open) questionsDialog.close();
   if (composeDialog.open) composeDialog.close();
 }
@@ -47,12 +62,21 @@ function syncDisabledControls() {
   setDisabled(instructorOption, Boolean(surveyState.registrationPending));
   setDisabled(element("survey-open"), Boolean(surveyState.surveyCompleted));
   setDisabled(
+    element("survey-skip"),
+    surveyState.surveyCompleted || surveyState.surveySkipped,
+  );
+  setDisabled(
+    element("survey-next"),
+    !surveyState.surveyCompleted && !surveyState.surveySkipped,
+  );
+  setDisabled(
     element("pre-survey-open"),
     !surveyState.surveyAvailable || Boolean(surveyState.surveyCompleted),
   );
   setDisabled(
     element("post-survey-open"),
-    !surveyState.postSurveyAvailable || Boolean(surveyState.postSurveyCompleted),
+    !surveyState.postSurveyAvailable ||
+      Boolean(surveyState.postSurveyCompleted),
   );
 }
 function resetDialogPosition(dialog) {
@@ -135,6 +159,9 @@ function openComposeModal(kind) {
   );
   element("compose-text").value = sourceInput.value;
   element("compose-text").required = isProfessor || !capturedImage;
+  element("compose-capture").hidden = isProfessor;
+  element("compose-remove-capture").hidden = isProfessor || !capturedImage;
+  element("compose-capture-status").hidden = true;
   const preview = element("compose-capture-preview");
   if (!isProfessor && capturedImage) {
     preview.src = capturedImage;
@@ -174,10 +201,16 @@ element("compose-text").addEventListener("input", () => {
   syncComposeCount();
 });
 window.addEventListener("message", (event) => {
-  if (event.source === window.parent && event.data?.closeModal === true)
+  if (event.source !== window.parent) return;
+  if (event.data?.closeModal === true) closeAllModals();
+  if (event.data?.closeHelp === true) setHelpExpanded(false);
+  if (event.data?.showHelp === true && !element("onsite").hidden && !element("connected").hidden) {
     closeAllModals();
+    if (helpCaptureConsent !== true && !activeHelpId) setHelpExpanded(true);
+    element("onsite").scrollIntoView({ block: "nearest" });
+    element(helpCaptureConsent === true ? "help" : "help-capture-checkbox").focus();
+  }
 });
-
 
 function showMessage(message, source = "action") {
   setText(element("message"), message);
@@ -190,6 +223,7 @@ function clearCapture() {
   element("capture-preview").hidden = true;
   element("remove-capture").hidden = true;
   if (composeKind === "question") {
+    element("compose-remove-capture").hidden = true;
     element("compose-text").required = true;
     element("compose-capture-preview").removeAttribute("src");
     element("compose-capture-preview").hidden = true;
@@ -210,10 +244,22 @@ for (const option of document.querySelectorAll('input[name="mode"]'))
   option.addEventListener("change", updateJoinMode);
 function render(data) {
   const instructor = data.connected && data.role === "instructor";
+  if (window.parent !== window) {
+    window.parent.postMessage({ quickHelp: {
+      available: Boolean(data.connected && !instructor && !data.online && !data.surveyPending && !data.disconnectPending && data.state),
+      active: Boolean(data.state?.activeHelpRequestId),
+      requestId: data.state?.activeHelpRequestId,
+      captureAllowed: data.helpCaptureConsent === true,
+    } }, "*");
+  }
   element("instructor").hidden = !instructor;
   if (instructor) {
     // 강사는 좌석·설문·수강생 기능 없이 읽기 전용 화면만 사용
     connected = false;
+    helpCaptureConsent = undefined;
+    element("help-capture-checkbox").checked = false;
+    editorConsent = undefined;
+    element("help-capture-consent").hidden = true;
     for (const id of ["join", "survey", "connected"]) element(id).hidden = true;
     element("connection-actions").hidden = false;
     element("restore-permission").hidden = !data.permissionRequired;
@@ -240,6 +286,7 @@ function render(data) {
   surveyState = {
     surveyAvailable: Boolean(data.surveyAvailable),
     surveyCompleted: Boolean(data.surveyCompleted),
+    surveySkipped: Boolean(data.surveySkipped),
     postSurveyAvailable: Boolean(data.postSurveyAvailable),
     postSurveyCompleted: Boolean(data.postSurveyCompleted),
     registrationPending: Boolean(data.registrationPending),
@@ -252,6 +299,12 @@ function render(data) {
     document.querySelector('input[name="mode"][value="onsite"]').checked = true;
   updateJoinMode();
   connected = data.connected;
+  helpCaptureConsent = data.helpCaptureConsent;
+  editorConsent = data.editorConsent;
+  if (!connected) {
+    element("help-capture-consent").hidden = true;
+    element("help-capture-checkbox").checked = false;
+  }
   const disconnectPending = data.disconnectPending === true;
   element("join").hidden = connected || disconnectPending;
   element("cancel-registration").hidden = !data.registrationPending;
@@ -261,6 +314,10 @@ function render(data) {
     element("survey-open"),
     data.surveyCompleted ? "설문조사 참여 완료" : "설문조사 참여",
   );
+  setText(
+    element("survey-skip"),
+    data.surveySkipped ? "건너뛰기 선택 완료" : "건너뛰기",
+  );
   const showSurveyPanel =
     Boolean(data.surveyAvailable) || Boolean(data.postSurveyAvailable);
   element("survey-panel").hidden = !showSurveyPanel;
@@ -268,7 +325,9 @@ function render(data) {
   element("post-survey-open").hidden = !data.postSurveyAvailable;
   setText(
     element("pre-survey-open"),
-    data.surveyCompleted ? "강의 전 설문조사 참여 완료" : "강의 전 설문조사 참여",
+    data.surveyCompleted
+      ? "강의 전 설문조사 참여 완료"
+      : "강의 전 설문조사 참여",
   );
   setText(
     element("post-survey-open"),
@@ -318,18 +377,45 @@ function render(data) {
   if (!connected) {
     element("editor-consent").hidden = true;
     element("editor-consent").reset();
+    setText(element("editor-consent-error"), "");
     previouslyLinked = false;
+    for (const id of [
+      "survey-share-consent",
+      "survey-ai-consent",
+      "survey-capture-consent",
+    ])
+      element(id).checked = false;
     clearCapture();
     closeAllModals();
     renderQuestions.reset();
     activeHelpId = null;
     return;
   }
+  renderSurveyConsents(document, editorConsent, helpCaptureConsent);
   if (statePending) return;
-  if (data.state.editorConnected) {
-    previouslyLinked = true;
-    element("editor-consent").hidden = true;
+  // 미동의 항목은 각 기능 영역에서 표시하고 입력 상태를 유지한다.
+  const workSharingAllowed = editorConsent?.workSharingAllowed === true;
+  const aiAnalysisAllowed = editorConsent?.aiAnalysisAllowed === true;
+  for (const [id, accepted] of [
+    ["share-consent", workSharingAllowed],
+    ["ai-consent", aiAnalysisAllowed],
+  ]) {
+    const checkbox = element(id);
+    checkbox.closest("label").hidden = accepted;
+    if (accepted) checkbox.checked = true;
   }
+  setText(
+    element("editor-consent-note"),
+    editorConsentNote(workSharingAllowed, aiAnalysisAllowed),
+  );
+  if (data.state.editorConnected) previouslyLinked = true;
+  element("editor-consent").hidden = workSharingAllowed && aiAnalysisAllowed;
+  setText(
+    element("editor-consent").querySelector('button[type="submit"]'),
+    previouslyLinked || data.state.editorPreviouslyConnected
+      ? "동의 및 재연결"
+      : "동의 및 연결",
+  );
   setText(
     element("editor-ticket"),
     previouslyLinked || data.state.editorPreviouslyConnected
@@ -345,9 +431,7 @@ function render(data) {
         ? "화면 공유 중"
         : shareState === "accepted"
           ? "화면 선택 및 공유 시작"
-          : shareState === "pending"
-            ? "화면 공유 요청 수락"
-            : "실시간 화면 공유 요청",
+          : "실시간 화면 공유 요청",
   );
   setText(
     element("screen-status"),
@@ -355,13 +439,11 @@ function render(data) {
       ? "조교의 수락을 기다리는 중입니다."
       : shareState === "accepted"
         ? "조교가 요청을 수락했습니다. 화면을 선택하세요."
-        : shareState === "pending"
-          ? "조교의 화면 공유 요청이 도착했습니다."
-          : shareState === "declined"
-            ? "화면 공유 요청이 거절되었습니다."
-            : shareState === "active"
-              ? "화면 공유 중"
-              : "",
+        : shareState === "declined"
+          ? "화면 공유 요청이 거절되었습니다."
+          : shareState === "active"
+            ? "화면 공유 중"
+            : "",
   );
   for (const button of document.querySelectorAll("[data-signal]")) {
     setAttribute(
@@ -373,12 +455,18 @@ function render(data) {
   element("editor-link").hidden = data.state.editorLinkAvailable !== true;
   element("editor-ticket").hidden =
     data.state.editorConnected === true || !element("editor-consent").hidden;
+  setAttribute(
+    element("editor-status"),
+    "data-connected",
+    String(data.state.editorConnected === true),
+  );
   setText(
     element("editor-status"),
     data.state.editorConnected ? "연동됨" : "미연동",
   );
   element("onsite").hidden = data.online;
   element("online").hidden = !data.online;
+  if (data.online || data.surveyPending || data.disconnectPending) setHelpExpanded(false);
   activeHelpId = data.state.activeHelpRequestId;
   const status = data.state.helpRequestStatus;
   const helpStatusText =
@@ -387,15 +475,28 @@ function render(data) {
       : status === "in_progress"
         ? "조교 지원 중"
         : "지원 요청 없음";
+  setAttribute(
+    element("help-status"),
+    "data-status",
+    status === "pending" || status === "in_progress" ? status : "idle",
+  );
   setText(element("help-status"), helpStatusText);
+  element("help-capture-consent").hidden =
+    Boolean(activeHelpId) || helpCaptureConsent === true;
   element("help").hidden = Boolean(activeHelpId);
   element("cancel").hidden = !activeHelpId;
   renderQuestions(data.questions);
   const unread = data.unreadReplyCount || 0;
   const questionsButton = element("open-questions");
-  setText(questionsButton, unread ? `질의응답 (${Math.min(unread, 99)}${unread > 99 ? "+" : ""})` : "질의응답");
+  setText(
+    questionsButton,
+    unread
+      ? `질의응답 (${Math.min(unread, 99)}${unread > 99 ? "+" : ""})`
+      : "질의응답",
+  );
   questionsButton.classList.toggle("has-unread", unread > 0);
-  if (unread && questionsDialog.open && !busy) queueMicrotask(() => void run({ type: "questions-read" }));
+  if (unread && questionsDialog.open && !busy)
+    queueMicrotask(() => void run({ type: "questions-read" }));
 }
 async function run(message, onSuccess) {
   const isBackgroundRefresh = message.type === "state";
@@ -420,6 +521,17 @@ async function run(message, onSuccess) {
       showMessage(response.result.warning, "refresh");
     else if (!isBackgroundRefresh || messageSource === "refresh")
       showMessage("");
+    if (message.type === "editor-ticket" && response.result.editorUri) {
+      if (response.result.editorExpiresAt <= Date.now())
+        throw Error("VS Code 연동 티켓이 만료되었습니다. 다시 연결하세요.");
+      // 현재 확장 화면에서 외부 프로토콜을 실행하며 별도 탭을 생성하지 않는다.
+      const editorLink = document.createElement("a");
+      editorLink.href = response.result.editorUri;
+      editorLink.rel = "noreferrer";
+      document.body.append(editorLink);
+      editorLink.click();
+      editorLink.remove();
+    }
     onSuccess?.(response.result);
   } catch (error) {
     if (!isBackgroundRefresh || requestRevision === actionRevision) {
@@ -477,37 +589,54 @@ element("cancel-registration").onclick = async () => {
     showMessage(error.message);
   }
 };
-element("editor-ticket").onclick = () => {
-  element("editor-consent").reset();
-  element("editor-consent").hidden = false;
-  element("editor-ticket").hidden = true;
-};
-element("cancel-consent").onclick = () => {
-  element("editor-consent").hidden = true;
-  element("editor-ticket").hidden = false;
-};
+element("editor-ticket").onclick = () => void run({ type: "editor-ticket" });
+element("editor-consent").addEventListener("change", () => {
+  setText(element("editor-consent-error"), "");
+});
 element("editor-consent").addEventListener("submit", (event) => {
   event.preventDefault();
   if (!element("share-consent").checked) {
-    showMessage("VS Code 연결에는 실습 정보 공유 동의가 필요합니다.");
+    // 필수 동의가 누락되면 연결 요청 없이 버튼 바로 위에 안내한다.
+    setText(
+      element("editor-consent-error"),
+      element("ai-consent").checked
+        ? "외부 AI 분석만 허용한 상태에서는 VS Code를 연동할 수 없습니다. VS Code 실습 정보 공유에 동의해 주세요."
+        : "VS Code 연동을 위해 실습 정보 공유에 동의해 주세요.",
+    );
     return;
   }
-  void run(
-    {
-      type: "editor-ticket",
-      workSharingAllowed: true,
-      aiAnalysisAllowed: element("ai-consent").checked,
-    },
-    () => {
-      element("editor-consent").hidden = true;
-      element("editor-ticket").hidden =
-        previouslyLinked && element("editor-status").textContent === "연동됨";
-    },
-  );
+  setText(element("editor-consent-error"), "");
+  void run({
+    type: "editor-ticket",
+    workSharingAllowed: true,
+    aiAnalysisAllowed: element("ai-consent").checked,
+  });
 });
+async function finishPreSurvey() {
+  if (busy || captureInProgress) return;
+  captureInProgress = true;
+  const workSharingAllowed = element("survey-share-consent").checked;
+  const aiAnalysisAllowed = element("survey-ai-consent").checked;
+  let captureConsent = element("survey-capture-consent").checked;
+  try {
+    // 플로팅 UI에서 자동 캡처에 필요한 브라우저 권한을 확보한다.
+    if (captureConsent)
+      captureConsent = await chrome.permissions.request({
+        origins: ["<all_urls>"],
+      });
+  } catch {
+    captureConsent = false;
+  } finally {
+    captureInProgress = false;
+  }
+  await run({
+    type: "survey-next",
+    consents: { workSharingAllowed, aiAnalysisAllowed, captureConsent },
+  });
+}
 element("survey-open").onclick = () => {
   if (surveyState.surveyCompleted) return;
-  run({ type: "survey-open" });
+  void run({ type: "survey-open" });
 };
 element("pre-survey-open").onclick = () => {
   if (surveyState.surveyCompleted) return;
@@ -517,12 +646,36 @@ element("post-survey-open").onclick = () => {
   if (surveyState.postSurveyCompleted) return;
   run({ type: "post-survey-open" });
 };
-element("survey-skip").onclick = () => run({ type: "survey-skip" });
-element("help").onclick = () => run({ type: "help" });
+element("survey-skip").onclick = () => void run({ type: "survey-skip" });
+element("survey-next").onclick = () => void finishPreSurvey();
+element("help").onclick = () => {
+  if (busy || captureInProgress || activeHelpId) return;
+  if (helpCaptureConsent === true) void run({ type: "help" });
+  else void submitHelpCaptureConsent(element("help-capture-checkbox").checked);
+};
+async function submitHelpCaptureConsent(accepted) {
+  if (busy || captureInProgress || !connected || activeHelpId) return;
+  captureInProgress = true;
+  let captureConsent = accepted;
+  try {
+    // 플로팅 UI의 자동 캡처에는 Chrome의 별도 권한이 필요하다.
+    if (accepted)
+      captureConsent = await chrome.permissions.request({
+        origins: ["<all_urls>"],
+      });
+  } catch {
+    captureConsent = false;
+  } finally {
+    captureInProgress = false;
+  }
+  if (!captureConsent) element("help-capture-checkbox").checked = false;
+  await run({ type: "help", captureConsent });
+}
 element("cancel").onclick = () => run({ type: "cancel", id: activeHelpId });
 element("disconnect").onclick = () => run({ type: "disconnect" });
 element("question").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (captureInProgress) return;
   run(
     {
       type: "question",
@@ -551,6 +704,7 @@ element("professor-question").addEventListener("submit", (event) => {
 });
 element("compose-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (captureInProgress) return;
   const isProfessor = composeKind === "professor";
   const textValue = element("compose-text").value;
   if (!isProfessor) element("text").value = textValue;
@@ -583,23 +737,34 @@ function showCapture(image) {
   element("remove-capture").hidden = false;
   element("text").required = false;
   if (composeKind === "question" && composeDialog.open) {
+    element("compose-remove-capture").hidden = false;
     element("compose-capture-preview").src = image;
     element("compose-capture-preview").hidden = false;
     element("compose-text").required = false;
   }
 }
-element("remove-capture").onclick = async () => {
+function showCaptureMessage(message) {
+  showMessage(message);
+  element("compose-capture-status").textContent = message;
+  element("compose-capture-status").hidden = !message;
+}
+async function removeQuestionCapture() {
+  if (busy || captureInProgress) return;
+  captureInProgress = true;
   try {
     const response = await chrome.runtime.sendMessage({
       type: "remove-capture",
     });
     if (!response.ok) throw Error(response.error);
     clearCapture();
+    showCaptureMessage("");
   } catch (error) {
-    showMessage(error.message);
+    showCaptureMessage(error.message);
+  } finally {
+    captureInProgress = false;
   }
-};
-element("capture").onclick = async () => {
+}
+async function attachQuestionCapture() {
   if (busy || captureInProgress) return;
   captureInProgress = true;
   try {
@@ -613,13 +778,17 @@ element("capture").onclick = async () => {
     if (!response.ok || !response.result.image)
       throw Error(response.error || "화면 캡처 실패");
     showCapture(response.result.image);
-    showMessage("");
+    showCaptureMessage("");
   } catch (error) {
-    showMessage(error.message);
+    showCaptureMessage(error.message);
   } finally {
     captureInProgress = false;
   }
-};
+}
+element("capture").onclick = attachQuestionCapture;
+element("compose-capture").onclick = attachQuestionCapture;
+element("remove-capture").onclick = removeQuestionCapture;
+element("compose-remove-capture").onclick = removeQuestionCapture;
 element("share-screen").onclick = () => run({ type: "share-screen" });
 for (const button of document.querySelectorAll("[data-signal]")) {
   button.onclick = () => {
@@ -645,12 +814,11 @@ for (const button of document.querySelectorAll("[data-signal]")) {
   };
 }
 async function readCapture() {
-  if (!connected || busy || captureInProgress || element("online").hidden)
-    return;
+  if (!connected || busy || captureInProgress) return;
   captureInProgress = true;
   try {
     const response = await chrome.runtime.sendMessage({ type: "read-capture" });
-    if (!connected || element("online").hidden) return;
+    if (!connected) return;
     if (response?.ok) showCapture(response.result.image);
   } finally {
     captureInProgress = false;

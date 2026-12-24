@@ -14,6 +14,7 @@ export type SeatArea = "onsite" | "online";
 
 export interface SeatLayoutSnapshot {
   revision: number;
+  labelRevision?: number;
   gridRows: number;
   gridColumns: number;
   nextSeatId: number;
@@ -78,6 +79,11 @@ export type HelpRequestStatus =
 
 export interface HelpRequest {
   attached?: boolean;
+  errorType?: string;
+  captureNote?: string;
+  labeledAt?: string | null;
+  labelUpdatedAt?: string | null;
+  labelRevision?: number;
   id: string;
   seatId: string;
   seatNumber: number;
@@ -103,7 +109,35 @@ export type ActivityLogType =
   | "student_connected"
   | "student_disconnected"
   | "error_analysis"
-  | "student_question";
+  | "student_question"
+  | "help_capture"
+  | "help_completed";
+
+export interface ActivityLogAnalysis {
+  model?: string | null;
+  errorType?: string | null;
+  estimatedCause?: string | null;
+  solution?: string | null;
+  validationStatus?: string | null;
+  snapshotId?: string;
+  trigger?: string;
+  helpRequestId?: string;
+}
+
+export interface ActivityLogCaptureLabel {
+  errorType: string;
+  captureNote: string;
+  labeledAt: string | null;
+  labelUpdatedAt: string | null;
+}
+
+export interface ActivityLogSupportRecord {
+  errorRelated: boolean | null;
+  reason: string;
+  notes: string;
+  completedAt: string | null;
+  recordUpdatedAt: string | null;
+}
 
 export interface ActivityLog {
   id: string;
@@ -113,8 +147,14 @@ export interface ActivityLog {
   occurredAt: string;
   detail: string;
   helpRequestId?: string;
+  attached?: boolean;
+  attachmentId?: string;
+  attachmentPath?: string;
+  analysis?: ActivityLogAnalysis;
+  captureLabel?: ActivityLogCaptureLabel;
+  supportRecord?: ActivityLogSupportRecord;
   level: "info" | "warn";
-  source: "connection" | "analysis" | "question";
+  source: "connection" | "analysis" | "question" | "help";
 }
 
 export interface ServerRun {
@@ -133,6 +173,8 @@ export interface ActivityLogPage {
     disconnected: number;
     analysis: number;
     questions: number;
+    helpCaptures: number;
+    helpCompleted: number;
     warnings: number;
   };
   page: number;

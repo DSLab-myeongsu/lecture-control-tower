@@ -43,7 +43,6 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
         ({ resources }) => resources,
       ),
       "share.html",
-      "editor.html",
     ]) {
       assert.ok(existsSync(resolve(outputDirectory, file)), file);
     }
@@ -60,7 +59,7 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
     assert.ok(content.includes("assistant.webp"));
     if (launchToken) assert.ok(background.includes(launchToken));
 
-    for (const page of ["popup.html", "share.html", "editor.html"]) {
+    for (const page of ["popup.html", "share.html"]) {
       const html = await read(page);
       assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>|@vite\/client/);
       const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(
@@ -150,7 +149,6 @@ test("a failed script build leaves the registered extension unchanged", async (c
     "vite.config.mjs",
     "popup.html",
     "share.html",
-    "editor.html",
     "entrypoints",
     "public",
     "src",

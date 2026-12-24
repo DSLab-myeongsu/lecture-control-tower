@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   AlertCircle,
   Eye,
@@ -10,42 +10,19 @@ import {
   Clock,
 } from "lucide-react";
 import type { WorkSnapshot } from "../../../shared/types/dashboard";
-import { runAnalysisJob } from "../utils/analysisJobTransport";
+import {
+  cancelAnalysisJob,
+  cancelAnalysisWarning,
+  clearAnalysisJobOnRevokedConsent,
+  confirmAnalysisWarning,
+  getAnalysisJobState,
+  setAnalysisError,
+  setAnalysisResult,
+  startAnalysisJob,
+  subscribeAnalysisJob,
+  type AnalysisResult,
+} from "../utils/analysisJobStore";
 import { getAnalysisPresentation } from "../utils/analysisPresentation";
-
-interface AnalysisResult {
-  snapshotId: string;
-  analysisId?: string;
-  analyzedAt?: string;
-  errorType?: string;
-  estimatedCause: string | null;
-  reasoning: string;
-  solution?: string;
-  additionalData: string[];
-  truncated: boolean;
-  validationStatus?: string;
-}
-
-interface BudgetWarning {
-  code: "AI_INPUT_TOKEN_LIMIT_EXCEEDED";
-  inputTokens: number;
-  maxInputTokens: number;
-  cumulativeInputTokens: number;
-  projectedTotalInputTokens: number;
-  maxTotalInputTokens: number;
-  exceedsRequest: boolean;
-  exceedsTotal: boolean;
-  round: number;
-  stage?: "analysis" | "verification";
-  attempt: number;
-  expiresAt: number;
-  countingMethod: string;
-  model: string;
-  inputCostUsd: number | null;
-  estimatedCostUsd: number | null;
-  estimatedOutputTokens: number;
-  confirmationToken: string;
-}
 
 const formatTokens = (value: number) => value.toLocaleString("ko-KR");
 const formatCost = (value: number | null) =>
@@ -61,6 +38,7 @@ interface Props {
   configured: boolean;
   canDiagnose: boolean;
   allowed: boolean;
+  aiAccessLoaded?: boolean;
   hasSavedResult: boolean;
   resultVersion?: string;
   onResultAvailable: (snapshotId: string, version: string) => void;
@@ -72,74 +50,76 @@ export default function ErrorAnalysisPanel({
   configured,
   canDiagnose,
   allowed,
+  aiAccessLoaded = true,
   hasSavedResult,
   resultVersion,
   onResultAvailable,
 }: Props) {
-  const [result, setResult] = useState<AnalysisResult | null>(null);
-  const [action, setAction] = useState<"run" | "read" | null>(null);
-  const [error, setError] = useState("");
-  const [refreshRequested, setRefreshRequested] = useState(false);
-  const [warning, setWarning] = useState<BudgetWarning | null>(null);
-  // 접근 권한이 철회되면 관련 분석 결과를 즉시 제거한다.
-
-  if (!allowed && result !== null) setResult(null);
-  if ((!allowed || !canDiagnose) && warning !== null) setWarning(null);
-  const warningDialog = useRef<HTMLDialogElement>(null);
-  const pendingToken = useRef<string | null>(null);
-  // 패널 종료 또는 취소 시 서버의 승인 대기 분석도 종료한다.
-  const discardPendingApproval = useCallback(() => {
-    const confirmationToken = pendingToken.current;
-    pendingToken.current = null;
-    if (confirmationToken)
-      void fetch("/api/dashboard/error-analysis/cancel", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          seatId,
-          snapshotId: snapshot.id,
-          confirmationToken,
-        }),
-        keepalive: true,
-      }).catch(() => {});
-  }, [seatId, snapshot.id]);
-  const activeRequest = useRef<AbortController | null>(null);
-
-  useEffect(
-    () => () => {
-      activeRequest.current?.abort();
-      activeRequest.current = null;
-      discardPendingApproval();
-    },
-    [seatId, snapshot.id, discardPendingApproval],
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      subscribeAnalysisJob(seatId, snapshot.id, listener),
+    [seatId, snapshot.id],
   );
+  const getSnapshot = useCallback(
+    () => getAnalysisJobState(seatId, snapshot.id),
+    [seatId, snapshot.id],
+  );
+  const { result, action, error, warning } = useSyncExternalStore(
+    subscribe,
+    getSnapshot,
+    getSnapshot,
+  );
+  const warningDialog = useRef<HTMLDialogElement>(null);
+  const lastReportedVersion = useRef<string>("");
+
+  // 서버에서 공유 동의 철회가 확정된 경우에만 진행 중인 진단과 결과를 제거한다.
   useEffect(() => {
-    if (!allowed) {
-      discardPendingApproval();
-      activeRequest.current?.abort();
+    if (aiAccessLoaded && !allowed) {
+      clearAnalysisJobOnRevokedConsent(seatId, snapshot.id);
       warningDialog.current?.close();
     }
-  }, [allowed, discardPendingApproval]);
-  useEffect(() => {
-    if (!canDiagnose) {
-      discardPendingApproval();
-      if (action === "run") activeRequest.current?.abort();
-      warningDialog.current?.close();
-    }
-  }, [canDiagnose, action, discardPendingApproval]);
+  }, [aiAccessLoaded, allowed, seatId, snapshot.id]);
+
   // 확인창의 내용이 렌더링된 다음 열어 제목과 취소 버튼에 접근할 수 있게 한다.
   useEffect(() => {
     const dialog = warningDialog.current;
-    if (warning && allowed && canDiagnose && dialog && !dialog.open)
+    if (warning && allowed && canDiagnose && dialog && !dialog.open) {
       dialog.showModal();
+    } else if ((!warning || !allowed || !canDiagnose) && dialog?.open) {
+      dialog.close();
+    }
   }, [warning, allowed, canDiagnose]);
+
   const busy = action !== null;
-  const hasExistingResult = hasSavedResult;
-  const displayedVersion = result?.analysisId ?? result?.analyzedAt ?? "";
+  const visibleResult =
+    allowed && result && result.snapshotId === snapshot.id ? result : null;
+  const hasExistingResult = hasSavedResult || visibleResult !== null;
+  const displayedVersion =
+    visibleResult?.analysisId ?? visibleResult?.analyzedAt ?? "";
   const staleResult = Boolean(
-    result && resultVersion && displayedVersion !== resultVersion,
+    visibleResult && resultVersion && displayedVersion !== resultVersion,
   );
-  const visibleResult = hasSavedResult && !staleResult ? result : null;
+  const activeResult = hasExistingResult && !staleResult ? visibleResult : null;
+
+  // 다른 화면에서 돌아왔을 때 완료된 진단 결과를 상위 상태 및 이력 목록에도 반영한다.
+  useEffect(() => {
+    if (!allowed || !visibleResult || !displayedVersion) return;
+    if (lastReportedVersion.current === displayedVersion) return;
+    if (resultVersion === displayedVersion) {
+      lastReportedVersion.current = displayedVersion;
+      return;
+    }
+    lastReportedVersion.current = displayedVersion;
+    onResultAvailable(snapshot.id, displayedVersion);
+  }, [
+    allowed,
+    visibleResult,
+    displayedVersion,
+    resultVersion,
+    snapshot.id,
+    onResultAvailable,
+  ]);
+
   useEffect(() => {
     if (!allowed || !hasSavedResult || !staleResult || action !== null) return;
     const controller = new AbortController();
@@ -152,10 +132,11 @@ export default function ErrorAnalysisPanel({
         if (!response.ok) throw Error("분석 결과 조회 실패");
         const latest: AnalysisResult = await response.json();
         if (!controller.signal.aborted && latest.snapshotId === snapshot.id)
-          setResult(latest);
+          setAnalysisResult(seatId, snapshot.id, latest);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError("분석 결과 조회 실패");
+        if (!controller.signal.aborted)
+          setAnalysisError(seatId, snapshot.id, "분석 결과 조회 실패");
       });
     return () => controller.abort();
   }, [
@@ -167,95 +148,40 @@ export default function ErrorAnalysisPanel({
     seatId,
     snapshot.id,
   ]);
-  const presentation = visibleResult
-    ? getAnalysisPresentation(visibleResult)
+
+  const presentation = activeResult
+    ? getAnalysisPresentation(activeResult)
     : null;
   const disabled =
     !allowed || busy || (!hasExistingResult && (!configured || !canDiagnose));
 
-  async function analyze(confirmationToken?: string, refresh = false) {
-    if (
-      disabled ||
-      activeRequest.current ||
-      (refresh && (!configured || !canDiagnose))
-    )
-      return;
-    setRefreshRequested(refresh);
-    const controller = new AbortController();
-    activeRequest.current = controller;
-    const action = hasExistingResult && !refresh ? "read" : "run";
-    setAction(action);
-    setWarning(null);
-    setError("");
-    try {
-      const endpoint = "/api/dashboard/error-analysis";
-      const { response, data } =
-        action === "read"
-          ? await fetch(
-              `${endpoint}?${new URLSearchParams({ seatId, snapshotId: snapshot.id })}`,
-              {
-                cache: "no-store",
-                signal: AbortSignal.any([
-                  controller.signal,
-                  AbortSignal.timeout(10_000),
-                ]),
-              },
-            ).then(async (response) => ({
-              response,
-              data: await response.json(),
-            }))
-          : await runAnalysisJob(
-              { seatId, snapshotId: snapshot.id, confirmationToken, refresh },
-              controller.signal,
-            );
-      if (controller.signal.aborted || activeRequest.current !== controller)
-        return;
-      if (
-        response.status === 409 &&
-        data.code === "AI_INPUT_TOKEN_LIMIT_EXCEEDED"
-      ) {
-        pendingToken.current = data.confirmationToken;
-        setWarning(data);
-        return;
-      }
-      if (!response.ok) throw new Error(data.error || "AI 분석 실패");
-      if (data.snapshotId !== snapshot.id)
-        throw new Error("분석 대상이 변경되었습니다.");
-      setResult(data);
-      onResultAvailable(snapshot.id, data.analysisId ?? data.analyzedAt ?? "");
-    } catch (error) {
-      if (!controller.signal.aborted && activeRequest.current === controller)
-        setError(
-          error instanceof Error ? error.message : "AI 분석에 실패했습니다.",
-        );
-    } finally {
-      if (activeRequest.current === controller) {
-        activeRequest.current = null;
-        setAction(null);
-      }
-    }
+  function analyze(refresh = false) {
+    if (disabled || (refresh && (!configured || !canDiagnose))) return;
+    const nextAction = hasExistingResult && !refresh ? "read" : "run";
+    void startAnalysisJob({
+      seatId,
+      snapshotId: snapshot.id,
+      action: nextAction,
+      refresh,
+    });
   }
 
   function cancelWarning() {
-    discardPendingApproval();
     warningDialog.current?.close();
-    setWarning(null);
+    cancelAnalysisWarning(seatId, snapshot.id);
   }
 
   function confirmWarning() {
     if (!warning || !allowed || !canDiagnose || busy) return;
-    const token = warning.confirmationToken;
-    pendingToken.current = null;
     warningDialog.current?.close();
-    setWarning(null);
-    void analyze(token, refreshRequested);
+    confirmAnalysisWarning(seatId, snapshot.id);
   }
 
   const unavailableMessage = !allowed
     ? "이 작업 상태는 외부 AI 분석 공유에 동의하지 않았습니다."
-    : !canDiagnose && !hasExistingResult
+    : !canDiagnose && !hasExistingResult && !busy
       ? "현재 실습 상태에 오류가 있을 때만 진단할 수 있습니다."
-      : !configured && !hasExistingResult
+      : !configured && !hasExistingResult && !busy
         ? "서버에 OpenRouter API 키와 모델을 설정하세요."
         : "";
 
@@ -273,7 +199,7 @@ export default function ErrorAnalysisPanel({
             className="primary"
             type="button"
             disabled={disabled}
-            onClick={() => void analyze()}
+            onClick={() => analyze()}
           >
             {busy ? (
               <Loader2
@@ -299,17 +225,14 @@ export default function ErrorAnalysisPanel({
             allowed &&
             canDiagnose &&
             !busy && (
-              <button
-                type="button"
-                onClick={() => void analyze(undefined, true)}
-              >
+              <button type="button" onClick={() => analyze(true)}>
                 다시 분석
               </button>
             )}
           {busy && (
             <button
               type="button"
-              onClick={() => activeRequest.current?.abort()}
+              onClick={() => cancelAnalysisJob(seatId, snapshot.id)}
             >
               취소
             </button>
@@ -413,7 +336,7 @@ export default function ErrorAnalysisPanel({
           </div>
         ) : (
           <>
-            {!visibleResult && !busy && !error && (
+            {!activeResult && !busy && !error && (
               <div className="lct-ai-empty">
                 <span className="lct-ai-empty-icon">
                   <Sparkles size={21} aria-hidden="true" />
@@ -494,56 +417,51 @@ export default function ErrorAnalysisPanel({
                             runtime: "실행 오류",
                             unknown: "미분류",
                           } as Record<string, string>
-                        )[visibleResult?.errorType ?? "unknown"] ?? "미분류")
+                        )[activeResult?.errorType ?? "unknown"] ?? "미분류")
                       : "원인 추정 불가"}
                   </span>
-                  {visibleResult?.analyzedAt &&
-                    Number.isFinite(Date.parse(visibleResult.analyzedAt)) && (
-                      <time dateTime={visibleResult.analyzedAt}>
+                  {activeResult?.analyzedAt &&
+                    Number.isFinite(Date.parse(activeResult.analyzedAt)) && (
+                      <time dateTime={activeResult.analyzedAt}>
                         <Clock size={14} aria-hidden="true" />
-                        {new Date(visibleResult.analyzedAt).toLocaleString(
+                        {new Date(activeResult.analyzedAt).toLocaleString(
                           "ko-KR",
                         )}
                       </time>
                     )}
                 </div>
-                <dl className="lct-ai-summary">
-                  <div className="lct-ai-cause">
-                    <dt>
-                      <Search size={16} aria-hidden="true" /> 추정 오류 원인
-                    </dt>
-                    <dd>{presentation.cause}</dd>
+                {presentation.kind === "estimated" ? (
+                  <>
+                    <dl className="lct-ai-summary">
+                      <div className="lct-ai-cause">
+                        <dt>
+                          <Search size={16} aria-hidden="true" /> 추정 오류 원인
+                        </dt>
+                        <dd>{presentation.cause}</dd>
+                      </div>
+                      <div className="lct-ai-detail">
+                        <dt>
+                          <Wrench size={16} aria-hidden="true" /> 해결 방법
+                        </dt>
+                        <dd>{presentation.solution}</dd>
+                      </div>
+                    </dl>
+                    {presentation.warning && (
+                      <div
+                        className="lct-ai-notice lct-ai-notice-error"
+                        role="alert"
+                      >
+                        <AlertCircle size={16} aria-hidden="true" />
+                        <span>{presentation.warning}</span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="lct-ai-notice" role="status">
+                    <Info size={16} aria-hidden="true" />
+                    <span>{presentation.message}</span>
                   </div>
-                  {presentation.kind === "estimated" ? (
-                    <div className="lct-ai-detail">
-                      <dt>
-                        <Wrench size={16} aria-hidden="true" /> 해결 방법
-                      </dt>
-                      <dd>
-                        {visibleResult?.solution || presentation.reasoning}
-                      </dd>
-                    </div>
-                  ) : (
-                    <div className="lct-ai-detail">
-                      <dt>
-                        <Info size={16} aria-hidden="true" /> 추가 필요 데이터
-                      </dt>
-                      <dd>
-                        {presentation.additionalData.length > 0 ? (
-                          <ul>
-                            {presentation.additionalData.map((item) => (
-                              <li key={item}>{item}</li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <span className="lct-ai-data-empty">
-                            {presentation.emptyMessage}
-                          </span>
-                        )}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
+                )}
               </div>
             )}
             {hasExistingResult && (

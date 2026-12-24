@@ -22,6 +22,7 @@ const LEGACY_RUN = { id: "legacy", startedAt: null };
 const readJson = (filePath) => JSON.parse(readFileSync(filePath, "utf8"));
 const active = (request) => ["pending", "in_progress"].includes(request.status);
 const revisionOf = (request) => request.revision ?? 0;
+const labelRevisionOf = (request) => request.labelRevision ?? 0;
 
 export function createHelpRequestStore(filePath, run, scope = {}) {
   const runRoot = scope.sharedRunRoot || journalRunRoot(filePath);
@@ -398,7 +399,7 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     expectedRevision,
     canStart = () => true,
   ) {
-    if (runId !== run.id)
+    if (runId !== run.id && action !== "record")
       return {
         status: 409,
         error: "이전 실행의 호출 상태는 변경할 수 없습니다.",
@@ -420,15 +421,20 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     if (
       (["complete", "requeue"].includes(action) &&
         request.status !== "in_progress") ||
-      (action === "record" && request.status !== "completed")
+      (action === "record" && request.status !== "completed") ||
+      (action === "label" && (!request.attached || request.status === "cancelled"))
     ) {
       return { status: 409, error: "올바르지 않은 지원 상태입니다." };
     }
-    if (expectedRevision !== revisionOf(request)) {
+    const currentRevision =
+      action === "label" ? labelRevisionOf(request) : revisionOf(request);
+    if (expectedRevision !== currentRevision) {
       return {
         status: 409,
         error:
-          "다른 조교가 호출 상태 또는 기록을 변경했습니다. 최신 내용을 확인한 후 다시 시도하세요.",
+          action === "label"
+            ? "다른 조교가 라벨을 변경했습니다. 최신 내용을 확인한 후 다시 시도하세요."
+            : "다른 조교가 호출 상태 또는 기록을 변경했습니다. 최신 내용을 확인한 후 다시 시도하세요.",
         code: "HELP_REVISION_CONFLICT",
       };
     }
@@ -442,7 +448,10 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     const now = new Date().toISOString();
     const hasRecord =
       details.errorRelated != null || Boolean(details.reason || details.notes);
-    const fresh = { ...request, revision: revisionOf(request) + 1 };
+    const fresh =
+      action === "label"
+        ? { ...request, labelRevision: labelRevisionOf(request) + 1 }
+        : { ...request, revision: revisionOf(request) + 1 };
     const updated =
       action === "start"
         ? { ...fresh, status: "in_progress", startedAt: now }
@@ -456,7 +465,14 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
                 completedAt: now,
                 recordUpdatedAt: hasRecord ? now : null,
               }
-            : { ...fresh, ...details, recordUpdatedAt: now };
+            : action === "label"
+              ? {
+                  ...fresh,
+                  ...details,
+                  labeledAt: request.labeledAt ?? now,
+                  labelUpdatedAt: now,
+                }
+              : { ...fresh, ...details, recordUpdatedAt: now };
     save(
       selectedRequests.map((item) => (item.id === id ? updated : item)),
       runId,
@@ -540,6 +556,7 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     return {
       ...request,
       revision: revisionOf(request),
+      labelRevision: labelRevisionOf(request),
       seatNumber: request.seatNumber ?? Number(request.seatId.slice(5)),
       cancelledAt: request.cancelledAt ?? null,
       recordUpdatedAt: request.recordUpdatedAt ?? null,

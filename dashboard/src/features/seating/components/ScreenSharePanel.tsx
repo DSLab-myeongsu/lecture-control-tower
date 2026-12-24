@@ -17,6 +17,8 @@ export default function ScreenSharePanel({
   requestState?: string | null;
 }) {
   const [frame, setFrame] = useState<MediaStream | null>(null);
+  const [relayFrame, setRelayFrame] = useState<string | null>(null);
+  const [relayMode, setRelayMode] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     if (videoRef.current) videoRef.current.srcObject = frame;
@@ -24,7 +26,6 @@ export default function ScreenSharePanel({
   const viewerRef = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useState("");
   const [requesting, setRequesting] = useState(false);
-  const [pending, setPending] = useState(false);
   const incomingRequest = requestState === "student_pending";
   const [retryVersion, setRetryVersion] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -54,21 +55,94 @@ export default function ScreenSharePanel({
     let nextAttemptAt = 0;
     // 연속 실패 후에는 재시도 간격을 늘려 같은 공유 세션도 복구한다.
     let exhausted = false;
+    let relayWanted = false;
+    let relayVersion = "";
+    let relayTimer: ReturnType<typeof setTimeout> | undefined;
     let stopIceGathering: (() => void) | undefined;
-    const reset = () => {
-      stopIceGathering?.();
-      if (connection && shareId) {
-        void dashboardMutation("screen-share/signal", {
-          seatId,
-          sessionId,
-          shareId,
-          connectionId,
-          close: true,
-        }).catch(() => {});
+    const stopRelayPoll = () => {
+      if (relayTimer) {
+        clearTimeout(relayTimer);
+        relayTimer = undefined;
       }
-      connection?.close();
+      relayVersion = "";
+      setRelayFrame(null);
+      setRelayMode(false);
+    };
+    const startRelayPoll = () => {
+      if (relayTimer || cancelled || !shareId) return;
+      const activeShareId = shareId;
+      setRelayMode(true);
+      const tick = async () => {
+        relayTimer = undefined;
+        if (cancelled || !relayWanted || shareId !== activeShareId) return;
+        try {
+          const params = new URLSearchParams({ seatId });
+          if (relayVersion) params.set("version", relayVersion);
+          const response = await fetch(
+            `/api/dashboard/screen-frame?${params.toString()}`,
+            { signal: signalingController.signal, cache: "no-store" },
+          );
+          if (cancelled || !relayWanted || shareId !== activeShareId) return;
+          if (response.status === 200) {
+            const data = (await response.json()) as {
+              version?: string;
+              frame?: string | null;
+            };
+            if (data.version) relayVersion = data.version;
+            setRelayFrame(
+              data.frame ? `data:image/jpeg;base64,${data.frame}` : null,
+            );
+          }
+        } catch {
+          // 다음 주기에 다시 조회한다.
+        } finally {
+          if (!cancelled && relayWanted && shareId === activeShareId) {
+            relayTimer = setTimeout(() => void tick(), 500);
+          }
+        }
+      };
+      void tick();
+    };
+    const reset = ({ keepRelay = false }: { keepRelay?: boolean } = {}) => {
+      stopIceGathering?.();
+      const previousConnection = connection;
+      const previousConnectionId = connectionId;
+      const nextConnectionId = crypto.randomUUID();
+      if (shareId) {
+        if (keepRelay && relayWanted) {
+          // 중계 모드에서 P2P를 재시도할 때는 새 connectionId를 먼저 등록한 뒤 이전 시청자(P2P/중계)를 정리한다.
+          const registerNext = dashboardMutation(
+            "screen-share/signal",
+            {
+              seatId,
+              sessionId,
+              connectionId: nextConnectionId,
+              relayRequested: true,
+            },
+            { signal: signalingController.signal },
+          ).catch(() => {});
+          void registerNext.finally(() => {
+            void dashboardMutation("screen-share/signal", {
+              seatId,
+              sessionId,
+              shareId,
+              connectionId: previousConnectionId,
+              close: true,
+            }).catch(() => {});
+          });
+        } else if (previousConnection || relayWanted) {
+          void dashboardMutation("screen-share/signal", {
+            seatId,
+            sessionId,
+            shareId,
+            connectionId: previousConnectionId,
+            close: true,
+          }).catch(() => {});
+        }
+      }
+      previousConnection?.close();
       connection = null;
-      connectionId = crypto.randomUUID();
+      connectionId = nextConnectionId;
       offer = null;
       localCandidates = [];
       appliedCandidates = 0;
@@ -85,7 +159,7 @@ export default function ScreenSharePanel({
             ? localCandidates.slice(sentCandidates)
             : [];
         const outgoingComplete =
-          trickle && localIceComplete && !sentIceComplete;
+          trickle && Boolean(shareId && offer) && localIceComplete && !sentIceComplete;
         const result = await dashboardMutation<{
           shareId: string | null;
           answer?: RTCSessionDescriptionInit;
@@ -101,6 +175,7 @@ export default function ScreenSharePanel({
             seatId,
             sessionId,
             connectionId,
+            ...(shareId ? { relayRequested: relayWanted } : {}),
             ...((outgoingCandidates.length || outgoingComplete) && offer
               ? {
                   shareId,
@@ -114,7 +189,9 @@ export default function ScreenSharePanel({
         );
         if (cancelled) return;
         if ([401, 403, 404, 409, 410].includes(result.status)) {
+          relayWanted = false;
           reset();
+          stopRelayPoll();
           shareId = null;
           setMessage("화면 공유 세션을 다시 확인하는 중입니다.");
           return;
@@ -130,11 +207,9 @@ export default function ScreenSharePanel({
         lastConfirmedAt = Date.now();
         idleSignaling =
           !result.data.shareId &&
-          !["pending", "accepted"].includes(result.data.requestState ?? "");
-        setPending(
-          !result.data.shareId &&
-            ["pending", "accepted"].includes(result.data.requestState ?? ""),
-        );
+          !["student_pending", "accepted"].includes(
+            result.data.requestState ?? "",
+          );
         if (!result.data.shareId && result.data.requestState === "expired")
           setMessage("화면 공유 요청이 만료되었습니다.");
         else if (
@@ -147,8 +222,6 @@ export default function ScreenSharePanel({
           result.data.requestState === "declined"
         )
           setMessage("화면 공유 요청이 거절되었습니다.");
-        else if (!result.data.shareId && result.data.requestState === "pending")
-          setMessage("수강생의 응답을 기다리는 중입니다.");
         else if (
           !result.data.shareId &&
           result.data.requestState === "accepted"
@@ -156,6 +229,8 @@ export default function ScreenSharePanel({
           setMessage("수강생이 공유할 화면을 선택하는 중입니다.");
         if (shareId !== result.data.shareId) {
           reset();
+          stopRelayPoll();
+          relayWanted = false;
           shareId = result.data.shareId;
           attempts = 0;
           exhausted = false;
@@ -188,18 +263,30 @@ export default function ScreenSharePanel({
             reset();
             exhausted = true;
             nextAttemptAt = Date.now() + 60000;
+            relayWanted = true;
+            void dashboardMutation(
+              "screen-share/signal",
+              {
+                seatId,
+                sessionId,
+                connectionId,
+                relayRequested: true,
+              },
+              { signal: signalingController.signal },
+            ).catch(() => {});
+            startRelayPoll();
             setFailed(true);
             console.warn(
-              "LCT: WebRTC direct connection failed after 3 attempts",
+              "LCT: WebRTC direct connection failed after 3 attempts; falling back to server relay",
             );
             setMessage(
-              "화면 공유 직접 연결 실패. 수강생과 조교의 네트워크 상태를 확인하세요.",
+              "직접 연결 실패로 서버 중계 모드(P2P 대체)로 전환합니다.",
             );
             return;
           }
           attempts++;
           nextAttemptAt = Date.now() + 1000 * 2 ** attempts;
-          reset();
+          reset({ keepRelay: relayWanted });
           const peer = new RTCPeerConnection({
             iceServers: stunIceServers(result.data.iceServers),
           });
@@ -223,6 +310,8 @@ export default function ScreenSharePanel({
             ) {
               attempts = 0;
               disconnectedAt = 0;
+              relayWanted = false;
+              stopRelayPoll();
               setFailed(false);
               setMessage("");
             }
@@ -298,11 +387,12 @@ export default function ScreenSharePanel({
           signalingFailures++;
           // 제어 채널 단절은 잠시 허용하되 인증 상태를 장시간 확인할 수 없으면 종료한다.
           if (
-            Date.now() - lastConfirmedAt >= 30000 ||
-            (connection?.connectionState !== "connected" &&
-              connection?.connectionState !== "disconnected")
+            (Date.now() - lastConfirmedAt >= 30000 ||
+              (connection?.connectionState !== "connected" &&
+                connection?.connectionState !== "disconnected")) &&
+            (connection !== null || !relayWanted)
           )
-            reset();
+            reset({ keepRelay: relayWanted });
           if (!exhausted) setMessage("화면 공유 연결을 복구하는 중입니다.");
         }
       } finally {
@@ -327,31 +417,28 @@ export default function ScreenSharePanel({
       cancelled = true;
       signalingController.abort();
       clearTimeout(timer);
+      stopRelayPoll();
       reset();
+      relayWanted = false;
     };
   }, [seatId, sessionId, available, retryVersion]);
   async function requestShare(reject = false) {
-    if (!controlConnected) return;
+    if (!controlConnected || !incomingRequest) return;
     setRequesting(true);
     try {
       const response = await dashboardMutation("screen-share/request", {
         seatId,
         sessionId,
-        cancel: reject || (!incomingRequest && pending),
-        accept: incomingRequest && !reject,
+        cancel: reject,
+        accept: !reject,
       });
       if (response.status < 200 || response.status >= 300)
         throw Error(response.data.error || "공유 요청 실패");
       setMessage(
-        incomingRequest
-          ? reject
-            ? "수강생의 요청을 거절했습니다."
-            : "요청을 수락했습니다. 수강생이 화면을 선택하면 표시됩니다."
-          : pending
-            ? "화면 공유 요청을 취소했습니다."
-            : "요청을 보냈습니다. 수강생이 화면을 선택하면 표시됩니다.",
+        reject
+          ? "수강생의 요청을 거절했습니다."
+          : "요청을 수락했습니다. 수강생이 화면을 선택하면 표시됩니다.",
       );
-      setPending(!reject && (incomingRequest || !pending));
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -377,15 +464,27 @@ export default function ScreenSharePanel({
         <h3>
           <MonitorUp size={18} /> 화면 공유
         </h3>
-        <span className={`lct-share-state ${frame ? "live" : ""}`}>
+        <span
+          className={`lct-share-state ${frame || relayFrame ? "live" : ""}`}
+        >
           <i aria-hidden="true" />
-          {!available ? "HTTPS 필요" : frame ? "공유 중" : "공유 대기"}
+          {!available
+            ? "HTTPS 필요"
+            : frame
+              ? "공유 중"
+              : relayFrame
+                ? "중계 중"
+                : relayMode
+                  ? "중계 대기"
+                  : "공유 대기"}
         </span>
       </div>
-      {available && frame ? (
+      {available && (frame || relayFrame) ? (
         <div ref={viewerRef} className="lct-share-viewer">
           <div className="lct-share-toolbar">
-            <span>실시간 공유 화면</span>
+            <span>
+              {frame ? "실시간 공유 화면" : "실시간 공유 화면 (서버 중계 모드)"}
+            </span>
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
@@ -396,14 +495,22 @@ export default function ScreenSharePanel({
             </button>
           </div>
           <div className="lct-share-viewport">
-            <video
-              ref={videoRef}
-              className="lct-share-frame"
-              autoPlay
-              muted
-              playsInline
-              aria-label="온라인 수강생이 공유 중인 실습 화면"
-            />
+            {frame ? (
+              <video
+                ref={videoRef}
+                className="lct-share-frame"
+                autoPlay
+                muted
+                playsInline
+                aria-label="온라인 수강생이 공유 중인 실습 화면"
+              />
+            ) : (
+              <img
+                src={relayFrame ?? undefined}
+                className="lct-share-frame"
+                alt="온라인 수강생이 공유 중인 실습 화면 (서버 중계)"
+              />
+            )}
           </div>
         </div>
       ) : (
@@ -420,34 +527,28 @@ export default function ScreenSharePanel({
             {incomingRequest
               ? "요청을 수락하면 수강생이 공유할 화면을 선택할 수 있습니다."
               : available
-                ? "수강생이 요청을 수락하고 화면을 선택하면 표시됩니다."
+                ? "수강생이 플로팅 UI에서 화면 공유를 요청하면 표시됩니다."
                 : "HTTPS 서버 주소로 다시 연결해 주세요."}
           </span>
-          {available && (
-            <button
-              type="button"
-              className="lct-share-request"
-              onClick={() => void requestShare()}
-              disabled={requesting || !controlConnected}
-            >
-              {requesting
-                ? "처리 중"
-                : incomingRequest
-                  ? "요청 수락"
-                  : pending
-                    ? "요청 취소"
-                    : "화면 공유 요청"}
-            </button>
-          )}
           {available && incomingRequest && (
-            <button
-              type="button"
-              className="lct-share-request"
-              onClick={() => void requestShare(true)}
-              disabled={requesting || !controlConnected}
-            >
-              요청 거절
-            </button>
+            <div className="lct-share-request-actions">
+              <button
+                type="button"
+                className="lct-share-request"
+                onClick={() => void requestShare()}
+                disabled={requesting || !controlConnected}
+              >
+                {requesting ? "처리 중" : "요청 수락"}
+              </button>
+              <button
+                type="button"
+                className="lct-share-request secondary"
+                onClick={() => void requestShare(true)}
+                disabled={requesting || !controlConnected}
+              >
+                요청 거절
+              </button>
+            </div>
           )}
         </div>
       )}

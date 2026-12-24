@@ -41,6 +41,7 @@ function setup(t, request) {
       },
     },
     action: { setBadgeText: async () => {} },
+    tabs: { create: async () => {} },
     alarms: {
       get: async () =>
         alarmPeriod ? { periodInMinutes: alarmPeriod } : undefined,
@@ -56,7 +57,7 @@ function setup(t, request) {
       onMessage: { addListener: (handler) => (listener = handler) },
     },
   };
-  t.mock.method(globalThis, "fetch", request);
+  t.mock.method(globalThis, "fetch", (url, init) => request(String(url), init));
   t.after(() => {
     globalThis.chrome = previousChrome;
     globalThis.WebSocket = previousWebSocket;
@@ -692,4 +693,88 @@ test("instructor login is blocked while a student session or pending registratio
     sessionToken: "A".repeat(43),
   };
   assert.equal((await dispatch(instructor)).ok, false);
+});
+
+for (const surveyAction of ["survey-open", "survey-skip"]) {
+  test(`${surveyAction} keeps onboarding visible until next`, async (t) => {
+    let completed = false;
+    const { dispatch, values, advance } = setup(t, async (url) => {
+      if (url.endsWith("/connect")) return Response.json(sessionResponse);
+      if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
+      if (url.endsWith("/questions/list")) return Response.json({ questions: [] });
+      if (url.includes("/survey/status?")) return Response.json({ completed });
+      throw Error("Unexpected request: " + url);
+    });
+    assert.equal((await dispatch(registration)).result.surveyPending, true);
+    assert.equal((await dispatch({ type: "survey-next" })).ok, false);
+    const selected = await dispatch({ type: surveyAction });
+    assert.equal(selected.result.surveyPending, true);
+    completed = true;
+    advance();
+    const refreshed = await dispatch({ type: "state" });
+    assert.equal(refreshed.result.surveyPending, true);
+    assert.equal(refreshed.result.surveyCompleted, surveyAction === "survey-open");
+    assert.equal(refreshed.result.surveySkipped, surveyAction === "survey-skip");
+    assert.equal(values.session.editorConsent, undefined);
+    const next = await dispatch({ type: "survey-next", consents: {
+      workSharingAllowed: true, aiAnalysisAllowed: true, captureConsent: false,
+    } });
+    assert.equal(next.ok, true);
+    assert.equal(next.result.surveyPending, false);
+    assert.equal(next.result.editorConsent.aiAnalysisAllowed, true);
+    assert.equal(next.result.helpCaptureConsent, false);
+    const saved = await dispatch({ type: "save-consents", consents: { captureConsent: true } });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.result.helpCaptureConsent, true);
+    assert.equal(saved.result.editorConsent.aiAnalysisAllowed, true);
+
+  });
+}
+
+test("completed survey survives disconnect and reconnect", async (t) => {
+  let completed = false;
+  const { dispatch, values, restart } = setup(t, async (url) => {
+    if (url.endsWith("/disconnect")) return Response.json({ ok: true });
+    if (url.endsWith("/connect")) return Response.json(sessionResponse);
+    if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
+    if (url.endsWith("/questions/list")) return Response.json({ questions: [] });
+    if (url.includes("/survey/status?")) return Response.json({ completed });
+    throw Error("Unexpected request: " + url);
+  });
+  await dispatch(registration);
+  await dispatch({ type: "survey-open" });
+  const submissionId = values.session.surveySubmissionId;
+  completed = true;
+  assert.equal((await dispatch({ type: "disconnect" })).result.connected, false);
+  restart();
+  const reconnected = await dispatch(registration);
+  assert.equal(reconnected.ok, true);
+  assert.equal(reconnected.result.surveyCompleted, true);
+  assert.equal(reconnected.result.surveyPending, false);
+  assert.equal(values.session.surveySubmissionId, submissionId);
+  assert.equal((await dispatch({ type: "survey-open" })).ok, false);
+});
+
+test("consents survive disconnect and reconnect after skipping survey", async (t) => {
+  const { dispatch, restart } = setup(t, async (url) => {
+    if (url.endsWith("/disconnect")) return Response.json({ ok: true });
+    if (url.endsWith("/connect")) return Response.json(sessionResponse);
+    if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
+    if (url.endsWith("/questions/list")) return Response.json({ questions: [] });
+    throw Error("Unexpected request: " + url);
+  });
+  await dispatch(registration);
+  await dispatch({ type: "survey-skip" });
+  await dispatch({ type: "survey-next", consents: {
+    workSharingAllowed: true, aiAnalysisAllowed: true, captureConsent: true,
+  } });
+  assert.equal((await dispatch({ type: "disconnect" })).result.connected, false);
+  restart();
+  const reconnected = await dispatch(registration);
+  assert.deepEqual(reconnected.result.editorConsent, { workSharingAllowed: true, aiAnalysisAllowed: true });
+  assert.equal(reconnected.result.helpCaptureConsent, true);
+  await dispatch({ type: "survey-skip" });
+  const next = await dispatch({ type: "survey-next", consents: {} });
+  assert.equal(next.result.editorConsent.aiAnalysisAllowed, true);
+  assert.equal(next.result.helpCaptureConsent, true);
 });

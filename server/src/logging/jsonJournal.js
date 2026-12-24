@@ -11,6 +11,7 @@ import {
   closeSync,
   readSync,
   fstatSync,
+  statSync,
   ftruncateSync,
   writeSync,
   fsyncSync,
@@ -20,11 +21,35 @@ import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { writeAtomicFile } from "../storage/atomicFile.js";
 
+// 끝단 검증이 끝난 JSONL 파일의 마지막 크기를 기억해 불필요한 파일 열기를 줄인다.
+const MAX_VERIFIED_TAILS = 256;
+const verifiedTailSizes = new Map();
+
+function rememberTailSize(filePath, size) {
+  verifiedTailSizes.delete(filePath);
+  verifiedTailSizes.set(filePath, size);
+  while (verifiedTailSizes.size > MAX_VERIFIED_TAILS) {
+    verifiedTailSizes.delete(verifiedTailSizes.keys().next().value);
+  }
+}
+
+function fileSizeOrNull(filePath) {
+  try {
+    return statSync(filePath).size;
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 export function writeJsonRecords(filePath, records) {
   const content = filePath.endsWith(".jsonl")
     ? records.map((record) => JSON.stringify(record) + "\n").join("")
     : `${JSON.stringify(records, null, 2)}\n`;
   writeAtomicFile(filePath, content);
+  if (filePath.endsWith(".jsonl")) {
+    rememberTailSize(filePath, Buffer.byteLength(content, "utf8"));
+  }
 }
 
 export function readJsonRecords(filePath) {
@@ -63,39 +88,67 @@ function repairJournalTail(filePath) {
   try {
     descriptor = openSync(filePath, "r+");
     const size = fstatSync(descriptor).size;
-    if (!size) return;
+    if (!size) return 0;
     const lastByte = Buffer.alloc(1);
     readSync(descriptor, lastByte, 0, 1, size - 1);
-    if (lastByte[0] === 10) return;
+    if (lastByte[0] === 10) return size;
     const content = readFileSync(filePath);
     const boundary = content.lastIndexOf(10) + 1;
     const tail = content.subarray(boundary);
     try {
       JSON.parse(tail.toString("utf8"));
     } catch {
-      // 손상된 원본을 별도 파일에 보존한 후 정상 레코드까지만 복구한다.
+      // 손상된 끝단 원본을 별도 파일에 보존한 뒤 정상 레코드까지만 복구한다.
       writeAtomicFile(filePath + "." + randomUUID() + ".corrupt", tail);
       ftruncateSync(descriptor, boundary);
       fsyncSync(descriptor);
-      return;
+      return boundary;
     }
     writeSync(descriptor, Buffer.from("\n"), 0, 1, size);
     fsyncSync(descriptor);
+    return size + 1;
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
+    return 0;
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 
-export function appendJsonRecord(filePath, entry) {
+export function appendJsonRecord(
+  filePath,
+  entry,
+  { forceTailCheck = false } = {},
+) {
   if (filePath.endsWith(".jsonl")) {
     mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-    repairJournalTail(filePath);
-    appendFileSync(filePath, JSON.stringify(entry) + "\n", {
-      mode: 0o600,
-      flush: true,
-    });
+    const expectedSize = verifiedTailSizes.get(filePath);
+    const currentSize = fileSizeOrNull(filePath);
+    let baseSize;
+    if (
+      forceTailCheck ||
+      expectedSize === undefined ||
+      currentSize === null ||
+      currentSize !== expectedSize
+    ) {
+      baseSize = repairJournalTail(filePath);
+    } else {
+      baseSize = currentSize;
+    }
+    const serialized = JSON.stringify(entry) + "\n";
+    try {
+      appendFileSync(filePath, serialized, {
+        mode: 0o600,
+        flush: true,
+      });
+      rememberTailSize(
+        filePath,
+        baseSize + Buffer.byteLength(serialized, "utf8"),
+      );
+    } catch (error) {
+      verifiedTailSizes.delete(filePath);
+      throw error;
+    }
     return;
   }
   const records = readJsonRecords(filePath);
@@ -104,7 +157,6 @@ export function appendJsonRecord(filePath, entry) {
 }
 
 // 기존 JSON 배열 저널도 원자적 교체로 호환한다.
-
 export function appendLargeJsonRecord(filePath, entry) {
   if (filePath.endsWith(".jsonl")) return appendJsonRecord(filePath, entry);
   if (!existsSync(filePath)) return writeJsonRecords(filePath, [entry]);
@@ -122,7 +174,6 @@ export function appendLargeJsonRecord(filePath, entry) {
     ) {
       closeSync(descriptor);
       descriptor = undefined;
-
       return appendJsonRecord(filePath, entry);
     }
     const empty = size === 3;
@@ -169,7 +220,6 @@ const waitingJobs = [];
 const maxWorkers = 2;
 let workerCount = 0;
 
-// 파일별 순서와 전체 Worker 동시 실행 상한을 함께 유지한다.
 function dispatchJobs() {
   while (
     waitingJobs.length &&

@@ -16,6 +16,7 @@ export function pruneScreenViewers(share, now = Date.now()) {
 export function closeScreenViewer(share, viewerId, scoped, now = Date.now()) {
   const { viewers, closed } = pruneScreenViewers(share, now);
   viewers.delete(viewerId);
+  share.relayViewers?.delete(viewerId);
   if (scoped) {
     closed.set(viewerId, now + VIEWER_TIMEOUT_MS);
     while (closed.size > MAX_CLOSED_IDS)
@@ -49,6 +50,7 @@ export function registerScreenViewer(
     trickle: share.trickle === true && trickle === true,
     offerCandidates: [],
     answerCandidates: [],
+    relayRequested: false,
   });
   return 200;
 }

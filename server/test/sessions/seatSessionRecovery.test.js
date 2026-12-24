@@ -916,21 +916,26 @@ test("same-lecture restart requires fresh authentication and blocks historical c
     (await secondServer.get("dashboard/help-requests")).items,
     [],
   );
-  for (const endpoint of ["help-requests", "logs", "logs/export"]) {
-    const response = await fetch(
-      `${secondServer.base}dashboard/${endpoint}?runId=${registration.runId}`,
-    );
-    assert.equal(response.status, 404, endpoint);
-    await response.json();
-  }
-  for (const endpoint of ["help-requests", "logs"]) {
-    const runs = await secondServer.get(`dashboard/${endpoint}/runs`);
-    assert.equal(runs.currentRun.id, secondServer.runId);
-    assert.deepEqual(
-      runs.runs.map((run) => run.id),
-      [secondServer.runId],
-    );
-  }
+  const historicalCalls = await fetch(
+    `${secondServer.base}dashboard/help-requests?runId=${registration.runId}`,
+  );
+  assert.equal(historicalCalls.status, 404);
+  await historicalCalls.json();
+  const helpRuns = await secondServer.get("dashboard/help-requests/runs");
+  assert.equal(helpRuns.currentRun.id, secondServer.runId);
+  assert.deepEqual(
+    helpRuns.runs.map((run) => run.id),
+    [secondServer.runId],
+  );
+  // 활동 로그는 이전 실행 이력도 대시보드에서 조회 및 내보내기할 수 있다.
+  const historicalLogs = await fetch(
+    `${secondServer.base}dashboard/logs?runId=${registration.runId}`,
+  );
+  assert.equal(historicalLogs.status, 200);
+  await historicalLogs.json();
+  const logRuns = await secondServer.get("dashboard/logs/runs");
+  assert.equal(logRuns.currentRun.id, secondServer.runId);
+  assert.ok(logRuns.runs.some((run) => run.id === registration.runId));
   const currentCalls = await secondServer.get(
     `dashboard/help-requests?runId=${secondServer.runId}`,
   );

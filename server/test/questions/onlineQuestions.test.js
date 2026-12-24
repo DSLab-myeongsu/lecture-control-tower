@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createLectureServer } from "../../test-support/studentAuth.js";
 import { makeClient } from "../../test-support/httpClient.js";
 
-test("online questions and replies are separate from onsite help and scoped to the originating client", async (t) => {
+test("onsite and online questions are separate from help and scoped to the originating client", async (t) => {
   const server = createLectureServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -24,10 +24,6 @@ test("online questions and replies are separate from onsite help and scoped to t
   for (const student of [online, other, onsite])
     assert.equal((await post("student/connect", student)).status, 200);
   assert.equal((await post("student/help-request", online)).status, 403);
-  assert.equal(
-    (await post("student/questions/send", { ...onsite, text: "test" })).status,
-    403,
-  );
   assert.equal((await post("student/help-request", onsite)).status, 200);
   assert.equal(
     (await post("student/questions/send", { ...online, text: " " })).status,
@@ -38,6 +34,26 @@ test("online questions and replies are separate from onsite help and scoped to t
     initial = once(events, "online-questions");
   });
   assert.deepEqual((await initial)[0], []);
+  const onsiteQuestion = await post("student/questions/send", {
+    ...onsite,
+    text: "현장 질문",
+  });
+  assert.equal(onsiteQuestion.status, 200);
+  assert.equal(
+    (await post("dashboard/questions/answer", {
+      id: onsiteQuestion.data.question.id,
+      text: "현장 답변",
+    })).status,
+    200,
+  );
+  assert.equal(
+    (await post("student/questions/list", onsite)).data.questions[0].answer,
+    "현장 답변",
+  );
+  assert.equal(
+    (await post("student/heartbeat", onsite)).data.questionReplyCount,
+    1,
+  );
   const changed = once(viewer, "online-question-changed");
   const created = await post("student/questions/send", {
     ...online,

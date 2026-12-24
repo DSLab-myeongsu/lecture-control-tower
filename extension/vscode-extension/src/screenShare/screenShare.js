@@ -83,8 +83,10 @@ async function openScreenShare(session, sendRequest, invite) {
       )
         return reply(403, {});
       const action = request.url.slice(route.length + 1);
-      if (!["start", "signal", "stop"].includes(action)) return reply(404, {});
-      const maxBodyBytes = action === "signal" ? 131072 : 8192;
+      if (!["start", "signal", "frame", "stop"].includes(action))
+        return reply(404, {});
+      const maxBodyBytes =
+        action === "frame" ? 1210000 : action === "signal" ? 131072 : 8192;
       let size = 0;
       const chunks = [];
       for await (const chunk of request) {
@@ -124,6 +126,18 @@ async function openScreenShare(session, sendRequest, invite) {
               maxAttempts: 1,
               timeoutMs: 7_000,
             },
+          ),
+        );
+      } else if (action === "frame") {
+        if (!shareId) return reply(409, {});
+        if (!session.ready) return reply(503, {});
+        return reply(
+          200,
+          await sendRequest(
+            session,
+            "screen-share/frame",
+            { shareId, frame: body.frame },
+            { maxAttempts: 1, timeoutMs: 7_000 },
           ),
         );
       } else {

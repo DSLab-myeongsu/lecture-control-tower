@@ -212,3 +212,65 @@ test("a closed local bridge stops browser capture instead of retrying remote sig
   assert.equal(page.stopped(), true);
   assert.equal(page.element("badge").dataset.state, "ended");
 });
+
+test("fatal frame upload errors stop relay scheduling while transient errors retry", async () => {
+  for (const [status, shouldStop] of [
+    [409, true],
+    [410, true],
+    [502, false],
+  ]) {
+    const page = makePage();
+    let scheduledDelays = [];
+    let frameAttempt = 0;
+    const preview = page.element("preview");
+    preview.videoWidth = 640;
+    preview.videoHeight = 360;
+    page.sandbox.document.createElement = () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage() {} }),
+      toDataURL: () => "data:image/jpeg;base64,/9j/2w==",
+    });
+    page.sandbox.fetch = async (url) => {
+      if (url.endsWith("/start"))
+        return {
+          ok: true,
+          json: async () => ({ iceServers: [{ urls: "stun:test" }] }),
+        };
+      if (url.endsWith("/frame")) {
+        frameAttempt++;
+        return {
+          ok: false,
+          status,
+          json: async () => ({ error: "frame failed" }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ viewers: [], relayRequested: true }),
+      };
+    };
+    const callbacks = [];
+    page.sandbox.setTimeout = (callback, delay) => {
+      scheduledDelays.push(delay);
+      callbacks.push({ callback, delay });
+      return callbacks.length;
+    };
+    page.sandbox.clearTimeout = () => {};
+    await page.element("select").onclick();
+    const running = page.element("start").onclick();
+    // Wait for signal loop to trigger setRelay(true) and schedule first relay tick (500ms)
+    await new Promise((resolve) => setImmediate(resolve));
+    const relayTick = callbacks.find((entry) => entry.delay === 500);
+    assert.ok(relayTick, "expected initial relay timer");
+    scheduledDelays = [];
+    await relayTick.callback();
+    assert.equal(frameAttempt, 1);
+    assert.equal(scheduledDelays.includes(500), !shouldStop);
+    page.hide();
+    // Drain waiting signal timer so transmit() exits cleanly
+    const signalTick = callbacks.find((entry) => entry.delay === 800);
+    signalTick?.callback();
+    await running;
+  }
+});

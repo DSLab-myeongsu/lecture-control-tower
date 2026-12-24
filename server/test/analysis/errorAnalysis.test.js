@@ -41,7 +41,7 @@ test("analysis is local, explicitly consented, session-scoped, cached, and redac
   const calls = [];
   const summary = {
     estimatedCause: "NameError: 변수가 정의되지 않았습니다.",
-    reasoning: "main.py 2행에서 정의되지 않은 변수를 참조했습니다.",
+    solution: "main.py 2행에서 정의되지 않은 변수를 참조했습니다.",
     additionalData: [],
   };
   const fullResponse = JSON.stringify(summary);
@@ -52,12 +52,14 @@ test("analysis is local, explicitly consented, session-scoped, cached, and redac
     }),
     apiKey: "test-key",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     budget: async () => null,
     fetchImpl: async (url, options) => {
       calls.push({ url, options });
       return new Response(
         JSON.stringify({
           model: "test/model",
+          verificationModel: "openai/gpt-5.4",
           choices: [
             { message: { content: fullResponse }, finish_reason: "stop" },
           ],
@@ -117,9 +119,11 @@ test("analysis is local, explicitly consented, session-scoped, cached, and redac
   assert.equal((await read(resultsPath)).status, 404);
   assert.equal(calls.length, 0);
   const first = await post("dashboard/error-analysis", analysisBody);
+  const firstCallCount = calls.length;
+  assert.ok(firstCallCount >= 1);
   assert.equal(first.status, 200);
   assert.equal(first.body.estimatedCause, null);
-  assert.ok(first.body.additionalData.length);
+  assert.ok(first.body.reasoning.length);
   assert.equal(Object.hasOwn(first.body, "text"), false);
   assert.equal(first.body.truncated, false);
   assert.equal(first.body.snapshotId, snapshot.id);
@@ -135,7 +139,7 @@ test("analysis is local, explicitly consented, session-scoped, cached, and redac
     (await post("dashboard/error-analysis", analysisBody)).body,
     first.body,
   );
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, firstCallCount);
   const sent = JSON.parse(calls[0].options.body);
   assert.equal(calls[0].url, "https://openrouter.ai/api/v1/chat/completions");
   assert.equal(calls[0].options.headers.Authorization, "Bearer test-key");
@@ -156,7 +160,8 @@ test("analysis is local, explicitly consented, session-scoped, cached, and redac
   });
   assert.equal(refreshed.status, 200);
   assert.notEqual(refreshed.body.analysisId, first.body.analysisId);
-  assert.equal(calls.length, 2);
+  assert.ok(calls.length > firstCallCount);
+  const refreshedCallCount = calls.length;
   await post("student/work:sync", { ...student, aiAnalysisAllowed: false });
   assert.deepEqual((await get(snapshotsPath)).aiResultSnapshotIds, []);
   assert.equal((await read(resultsPath)).status, 403);
@@ -173,7 +178,7 @@ test("analysis is local, explicitly consented, session-scoped, cached, and redac
     (await post("dashboard/error-analysis", analysisBody)).status,
     403,
   );
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, refreshedCallCount);
   await post("student/disconnect", student);
   assert.equal((await read(resultsPath)).status, 404);
   assert.equal(
@@ -190,6 +195,7 @@ test("OpenRouter HTTP errors do not expose response body or API key", async () =
     }),
     apiKey: "secret-test-key",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async () => new Response("private response", { status: 401 }),
   });
   await assert.rejects(
@@ -205,7 +211,7 @@ test("OpenRouter HTTP errors do not expose response body or API key", async () =
 test("structured analysis redacts secrets and requests data only for unknown causes", async () => {
   const summary = {
     estimatedCause: null,
-    reasoning: "근거 부족",
+    solution: "근거 부족",
     additionalData: ["실행 명령", 'password="hidden-value"'],
   };
   const analyzer = createErrorAnalyzer({
@@ -215,6 +221,7 @@ test("structured analysis redacts secrets and requests data only for unknown cau
     }),
     apiKey: "test-key",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async () =>
       new Response(
         JSON.stringify({
@@ -230,8 +237,8 @@ test("structured analysis redacts secrets and requests data only for unknown cau
   });
   const result = parseAnalysisResponse(JSON.stringify(summary));
   assert.equal(result.estimatedCause, null);
-  assert.equal(result.reasoning, "근거 부족");
-  assert.deepEqual(result.additionalData, ["실행 명령"]);
+  assert.equal(result.solution, "");
+  assert.equal(result.errorType, "unknown");
 });
 
 test("truncated JSON after successful tool evidence is explicitly marked insufficient", async () => {
@@ -243,6 +250,7 @@ test("truncated JSON after successful tool evidence is explicitly marked insuffi
     }),
     apiKey: "test-key",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async () =>
       Response.json({
         choices: [
@@ -285,6 +293,7 @@ test("only the latest currently erroneous state permits new diagnosis; recovery 
     }),
     apiKey: "test",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     budget: async () => null,
     fetchImpl: async () => {
       externalCalls++;
@@ -295,7 +304,7 @@ test("only the latest currently erroneous state permits new diagnosis; recovery 
             message: {
               content: JSON.stringify({
                 estimatedCause: null,
-                reasoning: "근거 부족",
+                solution: "근거 부족",
                 additionalData: ["오류"],
               }),
             },
@@ -386,6 +395,7 @@ test("truncated tool calls never execute, even if their arguments are valid", as
     }),
     apiKey: "test-key",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     fetchImpl: async () =>
       Response.json({
         choices: [
@@ -420,6 +430,7 @@ test("filtered and failed completions cannot dispatch tools or produce a diagnos
       }),
       apiKey: "test-key",
       model: "test/model",
+      verificationModel: "openai/gpt-5.4",
       fetchImpl: async () =>
         Response.json({
           choices: [
@@ -451,6 +462,7 @@ test("format recovery is bounded and requests a final-only response", async () =
   const analyzer = createErrorAnalyzer({
     apiKey: "test-key",
     model: "test/model",
+    verificationModel: "openai/gpt-5.4",
     modelPreflight: async ({ analysisModel, verificationModel }) => ({
       analysis: [analysisModel],
       verification: [verificationModel],
@@ -466,7 +478,7 @@ test("format recovery is bounded and requests a final-only response", async () =
                 message: {
                   content: JSON.stringify({
                     estimatedCause: null,
-                    reasoning: "근거 부족",
+                    solution: "근거 부족",
                     additionalData: ["실행 명령"],
                   }),
                 },

@@ -12,7 +12,8 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
       this.style = {};
       this.classes = new Set();
       this.classList = {
-        toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name),
+        toggle: (name, enabled) =>
+          enabled ? this.classes.add(name) : this.classes.delete(name),
       };
     }
     append(...children) {
@@ -35,7 +36,17 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
       this.removed = true;
     }
   }
+  const documentListeners = new Map();
   const document = {
+    addEventListener(type, handler, capture) {
+      assert.equal(capture, true);
+      documentListeners.set(type, handler);
+    },
+    removeEventListener(type, handler, capture) {
+      assert.equal(capture, true);
+      assert.equal(documentListeners.get(type), handler);
+      documentListeners.delete(type);
+    },
     documentElement: new Element("html"),
     getElementById: () => null,
     createElement: (tag) => new Element(tag),
@@ -57,7 +68,9 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
     "assistant.webp",
   );
   const host = document.documentElement.children[0];
-  const [panel, launcher, backdrop] = host.shadow.children;
+  const [panel, actions, backdrop] = host.shadow.children;
+  const [quickHelp, launcher] = actions.children;
+  assert.equal(quickHelp.hidden, true);
   const frame = panel.children[1];
   const sentMessages = [];
   frame.contentWindow = {
@@ -72,8 +85,15 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
       source: frame.contentWindow,
       data: { connectionStatus },
     });
-  const reportQuestions = (questionsExpanded, origin = "chrome-extension://test") =>
-    messageListener({ origin, source: frame.contentWindow, data: { questionsExpanded } });
+  const reportQuestions = (
+    questionsExpanded,
+    origin = "chrome-extension://test",
+  ) =>
+    messageListener({
+      origin,
+      source: frame.contentWindow,
+      data: { questionsExpanded },
+    });
   reportQuestions(true, "https://example.com");
   assert.equal(panel.classes.has("questions-expanded"), false);
   assert.equal(backdrop.hidden, true);
@@ -83,6 +103,7 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
   launcher.listeners.click();
   assert.equal(backdrop.hidden, false);
   backdrop.listeners.click();
+  assert.equal(panel.hidden, true);
   assert.deepEqual(sentMessages, [
     { message: { closeModal: true }, origin: "chrome-extension://test" },
   ]);
@@ -91,6 +112,28 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
   reportQuestions(false);
   assert.equal(panel.classes.has("questions-expanded"), false);
   assert.equal(backdrop.hidden, true);
+  messageListener({ origin: "chrome-extension://test", source: frame.contentWindow, data: { quickHelp: { available: true, captureAllowed: false } } });
+  assert.equal(quickHelp.hidden, false);
+  assert.match(quickHelp.children[1].textContent, /동의/);
+  quickHelp.listeners.click({ isTrusted: false });
+  assert.equal(panel.hidden, true);
+  quickHelp.listeners.click({ isTrusted: true });
+  assert.equal(panel.hidden, false);
+  assert.deepEqual(sentMessages.at(-1).message, { showHelp: true });
+  const reportHelp = (origin) => messageListener({
+    origin, source: frame.contentWindow, data: { helpExpanded: true },
+  });
+  reportHelp("https://example.com");
+  assert.equal(panel.classes.has("help-expanded"), false);
+  reportHelp("chrome-extension://test");
+  assert.equal(panel.classes.has("help-expanded"), true);
+  assert.equal(backdrop.hidden, false);
+  panel.children[0].children[1].listeners.click();
+  assert.equal(panel.classes.has("help-expanded"), false);
+  assert.equal(backdrop.hidden, true);
+  assert.deepEqual(sentMessages.at(-1).message, { closeHelp: true });
+  messageListener({ origin: "chrome-extension://test", source: frame.contentWindow, data: { quickHelp: { available: false } } });
+  assert.equal(quickHelp.hidden, true);
   report("온라인 1번");
   assert.equal(status.attributes["data-connected"], "true");
   report("온라인 1번 · 확인 중");
@@ -120,6 +163,15 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
   assert.equal(launcher.focused, true);
   launcher.listeners.click();
   assert.equal(panel.children[1], frame);
+  const outsideClick = documentListeners.get("click");
+  outsideClick({ composedPath: () => [host, document] });
+  assert.equal(panel.hidden, false);
+  outsideClick({ composedPath: () => [document.documentElement, document] });
+  assert.equal(panel.hidden, true);
+  assert.equal(launcher.attributes["aria-expanded"], "false");
+  launcher.listeners.click();
+  assert.equal(panel.children[1], frame);
   dispose();
+  assert.equal(documentListeners.has("click"), false);
   assert.equal(host.removed, true);
 });

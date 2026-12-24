@@ -194,7 +194,10 @@ export async function realtimePost(
   id = crypto.randomUUID(),
   code,
 ) {
-  if (action === "questions/send" && body.image)
+  if (
+    action === "chrome/screen-share/frame" ||
+    (["questions/send", "help-request"].includes(action) && body.image)
+  )
     return post(session, action, body, id);
   if (
     [

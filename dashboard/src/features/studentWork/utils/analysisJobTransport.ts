@@ -16,18 +16,32 @@ function retryAfterMs(value: string | null) {
   );
 }
 
-function waitForPoll(delayMs: number, signal: AbortSignal): Promise<void> {
+function waitForPoll(delayMs: number, signal: AbortSignal): Promise<boolean> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const abort = () => {
+    const doc = globalThis.document;
+    const cleanup = () => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      doc?.removeEventListener("visibilitychange", onVisible);
+    };
+    const abort = () => {
+      cleanup();
       reject(signal.reason);
     };
+    const onVisible = () => {
+      // 백그라운드 탭에서 복귀하면 스로틀된 타이머를 기다리지 않고 즉시 상태를 조회한다.
+      if (doc?.visibilityState === "visible") {
+        cleanup();
+        resolve(true);
+      }
+    };
     const timer = setTimeout(() => {
-      signal.removeEventListener("abort", abort);
-      resolve();
+      cleanup();
+      resolve(false);
     }, delayMs);
     signal.addEventListener("abort", abort, { once: true });
+    doc?.addEventListener("visibilitychange", onVisible);
   });
 }
 
@@ -93,12 +107,20 @@ export async function runAnalysisJob(payload: object, signal: AbortSignal) {
       // 서버의 조회 lease보다 먼저 복구 또는 취소를 결정한다.
       if (remaining <= 0 || (failures && delay >= remaining))
         throw Error("AI 분석 연결을 복구하지 못했습니다.");
-      await waitForPoll(Math.min(delay, remaining), signal);
+      const wokeByVisibility = await waitForPoll(
+        Math.min(delay, remaining),
+        signal,
+      );
+      // 백그라운드 탭 복귀 직후 일시 오류 한 번으로 즉시 실패하지 않도록 복구 윈도우를 갱신한다.
+      if (wokeByVisibility && Date.now() - lastContact >= RECOVERY_WINDOW_MS) {
+        lastContact = Date.now();
+        failures = 0;
+      }
     }
     throw Error("AI 분석 응답 시간이 초과되었습니다.");
   } finally {
-    if (!terminal) {
-      // 화면 이동이나 연결 복구 실패 시 작업을 명시적으로 취소한다.
+    if (!terminal && signal.aborted) {
+      // 명시적 취소나 동의 철회 시에만 서버 작업을 중단한다.
       void fetch(JOB_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

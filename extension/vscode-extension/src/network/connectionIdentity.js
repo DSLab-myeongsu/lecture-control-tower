@@ -10,7 +10,9 @@ function parseConnectionIdentity(query, development) {
   try {
     if (typeof query !== "string" || query.length > 4096) throw Error();
     const identity = JSON.parse(
-      query.startsWith("{") ? query : decodeURIComponent(query),
+      query.startsWith("identity=")
+        ? new URLSearchParams(query).get("identity")
+        : query.startsWith("{") ? query : decodeURIComponent(query),
     );
     if (!identity || typeof identity !== "object" || Array.isArray(identity))
       throw Error();

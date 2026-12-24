@@ -304,3 +304,47 @@ test("workspace host restart restores the editor token and explicit disconnect r
   assert.equal(values.size, 0);
   await restored.deactivate();
 });
+
+test("normal VS Code window restores a previously approved local development session", async () => {
+  const values = new Map();
+  const secrets = {
+    get: async (key) => values.get(key),
+    store: async (key, value) => values.set(key, value),
+    delete: async (key) => values.delete(key),
+  };
+  const development = createHarness({ development: true, secrets });
+  await new Promise(setImmediate);
+  await development.pair({ serverUrl: "http://localhost:3000" });
+  await development.deactivate();
+  const normalWindow = createHarness({ secrets });
+  await new Promise(setImmediate);
+  assert.equal(normalWindow.requests[0].url, "http://localhost:3000/api/student/editor/resume");
+  assert.equal(normalWindow.confirmations.length, 0);
+  await normalWindow.deactivate();
+});
+
+
+test("development host restart prefers the saved editor token over the inherited one-time ticket", async () => {
+  const values = new Map();
+  const secrets = {
+    get: async (key) => values.get(key),
+    store: async (key, value) => values.set(key, value),
+    delete: async (key) => values.delete(key),
+  };
+  const developmentIdentity = {
+    serverUrl: "http://localhost:3000",
+    clientId: randomUUID(),
+    runId: randomUUID(),
+    seatId: "online-3",
+    ticket: TICKET,
+  };
+  const original = createHarness({ development: true, developmentIdentity, secrets });
+  await new Promise(setImmediate);
+  await original.deactivate();
+  const reopened = createHarness({ development: true, developmentIdentity, secrets });
+  await new Promise(setImmediate);
+  assert.equal(reopened.requests.length, 1);
+  assert.equal(reopened.requests[0].url, developmentIdentity.serverUrl + "/api/student/editor/resume");
+  assert.equal(reopened.requests[0].headers.Authorization, "Bearer " + TOKEN);
+  await reopened.deactivate();
+});

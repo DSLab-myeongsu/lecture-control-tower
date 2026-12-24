@@ -44,6 +44,7 @@ const studentActions = new Set([
   "chrome/screen-share/dismiss",
   "chrome/screen-share/start",
   "chrome/screen-share/signal",
+  "chrome/screen-share/frame",
   "chrome/screen-share/stop",
   "chrome/screen-share/cancel",
   "chrome/signal",
@@ -71,6 +72,7 @@ const dashboardActions = new Set([
   "help-requests/requeue",
   "help-requests/complete",
   "help-requests/record",
+  "help-requests/label",
   "questions/answer",
   "attachment",
   "screen-share/request",
@@ -115,9 +117,7 @@ export function createActionRoutes({
   const studentState = (student) => ({
     seatNumber: seatLayout.numberFor(student.seatId) ?? student.seatNumber,
     pingId: student.pendingPing,
-    questionReplyCount: student.seatId.startsWith("online-")
-      ? onlineQuestions.replyCount(student)
-      : 0,
+    questionReplyCount: onlineQuestions.replyCount(student),
     agentTool: agentTools?.next(student) ?? null,
     agentToolBatch: agentTools?.nextBatch?.(student) ?? [],
     screenShareInvite: student.chromeOwner
@@ -458,7 +458,7 @@ export function createActionRoutes({
                 ? maxRequestBytes
                 : layoutRequest
                   ? 2 * 1024 * 1024
-                  : action === "screen-share/frame"
+                  : action.endsWith("screen-share/frame")
                     ? 1210000
                     : action.endsWith("screen-share/signal")
                       ? 131072
@@ -638,14 +638,18 @@ export function createActionRoutes({
           if (action === "chrome/editor-ticket") {
             if (!student.chromeOwner || editor || !validSession(student, token))
               return fail(403, "Chrome registration required");
-            if (editorBound(student))
-              return fail(409, "Editor already connected");
             // 연동 요청에서 명시적으로 동의한 경우에만 공유 권한을 부여한다.
             if (
               body.workSharingAllowed !== true ||
               typeof body.aiAnalysisAllowed !== "boolean"
             )
               return fail(403, "Explicit editor consent required");
+            if (editorBound(student)) {
+              if (student.floatingAi === true || body.aiAnalysisAllowed !== true)
+                return fail(409, "Editor already connected");
+              // 기존 편집기 권한을 종료하고 새 동의로 다시 연동한다.
+              onDetach(student);
+            }
             student.floating = true;
             student.floatingShare = true;
             student.floatingAi = body.aiAnalysisAllowed;
@@ -810,7 +814,7 @@ export function createActionRoutes({
         return true;
       }
 
-      if (action === "screen-share/frame") {
+      if (action.endsWith("screen-share/frame")) {
         if (
           typeof body.frame !== "string" ||
           body.frame.length > 1200004 ||
@@ -831,6 +835,7 @@ export function createActionRoutes({
           "disconnect",
           "suspend",
           "screen-share/frame",
+          "chrome/screen-share/frame",
           "questions/list",
           "attachment",
         ].includes(action);

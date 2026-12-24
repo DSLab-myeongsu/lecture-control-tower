@@ -93,3 +93,86 @@ test("cancellation during retry cancels the same server job", async (t) => {
     JSON.parse(requests[1].options.body).jobId,
   );
 });
+
+test("visibilitychange to visible wakes polling immediately", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const originalDocument = globalThis.document;
+  const listeners = new Set();
+  const mockDocument = {
+    visibilityState: "hidden",
+    addEventListener(type, listener) {
+      if (type === "visibilitychange") listeners.add(listener);
+    },
+    removeEventListener(type, listener) {
+      if (type === "visibilitychange") listeners.delete(listener);
+    },
+  };
+  globalThis.document = mockDocument;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options });
+    if (calls.length === 1) return Response.json({}, { status: 202 });
+    return Response.json({ snapshotId: "snapshot", estimatedCause: "ok" });
+  });
+  try {
+    const resultPromise = runAnalysisJob({}, new AbortController().signal);
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    await tick();
+    assert.equal(calls.length, 1);
+    assert.equal(listeners.size, 1);
+    mockDocument.visibilityState = "visible";
+    for (const listener of [...listeners]) listener();
+    await tick();
+    const result = await resultPromise;
+    assert.equal(calls.length, 2);
+    assert.equal(result.response.status, 200);
+    assert.equal(listeners.size, 0);
+  } finally {
+    globalThis.document = originalDocument;
+  }
+});
+
+test("visibilitychange after recovery window resets grace period before failing on a single transient error", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let fakeNow = 1_000_000;
+  t.mock.method(Date, "now", () => fakeNow);
+  const originalDocument = globalThis.document;
+  const listeners = new Set();
+  const mockDocument = {
+    visibilityState: "hidden",
+    addEventListener(type, listener) {
+      if (type === "visibilitychange") listeners.add(listener);
+    },
+    removeEventListener(type, listener) {
+      if (type === "visibilitychange") listeners.delete(listener);
+    },
+  };
+  globalThis.document = mockDocument;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options });
+    if (calls.length === 1) return Response.json({}, { status: 202 });
+    if (calls.length === 2)
+      return Response.json({ error: "gateway" }, { status: 503 });
+    return Response.json({ snapshotId: "snapshot", estimatedCause: "ok" });
+  });
+  try {
+    const resultPromise = runAnalysisJob({}, new AbortController().signal);
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    await tick();
+    assert.equal(calls.length, 1);
+    fakeNow += 60_000;
+    mockDocument.visibilityState = "visible";
+    for (const listener of [...listeners]) listener();
+    await tick();
+    assert.equal(calls.length, 2);
+    t.mock.timers.tick(8_000);
+    await tick();
+    const result = await resultPromise;
+    assert.equal(calls.length, 3);
+    assert.equal(result.response.status, 200);
+    assert.equal(listeners.size, 0);
+  } finally {
+    globalThis.document = originalDocument;
+  }
+});

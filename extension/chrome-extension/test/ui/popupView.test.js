@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createQuestionList,
+  editorConsentNote,
+  renderSurveyConsents,
   setAttribute,
   setText,
 } from "../../src/popupView.js";
@@ -81,4 +83,35 @@ test("question refresh preserves nodes, scroll, and literal user text", () => {
   assert.notEqual(list.children[0], original);
   refresh([]);
   assert.equal(list.textContent, "보낸 질문이 없습니다.");
+});
+
+test("editor consent guidance matches outstanding consent items", () => {
+  assert.match(editorConsentNote(false, false), /실습 정보 공유 동의가 필요하며, 외부 AI 분석 동의는 선택/);
+  assert.doesNotMatch(editorConsentNote(false, true), /외부 AI/);
+  assert.match(editorConsentNote(true, false), /동의하지 않아도 VS Code 연동/);
+  assert.equal(editorConsentNote(true, true), "");
+});
+
+
+test("survey displays only outstanding consents and preserves the next button", () => {
+  const ids = ["survey-share-consent", "survey-ai-consent", "survey-capture-consent"];
+  const elements = Object.fromEntries(ids.map(id => {
+    const label = { hidden: false };
+    return [id, { checked: true, closest: () => label }];
+  }));
+  elements["survey-consents"] = { hidden: false };
+  elements["survey-next"] = { hidden: false };
+  const document = { getElementById: id => elements[id] };
+  renderSurveyConsents(document, { workSharingAllowed: true }, false);
+  assert.equal(elements[ids[0]].closest().hidden, true);
+  assert.equal(elements[ids[0]].checked, false);
+  assert.equal(elements[ids[1]].closest().hidden, false);
+  assert.equal(elements[ids[1]].checked, true);
+  assert.equal(elements["survey-consents"].hidden, false);
+  renderSurveyConsents(document, { workSharingAllowed: true, aiAnalysisAllowed: true }, true);
+  assert.equal(elements["survey-consents"].hidden, true);
+  assert.equal(elements["survey-next"].hidden, false);
+  renderSurveyConsents(document, undefined, undefined);
+  assert.equal(elements["survey-consents"].hidden, false);
+  assert.ok(ids.every(id => !elements[id].closest().hidden));
 });
