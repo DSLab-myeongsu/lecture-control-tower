@@ -1,33 +1,39 @@
 import { useState } from "react";
-import { Presentation, MessageSquare, Send } from "lucide-react";
+import { Presentation, MessageSquare, Eye, EyeOff } from "lucide-react";
 import { dashboardMutation } from "../../shared/dashboardEvents";
 import type { OnlineQuestion } from "../../shared/types/dashboard";
 import "./onlineQuestions.css";
 import { StudentAttachment } from "../../shared/components/StudentAttachment";
+import { QuestionTags } from "./QuestionTags";
 
 function QuestionCard({
   question,
   connected,
+  availableTags,
 }: {
   question: OnlineQuestion;
   connected: boolean;
+  availableTags: string[];
 }) {
-  const [answer, setAnswer] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  async function sendAnswer(spoken = false) {
-    if (sending || !connected || (!spoken && !answer.trim())) return;
+  const professor = question.kind === "professor";
+  async function present() {
+    if (sending || !connected) return;
     setSending(true);
     setError("");
     try {
-      const response = await dashboardMutation("questions/answer", {
+      const response = await dashboardMutation("questions/present", {
         id: question.id,
-        text: spoken ? "수업 중 구두로 답변했어요." : answer.trim(),
+        presented: !question.presentedAt,
+        expectedRevision: question.presentationRevision ?? 0,
       });
       if (response.status !== 200)
-        throw Error(response.data.error || "답변 전송 실패");
+        throw Error(
+          response.data.error || "질문 표시 상태를 변경하지 못했습니다.",
+        );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "답변 전송 실패");
+      setError(cause instanceof Error ? cause.message : "질문 전달 실패");
     } finally {
       setSending(false);
     }
@@ -36,76 +42,81 @@ function QuestionCard({
     <article className="lct-card lct-question-card">
       <div className="lct-question-meta">
         <strong>
-          {(question.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
-            question.seatNumber +
-            "번"}
+          {question.anonymous
+            ? "익명"
+            : (question.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
+              question.seatNumber +
+              "번"}
         </strong>
         <time dateTime={question.askedAt}>
           {new Date(question.askedAt).toLocaleString("ko-KR")}
         </time>
         <span
-          className={`lct-question-status ${question.answeredAt ? "answered" : "waiting"}`}
+          className={`lct-question-status ${question.answeredAt || (professor && question.presentedAt) ? "answered" : "waiting"}`}
         >
-          {question.answeredAt ? "답변 완료" : "답변 대기"}
+          {professor
+            ? question.answeredAt
+              ? "답변 완료"
+              : question.presentedAt
+                ? "교수님 플로팅 표시 중"
+                : "전달 대기"
+            : question.answeredAt
+              ? "답변 완료"
+              : question.tags?.length
+                ? "태그 분류됨"
+                : "미분류"}
         </span>
       </div>
       <p className="lct-question-text">{question.text}</p>
+      {!professor && (
+        <QuestionTags
+          question={question}
+          availableTags={availableTags}
+          connected={connected}
+        />
+      )}
       {question.attached && !question.answeredAt && (
         <StudentAttachment id={question.id} />
       )}
-      {question.answeredAt ? (
-        <div className="lct-question-answer">
-          <strong>
-            {question.kind === "professor" ? "강사 답변" : "조교 답변"}
-          </strong>
-          <p>{question.answer}</p>
-          <time dateTime={question.answeredAt}>
-            {new Date(question.answeredAt).toLocaleString("ko-KR")}
-          </time>
-        </div>
-      ) : (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void sendAnswer();
-          }}
-        >
-          <label htmlFor={`answer-${question.id}`}>답변 작성</label>
-          <textarea
-            id={`answer-${question.id}`}
-            rows={3}
-            maxLength={2000}
-            value={answer}
-            onChange={(event) => setAnswer(event.target.value)}
-            placeholder="수강생에게 전달할 답변을 입력하세요."
-          />
-          <div className="lct-question-actions">
-            {question.kind === "professor" ? (
-              <button
-                type="button"
-                disabled={!!answer.trim() || !connected || sending}
-                onClick={() => void sendAnswer(true)}
-              >
-                구두 답변 완료
-              </button>
-            ) : (
-              <small>질문한 수강생에게만 답변이 전달돼요.</small>
-            )}
+      {professor ? (
+        <div className="lct-question-presentation">
+          <small>
+            {question.answeredAt
+              ? "교수님이 답변을 완료한 질문입니다."
+              : question.presentedAt
+                ? "교수님 플로팅에 이 질문이 표시됩니다."
+                : "전달할 질문을 선택하면 교수님 플로팅에 표시됩니다."}
+          </small>
+          {!question.answeredAt && (
             <button
-              type="submit"
-              disabled={!connected || sending || !answer.trim()}
+              type="button"
+              disabled={!connected || sending}
+              aria-pressed={Boolean(question.presentedAt)}
+              onClick={() => void present()}
             >
-              <Send size={15} />
-              {sending ? "전송 중" : "답변 보내기"}
+              {question.presentedAt ? <EyeOff size={15} /> : <Eye size={15} />}
+              {sending
+                ? "변경 중"
+                : question.presentedAt
+                  ? "표시 해제"
+                  : "교수님께 표시"}
             </button>
-          </div>
+          )}
           {error && (
             <p role="alert" className="lct-question-error">
               {error}
             </p>
           )}
-        </form>
-      )}
+        </div>
+      ) : question.answeredAt ? (
+        <div className="lct-question-answer">
+          <strong>조교 답변</strong>
+          <p>{question.answer}</p>
+          <time dateTime={question.answeredAt}>
+            {new Date(question.answeredAt).toLocaleString("ko-KR")}
+          </time>
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -114,22 +125,34 @@ export default function OnlineQuestionsPage({
   questions,
   professor,
   connected,
+  availableTags = [],
 }: {
   questions: OnlineQuestion[];
   professor: boolean;
   connected: boolean;
+  availableTags?: string[];
 }) {
-  const [filter, setFilter] = useState<"all" | "pending" | "answered">("all");
+  const [filter, setFilter] = useState<
+    "all" | "pending" | "answered" | "presented" | "classified"
+  >("all");
   const Icon = professor ? Presentation : MessageSquare;
-  const pendingCount = questions.filter(
-    (question) => !question.answeredAt,
+  const pendingCount = questions.filter((question) =>
+    professor
+      ? !question.answeredAt && !question.presentedAt
+      : !question.tags?.length,
   ).length;
   const visibleQuestions = questions.filter(
     (question) =>
       filter === "all" ||
+      (filter === "presented" &&
+        Boolean(question.presentedAt) &&
+        !question.answeredAt) ||
+      (filter === "classified" && Boolean(question.tags?.length)) ||
       (filter === "pending"
-        ? !question.answeredAt
-        : Boolean(question.answeredAt)),
+        ? professor
+          ? !question.answeredAt && !question.presentedAt
+          : !question.tags?.length
+        : filter === "answered" && Boolean(question.answeredAt)),
   );
   return (
     <div className="lct-dashboard-page lct-questions-page">
@@ -142,23 +165,44 @@ export default function OnlineQuestionsPage({
             <h2>{professor ? "강사 질문" : "조교 질문"}</h2>
             <p>
               {professor
-                ? "수강생이 강사에게 보낸 질문을 확인하고 답변해요."
-                : "현장과 온라인 수강생이 조교에게 보낸 질문을 확인하고 답변해요."}
+                ? "수강생의 질문을 검토하고 교수님 플로팅에 표시해요."
+                : "현장과 온라인 수강생의 실습 질문을 확인하고 태그로 분류해요."}
             </p>
           </div>
         </div>
       </header>
       {!connected && (
         <p role="status" className="lct-connection-notice">
-          서버 연결 대기 중 · 답변 전송을 사용할 수 없습니다.
+          서버 연결 대기 중 · 질문을 수정하거나 전달할 수 없습니다.
         </p>
       )}
       <div className="lct-question-filters" aria-label="질문 상태 필터">
         {(
           [
             ["all", `전체 ${questions.length}`],
-            ["pending", `답변 대기 ${pendingCount}`],
-            ["answered", `답변 완료 ${questions.length - pendingCount}`],
+            [
+              "pending",
+              professor
+                ? `전달 대기 ${pendingCount}`
+                : `미분류 ${pendingCount}`,
+            ],
+            ...(professor
+              ? [
+                  [
+                    "presented",
+                    `표시 중 ${questions.filter((q) => q.presentedAt && !q.answeredAt).length}`,
+                  ] as const,
+                  [
+                    "answered",
+                    `답변 완료 ${questions.filter((q) => q.answeredAt).length}`,
+                  ] as const,
+                ]
+              : [
+                  [
+                    "classified",
+                    `분류됨 ${questions.length - pendingCount}`,
+                  ] as const,
+                ]),
           ] as const
         ).map(([value, label]) => (
           <button
@@ -178,8 +222,12 @@ export default function OnlineQuestionsPage({
             {filter === "all"
               ? "아직 질문이 없어요"
               : filter === "pending"
-                ? "답변을 기다리는 질문이 없어요"
-                : "아직 답변한 질문이 없어요"}
+                ? professor
+                  ? "전달을 기다리는 질문이 없어요"
+                  : "미분류 질문이 없어요"
+                : professor && filter === "presented"
+                  ? "표시 중인 질문이 없어요"
+                  : "해당 상태의 질문이 없어요"}
           </strong>
           <span>
             {filter === "all"
@@ -195,6 +243,7 @@ export default function OnlineQuestionsPage({
             key={question.id}
             question={question}
             connected={connected}
+            availableTags={availableTags}
           />
         ))
       )}

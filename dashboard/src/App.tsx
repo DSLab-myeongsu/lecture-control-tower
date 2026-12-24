@@ -78,12 +78,12 @@ export default function App() {
       onMenuChange={changeMenu}
       professorCount={
         live.onlineQuestions.filter(
-          (q) => q.kind === "professor" && !q.answeredAt,
+          (q) => q.kind === "professor" && !q.answeredAt && !q.presentedAt,
         ).length
       }
       pendingQuestionCount={
         live.onlineQuestions.filter(
-          (question) => question.kind !== "professor" && !question.answeredAt,
+          (question) => question.kind !== "professor" && !question.tags?.length,
         ).length
       }
       pendingHelpCount={live.pendingHelpRequests.length}
@@ -123,6 +123,7 @@ export default function App() {
           <OnlineQuestionsPage
             key={live.serverRun?.id ?? "connecting"}
             professor={questionMenu === "professor"}
+            availableTags={live.questionTags}
             questions={live.onlineQuestions.filter(
               (question) =>
                 (question.kind === "professor") ===

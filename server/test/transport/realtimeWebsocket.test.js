@@ -52,13 +52,14 @@ test("dashboard snapshot readiness and local cursor retrieval work without SSE",
   const { events } = connect(t, local, "/api/dashboard/socket");
   await waitForEvent(events, "realtime:ready");
   assert.deepEqual(
-    events.slice(0, 7).map(({ event }) => event),
+    events.slice(0, 8).map(({ event }) => event),
     [
       "server-run",
       "seat-layout",
       "students",
       "help-requests",
       "online-questions",
+      "question-tags",
       "activity-logs-changed",
       "realtime:ready",
     ],

@@ -33,6 +33,8 @@ export const realtimeActions = {
     "help-requests/record",
     "help-requests/label",
     "questions/answer",
+    "questions/tags",
+    "questions/present",
     "screen-share/request",
     "screen-share/signal",
     "ping",

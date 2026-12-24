@@ -35,6 +35,7 @@ export function pageBuildConfig(outputDirectory, publicUrl) {
         input: {
           popup: resolve(extensionRoot, "popup.html"),
           share: resolve(extensionRoot, "share.html"),
+          instructor: resolve(extensionRoot, "instructor.html"),
         },
       },
     },

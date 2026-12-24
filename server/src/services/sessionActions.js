@@ -115,7 +115,7 @@ export function createSessionActions({
         } = readBody();
         const targetRunDirectory =
           runId || lectureName
-            ? activityLogs.getRunDirectory?.(runId, lectureName) ?? null
+            ? (activityLogs.getRunDirectory?.(runId, lectureName) ?? null)
             : activityLogs.runDirectory;
         if ((runId || lectureName) && !targetRunDirectory) {
           return reply(404, { error: "저장된 실행 기록을 찾을 수 없어요." });
@@ -172,12 +172,32 @@ export function createSessionActions({
             attachmentPath:
               questionAttachmentPath ??
               (result.question.attached
-                ? attachments.getPath?.(result.question.id, "questions") ?? null
+                ? (attachments.getPath?.(result.question.id, "questions") ??
+                  null)
                 : null),
           });
           broadcastActivityLogs();
         }
         notify("online-question-changed", result.question);
+        return reply(200, { question: result.question });
+      }
+      if (
+        ["dashboard/questions/tags", "dashboard/questions/present"].includes(
+          actionKey,
+        )
+      ) {
+        const { id, tags, presented, expectedRevision } = readBody();
+        if (typeof id !== "string")
+          return reply(400, { error: "질문을 선택하세요." });
+        const result =
+          action === "questions/tags"
+            ? onlineQuestions.setTags(id, tags, expectedRevision)
+            : onlineQuestions.present(id, presented, expectedRevision);
+        if (result.error) return reply(result.status, { error: result.error });
+        notify("online-question-changed", result.question);
+        if (action === "questions/tags")
+          notify("question-tags", onlineQuestions.tags());
+        wakeStudent(students.get(result.question.seatId));
         return reply(200, { question: result.question });
       }
       if (actionKey === "dashboard/questions/answer") {
@@ -1197,7 +1217,11 @@ export function createSessionActions({
         } = readBody();
         const action = actionKey.split("/").at(-1);
         if (
-          (action === "label" && (typeof errorType !== "string" || typeof captureNote !== "string" || errorType.length > 300 || captureNote.length > 1000)) ||
+          (action === "label" &&
+            (typeof errorType !== "string" ||
+              typeof captureNote !== "string" ||
+              errorType.length > 300 ||
+              captureNote.length > 1000)) ||
           typeof id !== "string" ||
           typeof runId !== "string" ||
           (expectedRevision !== undefined &&
@@ -1219,7 +1243,9 @@ export function createSessionActions({
           action,
           ["complete", "record"].includes(action)
             ? { errorRelated, reason: reason.trim(), notes: notes.trim() }
-            : action === "label" ? { errorType: errorType.trim(), captureNote: captureNote.trim() } : {},
+            : action === "label"
+              ? { errorType: errorType.trim(), captureNote: captureNote.trim() }
+              : {},
           runId,
           expectedRevision,
           (request) => {
@@ -1248,7 +1274,7 @@ export function createSessionActions({
           (result.request.errorType || result.request.captureNote)
         ) {
           const attachmentPath = result.request.attached
-            ? attachments.persist?.(result.request.id, "help") ?? null
+            ? (attachments.persist?.(result.request.id, "help") ?? null)
             : null;
           activityLogs.recordHelpCapture(result.request, { attachmentPath });
           broadcastActivityLogs();

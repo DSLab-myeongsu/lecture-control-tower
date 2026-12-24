@@ -100,6 +100,18 @@ export function createLectureServer({
   const instructorSignals = createInstructorSignals(
     students,
     instructorAccessCode,
+    () => onlineQuestions.forInstructor(),
+    {
+      history: () => onlineQuestions.instructorHistory(),
+      complete: (id, expectedRevision) => {
+        const result = onlineQuestions.completeProfessor(id, expectedRevision);
+        if (!result.error && !result.replayed) {
+          notify("online-question-changed", result.question);
+          realtimeSockets?.wake(students.get(result.question.seatId));
+        }
+        return result;
+      },
+    },
   );
   let realtimeSockets;
   const agentTools = createAgentToolBroker({
@@ -419,7 +431,11 @@ export function createLectureServer({
     return true;
   }
 
-  const notify = (event, payload) => transport?.emit(event, payload);
+  const notify = (event, payload) => {
+    transport?.emit(event, payload);
+    if (event === "online-question-changed")
+      realtimeSockets?.emitInstructorSignals();
+  };
   const requestHandler = createRequestHandler({
     agentTools,
     students,

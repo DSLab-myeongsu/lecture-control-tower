@@ -26,7 +26,7 @@ export function createInstructorSession({
   let state = { status: "signed-out", snapshot: null };
 
   function publish(status, snapshot = null) {
-    // 명시적인 집계 필드만 콘텐츠 스크립트에 전달
+    // 집계와 조교가 선택한 질문 본문만 전달하며 인증·수강생 식별 정보는 제외한다.
     state = {
       status,
       snapshot: snapshot
@@ -38,6 +38,13 @@ export function createInstructorSession({
             },
             connected: snapshot.connected,
             responded: snapshot.responded,
+            ...(snapshot.questions
+              ? {
+                  questions: snapshot.questions.map(
+                    ({ id, text, presentedAt }) => ({ id, text, presentedAt }),
+                  ),
+                }
+              : {}),
           }
         : null,
     };
@@ -217,6 +224,19 @@ export function createInstructorSession({
       permissionRequired: state.status === "permission-required",
     };
   }
+  async function questions() {
+    if (!session || !(await permissionGranted()))
+      throw Error("강사 접속 및 서버 접근 권한을 확인하세요.");
+    return request(serverUrl, "questions", { token: session.token });
+  }
+  async function completeQuestion(id, expectedRevision) {
+    if (!session || !(await permissionGranted()))
+      throw Error("강사 접속 및 서버 접근 권한을 확인하세요.");
+    return request(serverUrl, "questions/complete", {
+      token: session.token,
+      body: { id, expectedRevision },
+    });
+  }
   return {
     restore,
     login,
@@ -224,6 +244,8 @@ export function createInstructorSession({
     wake,
     subscribe,
     view,
+    questions,
+    completeQuestion,
     get active() {
       return Boolean(session);
     },

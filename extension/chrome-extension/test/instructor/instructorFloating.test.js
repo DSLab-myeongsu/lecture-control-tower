@@ -18,6 +18,9 @@ test("instructor overlay switches the existing launcher off and shows only aggre
     append(...children) {
       this.children.push(...children);
     }
+    replaceChildren(...children) {
+      this.children = children;
+    }
     attachShadow() {
       return (this.shadow = new Element("shadow"));
     }
@@ -53,6 +56,7 @@ test("instructor overlay switches the existing launcher off and shows only aggre
   const previousChrome = globalThis.chrome;
   globalThis.chrome = {
     runtime: {
+      getURL: (path) => "chrome-extension://test/" + path,
       connect: () => ({
         onMessage: {
           addListener: (handler) => {
@@ -75,6 +79,13 @@ test("instructor overlay switches the existing launcher off and shows only aggre
   );
   const host = document.documentElement.children[0];
   const card = host.shadow.children[0];
+  const launcher = host.shadow.children[1];
+  assert.equal(card.hidden, true);
+  launcher.onclick();
+  assert.equal(card.hidden, false);
+  assert.equal(launcher.attributes["aria-expanded"], "true");
+  launcher.onclick();
+  assert.equal(card.hidden, true);
   receive({ status: "signed-out", snapshot: null });
   assert.equal(host.style.display, "none");
   receive({
@@ -95,7 +106,56 @@ test("instructor overlay switches the existing launcher off and shows only aggre
     card.children.slice(2, 5).map((item) => item.children[2].textContent),
     ["2명", "1명", "0명"],
   );
+  const questions = card.children.at(-1);
+  assert.equal(questions.hidden, true);
+  receive({
+    status: "connected",
+    snapshot: {
+      counts: { green: 2, yellow: 1, red: 0 },
+      connected: 4,
+      responded: 3,
+      questions: [
+        {
+          id: "question",
+          text: "<img onerror=alert(1)>\n질문 본문",
+          presentedAt: "2026-12-24T01:00:00Z",
+        },
+      ],
+    },
+  });
+  assert.equal(questions.hidden, false);
+  assert.equal(
+    questions.children[0].textContent,
+    "대기 질문 1개 · 전체 보기 →",
+  );
+  assert.equal(
+    questions.children[1].textContent,
+    "<img onerror=alert(1)>\n질문 본문",
+  );
+  receive({
+    status: "connected",
+    snapshot: {
+      counts: { green: 2, yellow: 1, red: 0 },
+      connected: 4,
+      responded: 3,
+      questions: [
+        { id: "old", text: "이전 질문", presentedAt: "2026-12-24T01:00:00Z" },
+        {
+          id: "latest",
+          text: "최신 질문",
+          presentedAt: "2026-12-24T01:01:00Z",
+        },
+      ],
+    },
+  });
+  assert.equal(questions.children.length, 2);
+  assert.equal(
+    questions.children[0].textContent,
+    "대기 질문 2개 · 전체 보기 →",
+  );
+  assert.equal(questions.children[1].textContent, "최신 질문");
   receive({ status: "reconnecting", snapshot: null });
+  assert.equal(questions.hidden, true);
   assert.equal(card.children[2].children[2].textContent, "—");
   receive({ status: "signed-out", snapshot: null });
   assert.equal(roleChanges.at(-1), false);

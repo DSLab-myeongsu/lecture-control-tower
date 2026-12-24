@@ -49,6 +49,7 @@ export function createEventStream({
       { event: "students", payload: snapshot() },
       { event: "help-requests", payload: helpRequests.snapshot() },
       { event: "online-questions", payload: onlineQuestions.snapshot() },
+      { event: "question-tags", payload: onlineQuestions.tags() },
       { event: "activity-logs-changed", payload: {} },
     ];
   }

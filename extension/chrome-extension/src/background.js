@@ -395,6 +395,19 @@ export function initializeBackground({
     let session = await loadSession();
     const { type } = message;
     if (instructor.active) {
+      if (type === "instructor-questions-open") {
+        await chrome.tabs.create({
+          url: chrome.runtime.getURL("instructor.html"),
+          active: true,
+        });
+        return { opened: true };
+      }
+      if (type === "instructor-questions-list") return instructor.questions();
+      if (type === "instructor-question-complete")
+        return instructor.completeQuestion(
+          message.id,
+          message.expectedRevision,
+        );
       if (type === "disconnect") {
         await instructor.logout();
         await chrome.alarms.clear(alarmName);
@@ -693,9 +706,7 @@ export function initializeBackground({
     if (type === "share-control") {
       if (
         !session.seatId.startsWith("online-") ||
-        !["start", "signal", "frame", "stop", "cancel"].includes(
-          message.action,
-        )
+        !["start", "signal", "frame", "stop", "cancel"].includes(message.action)
       )
         throw Error("화면 공유 요청이 올바르지 않습니다.");
       return post(session, "chrome/screen-share/" + message.action, {
@@ -805,15 +816,20 @@ export function initializeBackground({
       await post(session, "chrome/signal", { signal: message.signal });
     if (type === "floating-help") {
       // 콘텐츠 스크립트의 빠른 호출은 기존 동의와 최신 요청 상태를 확인한다.
-      if (sessionView(session).surveyPending || session.seatId.startsWith("online-"))
+      if (
+        sessionView(session).surveyPending ||
+        session.seatId.startsWith("online-")
+      )
         throw Error("플로팅 패널에서 동의 및 연결 상태를 확인하세요.");
       const current = await refresh(session, false);
       if (message.cancel === true) {
-        if (!message.id || current.state?.activeHelpRequestId !== message.id) return current;
+        if (!message.id || current.state?.activeHelpRequestId !== message.id)
+          return current;
         return perform({ type: "cancel", id: message.id }, sender);
       }
       if (current.state?.activeHelpRequestId) return current;
-      if (session.helpCaptureConsent !== true) throw Error("화면 전송 동의를 확인하세요.");
+      if (session.helpCaptureConsent !== true)
+        throw Error("화면 전송 동의를 확인하세요.");
       return perform({ type: "help" }, sender);
     }
     if (type === "help") {
@@ -942,7 +958,28 @@ export function initializeBackground({
     if (
       sender.id !== chrome.runtime.id ||
       (sender.url !== chrome.runtime.getURL("popup.html") &&
-        !(message.type === "floating-help" && sender.frameId === 0 && /^https?:\/\//.test(sender.url ?? "")) &&
+        !(
+          sender.url?.split("#")[0] ===
+            chrome.runtime.getURL("instructor.html") &&
+          [
+            "connect",
+            "state",
+            "disconnect",
+            "permission-restored",
+            "instructor-questions-list",
+            "instructor-question-complete",
+          ].includes(message.type)
+        ) &&
+        !(
+          message.type === "instructor-questions-open" &&
+          sender.frameId === 0 &&
+          /^https?:\/\//.test(sender.url ?? "")
+        ) &&
+        !(
+          message.type === "floating-help" &&
+          sender.frameId === 0 &&
+          /^https?:\/\//.test(sender.url ?? "")
+        ) &&
         !(
           sender.url?.split("#")[0] === chrome.runtime.getURL("share.html") &&
           message.type === "share-control"
@@ -1002,7 +1039,11 @@ export function initializeBackground({
       port.name !== "instructor-signals" ||
       port.sender?.id !== chrome.runtime.id ||
       port.sender.frameId !== 0 ||
-      !/^https?:\/\//.test(port.sender.url ?? "")
+      !(
+        /^https?:\/\//.test(port.sender.url ?? "") ||
+        port.sender.url?.split("#")[0] ===
+          chrome.runtime.getURL("instructor.html")
+      )
     )
       return;
     void serial(() => instructor.subscribe(port)).catch(() => {});

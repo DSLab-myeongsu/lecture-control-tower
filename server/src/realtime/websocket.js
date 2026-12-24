@@ -222,7 +222,7 @@ export function createRealtimeSockets({
         });
         connection.on("error", () => connection.terminate());
         if (path === "/api/instructor/socket") {
-          // 강사용 소켓은 집계 수신만 허용하며 조교 RPC에 접근하지 않는다.
+          // 강사용 소켓은 집계·선택 질문 수신만 허용하며 조교 RPC에 접근하지 않는다.
           instructors.add(connection);
           connection.on("close", () => {
             instructors.delete(connection);

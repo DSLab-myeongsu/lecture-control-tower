@@ -13,6 +13,9 @@ export function createOnlineQuestions(
   runId = null,
 ) {
   const questions = new Map();
+  // 부여 이력을 재생하므로 모든 질문에서 해제한 태그도 선택 후보로 유지한다.
+  const tagOptions = new Map();
+  let presentationOrder = 0;
   const studentQuestions = new Map();
   const ownerKey = (student) =>
     JSON.stringify([student.clientId, student.seatId]);
@@ -40,6 +43,12 @@ export function createOnlineQuestions(
     if (question.answeredAt && !question.cancelled && !previous?.answeredAt)
       repliesByOwner.set(key, (repliesByOwner.get(key) ?? 0) + 1);
     questions.set(question.id, question);
+    presentationOrder = Math.max(
+      presentationOrder,
+      question.presentationOrder ?? 0,
+    );
+    for (const tag of question.tags ?? [])
+      tagOptions.set(tag.toLocaleLowerCase(), tag);
   }
   if (filePath) {
     const legacyPath = filePath.endsWith(".jsonl")
@@ -79,10 +88,15 @@ export function createOnlineQuestions(
     studentSnapshotCache.delete(ownerKey(question));
     return true;
   }
-  const publicQuestion = ({ clientId, requestId, ...question }) =>
-    question.anonymous
-      ? { ...question, seatId: "anonymous", seatNumber: 0 }
-      : question;
+  const publicQuestion = ({ clientId, requestId, ...question }) => ({
+    ...question,
+    ...(question.tags ? { tags: [...question.tags] } : {}),
+    ...(question.anonymous ? { seatId: "anonymous", seatNumber: 0 } : {}),
+  });
+  const copyQuestion = (question) => ({
+    ...question,
+    ...(question.tags ? { tags: [...question.tags] } : {}),
+  });
   const own = (student) =>
     [...(studentQuestions.get(ownerKey(student)) ?? [])].map((id) =>
       questions.get(id),
@@ -104,7 +118,7 @@ export function createOnlineQuestions(
       if (studentSnapshotCache.size > 128)
         studentSnapshotCache.delete(studentSnapshotCache.keys().next().value);
     }
-    return studentSnapshotCache.get(key).map((question) => ({ ...question }));
+    return studentSnapshotCache.get(key).map(copyQuestion);
   }
   return {
     snapshot: () => {
@@ -117,10 +131,194 @@ export function createOnlineQuestions(
         .filter((q) => !q.cancelled)
         .map(publicQuestion)
         .reverse();
-      return snapshotCache.map((question) => ({ ...question }));
+      return snapshotCache.map(copyQuestion);
+    },
+    tags: () =>
+      [...tagOptions.values()].sort((a, b) => a.localeCompare(b, "ko")),
+    // 강사에게는 조교가 선택한 질문 본문만 전달하고 좌석·태그·인증 정보는 제외한다.
+    forInstructor: () =>
+      [...questions.values()]
+        .filter(
+          (q) =>
+            q.kind === "professor" &&
+            q.presentedAt &&
+            !q.cancelled &&
+            !q.answeredAt,
+        )
+        .sort(
+          (a, b) =>
+            a.presentedAt.localeCompare(b.presentedAt) ||
+            (a.presentationOrder ?? 0) - (b.presentationOrder ?? 0),
+        )
+        .map(({ id, text, presentedAt }) => ({ id, text, presentedAt })),
+    instructorHistory: () =>
+      [...questions.values()]
+        .filter((q) => q.kind === "professor" && q.presentedAt && !q.cancelled)
+        .sort(
+          (a, b) =>
+            a.presentedAt.localeCompare(b.presentedAt) ||
+            (a.presentationOrder ?? 0) - (b.presentationOrder ?? 0),
+        )
+        .map(
+          ({
+            id,
+            text,
+            presentedAt,
+            answeredAt,
+            presentationRevision = 0,
+          }) => ({ id, text, presentedAt, answeredAt, presentationRevision }),
+        ),
+    completeProfessor(id, expectedRevision) {
+      const question = questions.get(id);
+      if (!question) return { status: 404, error: "질문을 찾을 수 없습니다." };
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
+        return { status: 400, error: "질문 처리 정보를 확인하세요." };
+      if (
+        question.kind !== "professor" ||
+        !question.presentedAt ||
+        question.cancelled
+      )
+        return {
+          status: 409,
+          error: "조교가 전달한 질문만 완료 처리할 수 있습니다.",
+        };
+      if (
+        question.answeredAt &&
+        expectedRevision + 1 === question.presentationRevision
+      )
+        return {
+          status: 200,
+          question: publicQuestion(question),
+          replayed: true,
+        };
+      if (
+        question.answeredAt ||
+        expectedRevision !== (question.presentationRevision ?? 0)
+      )
+        return {
+          status: 409,
+          error: "질문 상태가 변경되었습니다. 목록을 새로고침하세요.",
+        };
+      const updated = {
+        ...question,
+        answeredAt: new Date().toISOString(),
+        answer: null,
+        presentationRevision: expectedRevision + 1,
+      };
+      if (!commit(updated))
+        return {
+          status: 503,
+          error: "완료 상태를 저장하지 못했습니다. 다시 시도하세요.",
+        };
+      return { status: 200, question: publicQuestion(updated) };
     },
     forStudent: cachedStudentSnapshot,
     replyCount: (student) => repliesByOwner.get(ownerKey(student)) ?? 0,
+    setTags(id, tags, expectedRevision) {
+      const question = questions.get(id);
+      if (!question) return { status: 404, error: "질문을 찾을 수 없습니다." };
+      if (question.cancelled || question.kind === "professor")
+        return {
+          status: 409,
+          error: "실습 질문에만 태그를 설정할 수 있습니다.",
+        };
+      if (
+        !Array.isArray(tags) ||
+        tags.length > 10 ||
+        tags.some(
+          (tag) =>
+            typeof tag !== "string" ||
+            !tag.trim() ||
+            tag.length > 40 ||
+            /[\u0000-\u001f\u007f]/u.test(tag),
+        )
+      )
+        return {
+          status: 400,
+          error: "태그는 1~40자로, 질문당 최대 10개까지 설정할 수 있습니다.",
+        };
+      const names = new Map(tagOptions);
+      const normalized = [
+        ...new Set(
+          tags.map((tag) => {
+            const name = tag.normalize("NFKC").trim().replace(/\s+/gu, " ");
+            const key = name.toLocaleLowerCase();
+            if (!names.has(key)) names.set(key, name);
+            return names.get(key);
+          }),
+        ),
+      ];
+      if (normalized.some((tag) => tag.length > 40))
+        return { status: 400, error: "태그는 40자 이내로 입력하세요." };
+      if (
+        new Set([
+          ...tagOptions.keys(),
+          ...normalized.map((tag) => tag.toLocaleLowerCase()),
+        ]).size > 200
+      )
+        return {
+          status: 409,
+          error: "강의당 태그는 최대 200개까지 만들 수 있습니다.",
+        };
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
+        return { status: 400, error: "태그 수정 정보를 확인하세요." };
+      if (expectedRevision !== (question.tagRevision ?? 0))
+        return {
+          status: 409,
+          error:
+            "다른 조교가 태그를 변경했습니다. 최신 내용을 확인한 뒤 다시 선택하세요.",
+        };
+      const updated = {
+        ...question,
+        tags: normalized,
+        tagRevision: expectedRevision + 1,
+      };
+      if (!commit(updated))
+        return { status: 503, error: "태그 저장 실패. 다시 시도하세요." };
+      return { status: 200, question: publicQuestion(updated) };
+    },
+    present(id, presented, expectedRevision) {
+      const question = questions.get(id);
+      if (!question) return { status: 404, error: "질문을 찾을 수 없습니다." };
+      if (
+        question.kind !== "professor" ||
+        question.cancelled ||
+        question.answeredAt
+      )
+        return {
+          status: 409,
+          error: "처리되지 않은 강사 질문만 표시할 수 있습니다.",
+        };
+      if (
+        typeof presented !== "boolean" ||
+        !Number.isSafeInteger(expectedRevision) ||
+        expectedRevision < 0
+      )
+        return { status: 400, error: "질문 표시 정보를 확인하세요." };
+      if (expectedRevision !== (question.presentationRevision ?? 0))
+        return {
+          status: 409,
+          error:
+            "다른 조교가 표시 상태를 변경했습니다. 최신 내용을 확인하세요.",
+        };
+      const updated = {
+        ...question,
+        presentedAt: presented
+          ? (question.presentedAt ?? new Date().toISOString())
+          : null,
+        presentationRevision: expectedRevision + 1,
+        presentationOrder:
+          presented && !question.presentedAt
+            ? presentationOrder + 1
+            : (question.presentationOrder ?? 0),
+      };
+      if (!commit(updated))
+        return {
+          status: 503,
+          error: "질문 표시 상태 저장 실패. 다시 시도하세요.",
+        };
+      return { status: 200, question: publicQuestion(updated) };
+    },
     create(student, text, seatNumber, requestId, options = {}) {
       // 재시작 후에도 같은 요청 ID를 중복 등록하지 않는다.
       if (
@@ -191,6 +389,12 @@ export function createOnlineQuestions(
     answer(id, text) {
       const question = questions.get(id);
       if (!question) return { status: 404, error: "질문을 찾을 수 없습니다." };
+      if (question.kind === "professor")
+        return {
+          status: 409,
+          error:
+            "강사 질문은 답변을 전송하지 않습니다. 교수님 플로팅에 표시하세요.",
+        };
       // 응답 유실 후 동일한 답변을 재전송해도 저장과 알림을 중복하지 않는다.
       if (question.answeredAt)
         return typeof text === "string" && question.answer === text.trim()

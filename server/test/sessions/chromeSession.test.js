@@ -191,18 +191,27 @@ test("Chrome consent gates editor pairing and external AI analysis", async (t) =
     true,
   );
   await assert.rejects(call(browser, "work:sync"), { status: 403 });
-  await assert.rejects(call(browser, "chrome/editor-ticket", {
-    workSharingAllowed: true, aiAnalysisAllowed: false,
-  }), { status: 409 });
+  await assert.rejects(
+    call(browser, "chrome/editor-ticket", {
+      workSharingAllowed: true,
+      aiAnalysisAllowed: false,
+    }),
+    { status: 409 },
+  );
   const upgradedTicket = await call(browser, "chrome/editor-ticket", {
-    workSharingAllowed: true, aiAnalysisAllowed: true,
+    workSharingAllowed: true,
+    aiAnalysisAllowed: true,
   });
   await assert.rejects(editorRequest(editor, "heartbeat"), { status: 403 });
   const upgradedPair = await editorRequest(
-    { ...browser, sessionToken: upgradedTicket.ticket }, "editor/pair",
+    { ...browser, sessionToken: upgradedTicket.ticket },
+    "editor/pair",
   );
   assert.equal(upgradedPair.aiAnalysisAllowed, true);
-  await editorRequest({ ...browser, sessionToken: upgradedPair.sessionToken }, "suspend");
+  await editorRequest(
+    { ...browser, sessionToken: upgradedPair.sessionToken },
+    "suspend",
+  );
 
   assert.equal((await call(browser, "chrome/state")).editorConnected, false);
   await assert.rejects(editorRequest(editor, "heartbeat"), { status: 403 });
@@ -261,6 +270,7 @@ for (const attendanceMode of ["onsite", "online"]) {
       counts: { green: 0, yellow: 0, red: 0 },
       connected: 1,
       responded: 0,
+      questions: [],
     });
     let dashboardSignalLeaked = false;
     dashboard.on("students", (students) => {
@@ -278,6 +288,7 @@ for (const attendanceMode of ["onsite", "online"]) {
         },
         connected: 1,
         responded: Number(signal !== null),
+        questions: [],
       };
       assert.deepEqual(await received, expected);
       assert.deepEqual(await (await readSignals()).json(), expected);
@@ -332,6 +343,7 @@ test("invalid lecture signals and cross-role tokens cannot modify instructor cou
     counts: { green: 1, yellow: 0, red: 0 },
     connected: 2,
     responded: 1,
+    questions: [],
   });
 });
 
@@ -375,6 +387,7 @@ test("instructor WebSocket rejects unauthorized origins and closes on write atte
     counts: { green: 0, yellow: 0, red: 0 },
     connected: 0,
     responded: 0,
+    questions: [],
   });
   const closed = once(socket, "close", { signal: AbortSignal.timeout(3000) });
   socket.send(

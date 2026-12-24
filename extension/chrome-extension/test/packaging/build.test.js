@@ -43,6 +43,7 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
         ({ resources }) => resources,
       ),
       "share.html",
+      "instructor.html",
     ]) {
       assert.ok(existsSync(resolve(outputDirectory, file)), file);
     }
@@ -59,7 +60,7 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
     assert.ok(content.includes("assistant.webp"));
     if (launchToken) assert.ok(background.includes(launchToken));
 
-    for (const page of ["popup.html", "share.html"]) {
+    for (const page of ["popup.html", "share.html", "instructor.html"]) {
       const html = await read(page);
       assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>|@vite\/client/);
       const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(
@@ -72,7 +73,6 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
         assert.ok(existsSync(resolve(outputDirectory, asset)), asset);
         if (!asset.endsWith(".js")) continue;
         const javascript = await read(asset);
-        if (page === "popup.html") assert.ok(javascript.includes(publicUrl));
         assert.doesNotMatch(
           javascript,
           /import\.meta\.env|@vite\/client|eval\(/,
@@ -81,6 +81,15 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
         for (const value of forbidden) assert.ok(!javascript.includes(value));
       }
     }
+    // 여러 페이지가 서버 설정 모듈을 공유하면 Vite가 공통 청크로 분리한다.
+    const scripts = await Promise.all(
+      (await readdir(resolve(outputDirectory, "assets")))
+        .filter((name) => name.endsWith(".js"))
+        .map((name) => read("assets/" + name)),
+    );
+    assert.ok(scripts.some((script) => script.includes(publicUrl)));
+    for (const value of forbidden)
+      assert.ok(scripts.every((script) => !script.includes(value)));
     for (const value of forbidden) {
       assert.ok(!background.includes(value));
       assert.ok(!content.includes(value));
@@ -149,6 +158,7 @@ test("a failed script build leaves the registered extension unchanged", async (c
     "vite.config.mjs",
     "popup.html",
     "share.html",
+    "instructor.html",
     "entrypoints",
     "public",
     "src",

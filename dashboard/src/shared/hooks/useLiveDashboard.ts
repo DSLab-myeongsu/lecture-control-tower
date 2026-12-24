@@ -24,6 +24,7 @@ export function useLiveDashboard() {
     Record<string, StudentStatus>
   >({});
   const [onlineQuestions, setOnlineQuestions] = useState<OnlineQuestion[]>([]);
+  const [questionTags, setQuestionTags] = useState<string[]>([]);
   const [helpRequests, setHelpRequests] = useState<HelpRequest[]>([]);
   const [acceptedNotices, setAcceptedNotices] = useState<HelpRequest[]>([]);
   const [serverRun, setServerRun] = useState<ServerRun | null>(null);
@@ -50,6 +51,7 @@ export function useLiveDashboard() {
         noticeTimers.clear();
         setHelpRequests([]);
         setOnlineQuestions([]);
+        setQuestionTags([]);
         setAcceptedNotices([]);
         setStudentStatuses({});
         setSeatLayout(null);
@@ -95,6 +97,7 @@ export function useLiveDashboard() {
     events.on("online-questions", (questions: OnlineQuestion[]) =>
       setOnlineQuestions(questions),
     );
+    events.on("question-tags", (tags: string[]) => setQuestionTags(tags));
     events.on("online-question-changed", (question: OnlineQuestion) => {
       setOnlineQuestions((previous) =>
         question.cancelled
@@ -175,6 +178,7 @@ export function useLiveDashboard() {
         "help-requests",
         "online-questions",
         "online-question-changed",
+        "question-tags",
         "activity-logs-changed",
       ])
         events.off(event);
@@ -205,6 +209,7 @@ export function useLiveDashboard() {
   );
   return {
     onlineQuestions,
+    questionTags,
     seatLayout,
     applySavedSeatLayout,
     studentStatuses: verifiedStudentStatuses,

@@ -18,6 +18,7 @@ const eventNames = new Set([
   ...INITIAL_EVENTS,
   "students:delta",
   "online-question-changed",
+  "question-tags",
   "work:changed",
   "screen:ended",
 ]);
@@ -263,6 +264,8 @@ type DashboardAction =
   | "help-requests/label"
   | "attachment"
   | "questions/answer"
+  | "questions/tags"
+  | "questions/present"
   | "screen-share/request"
   | "screen-share/signal"
   | "ping";

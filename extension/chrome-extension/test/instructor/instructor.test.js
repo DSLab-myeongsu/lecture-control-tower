@@ -211,3 +211,74 @@ test("pending HTTP fallback cannot publish data after instructor logout", async 
   assert.equal(controller.active, false);
   assert.deepEqual(messages.at(-1), { status: "signed-out", snapshot: null });
 });
+
+test("selected questions survive transport while student identities and unrelated fields are stripped", async (t) => {
+  const { controller, messages, sockets } = fixture(t, async () => ({ token }));
+  await controller.login("instructor-code");
+  const selected = {
+    id: "question",
+    text: "전달한 질문",
+    presentedAt: "2026-12-24T01:00:00Z",
+  };
+  sockets[0].receive({
+    ...snapshot,
+    questions: [
+      {
+        ...selected,
+        seatId: "seat-12",
+        clientId: "private",
+        tags: ["조교 전용"],
+      },
+    ],
+  });
+  assert.deepEqual(messages.at(-1).snapshot.questions, [selected]);
+  assert.equal(
+    validSnapshot({ ...snapshot, questions: [{ ...selected, text: "" }] }),
+    false,
+  );
+  assert.equal(
+    validSnapshot({ ...snapshot, questions: [selected, selected] }),
+    false,
+  );
+  assert.equal(validSnapshot({ ...snapshot, questions: "invalid" }), false);
+  sockets[0].receive({ ...snapshot, questions: [] });
+  assert.deepEqual(messages.at(-1).snapshot.questions, []);
+});
+
+test("instructor completion uses the instructor endpoint and preserves the private session token", async (t) => {
+  const calls = [];
+  const { controller, messages } = fixture(t, async (_url, path, body) => {
+    calls.push({ path, body });
+    return path === "login"
+      ? { token }
+      : path === "questions"
+        ? { questions: [] }
+        : { ok: true };
+  });
+  await controller.login("instructor-code");
+  assert.deepEqual(await controller.questions(), { questions: [] });
+  assert.deepEqual(await controller.completeQuestion("question-id", 3), {
+    ok: true,
+  });
+  assert.deepEqual(calls.at(-1), {
+    path: "questions/complete",
+    body: { token, body: { id: "question-id", expectedRevision: 3 } },
+  });
+  assert.equal(JSON.stringify(messages).includes(token), false);
+  let sent;
+  await instructorRequest(
+    serverUrl,
+    "questions/complete",
+    { token, body: { id: "question-id", expectedRevision: 3 } },
+    async (_url, init) => {
+      sent = init;
+      return Response.json({ ok: true });
+    },
+  );
+  assert.equal(sent.method, "POST");
+  assert.deepEqual(JSON.parse(sent.body), {
+    id: "question-id",
+    expectedRevision: 3,
+  });
+  assert.equal(sent.headers.Authorization, "Bearer " + token);
+});

@@ -1,0 +1,244 @@
+:root {
+  font-family:
+    Pretendard, "Noto Sans KR", "Segoe UI", "Malgun Gothic", sans-serif;
+  color: #26233a;
+  background: #f6f4fb;
+  color-scheme: light;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+button,
+input {
+  font: inherit;
+}
+button {
+  border: 1px solid #5940a4;
+  border-radius: 8px;
+  padding: 10px 15px;
+  background: #5940a4;
+  color: #fff;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+button:focus-visible,
+input:focus-visible {
+  outline: 3px solid #b8a5eb;
+  outline-offset: 3px;
+}
+button.secondary {
+  border-color: #e1dbef;
+  background: #fff;
+  color: #5940a4;
+}
+.page-header {
+  background: #fff;
+  border-top: 3px solid #5940a4;
+  border-bottom: 1px solid #e4def0;
+  padding: 22px max(24px, calc((100vw - 1000px) / 2));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.brand small {
+  color: #8a819d;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+h1 {
+  margin: 4px 0 0;
+  font-size: 22px;
+}
+h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+p {
+  color: #756c87;
+  line-height: 1.6;
+}
+#connection {
+  padding: 7px 10px;
+  border: 1px solid #e6dff2;
+  border-radius: 7px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: #756c87;
+}
+#connection[data-live="true"] {
+  background: #eefbf6;
+  border-color: #c6ebdc;
+  color: #14755b;
+}
+main {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 34px 24px 64px;
+}
+.card {
+  border: 1px solid #e1daed;
+  border-radius: 12px;
+  background: #fff;
+  padding: 24px;
+  box-shadow: 0 2px 8px #30234e05;
+}
+#login-panel {
+  max-width: 520px;
+  margin: 30px auto;
+}
+form label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.login-controls {
+  display: flex;
+  gap: 8px;
+}
+input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #ded6ed;
+  border-radius: 8px;
+  padding: 10px;
+  color: #26233a;
+}
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: center;
+  margin-bottom: 20px;
+}
+.toolbar p {
+  margin: 0;
+  font-size: 13px;
+}
+.toolbar-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.tabs button {
+  background: #fff;
+  border-color: #e1dbef;
+  color: #756c87;
+}
+.tabs button[aria-pressed="true"] {
+  background: #5940a4;
+  color: #fff;
+  border-color: #5940a4;
+}
+#question-list {
+  display: grid;
+  gap: 14px;
+}
+.question-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+  color: #837a94;
+}
+.question-meta strong {
+  color: #5940a4;
+  font-size: 13px;
+}
+.question-status {
+  margin-left: auto;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #fff3db;
+  color: #8f5905;
+}
+.question-status.completed {
+  background: #e6f7ef;
+  color: #14755b;
+}
+.question-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 17px;
+  line-height: 1.8;
+  color: #26233a;
+  margin: 20px 0;
+}
+.question-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.question-footer small {
+  color: #837a94;
+}
+.empty {
+  text-align: center;
+  padding: 60px 24px;
+}
+.empty h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.empty p {
+  font-size: 13px;
+}
+#error {
+  color: #ac303d;
+  background: #fff0f1;
+  border: 1px solid #f1ccd1;
+  padding: 12px 16px;
+  border-radius: 8px;
+}
+#restore-permission {
+  margin-bottom: 16px;
+}
+[hidden] {
+  display: none !important;
+}
+@media (max-width: 600px) {
+  .page-header {
+    padding: 18px 16px;
+  }
+  .brand small {
+    display: none;
+  }
+  h1 {
+    font-size: 18px;
+  }
+  main {
+    padding: 24px 16px;
+  }
+  .toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .card {
+    padding: 18px;
+  }
+  .question-text {
+    font-size: 16px;
+  }
+  .toolbar-actions {
+    flex-wrap: wrap;
+  }
+}

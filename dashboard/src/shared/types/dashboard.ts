@@ -61,6 +61,10 @@ export interface StudentStatus {
 }
 
 export interface OnlineQuestion {
+  tags?: string[];
+  tagRevision?: number;
+  presentedAt?: string | null;
+  presentationRevision?: number;
   kind?: "question" | "professor";
   attached?: boolean;
   anonymous?: boolean;

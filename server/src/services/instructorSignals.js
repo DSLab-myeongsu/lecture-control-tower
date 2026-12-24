@@ -15,15 +15,29 @@ export function summarizeLectureSignals(students) {
   };
 }
 
-export function createInstructorSignals(students, accessCode) {
-  // 서버 실행마다 별도의 읽기 전용 인증 토큰 발급
+export function createInstructorSignals(
+  students,
+  accessCode,
+  selectedQuestions = () => [],
+  {
+    history = () => [],
+    complete = () => ({
+      status: 503,
+      error: "질문 처리 기능을 사용할 수 없습니다.",
+    }),
+  } = {},
+) {
+  // 강사 전용 토큰은 집계·전달 질문 조회 및 전달 질문 완료에만 사용한다.
   const token = createHmac("sha256", randomBytes(32))
     .update("instructor-signals")
     .digest("base64url");
   const attempts = createAuthRateLimit();
   const validToken = (value) =>
     Boolean(accessCode && matchesSecret(value, token));
-  const snapshot = () => summarizeLectureSignals(students);
+  const snapshot = () => ({
+    ...summarizeLectureSignals(students),
+    questions: selectedQuestions(),
+  });
   const extensionOrigin = (request) =>
     /^chrome-extension:\/\/[a-p]{32}$/.test(request.headers.origin ?? "");
 
@@ -66,6 +80,35 @@ export function createInstructorSignals(students, accessCode) {
           code: "INSTRUCTOR_AUTH_REQUIRED",
         });
       return sendJson(response, 200, snapshot());
+    }
+    if (
+      (path === "/api/instructor/questions" && request.method === "GET") ||
+      (path === "/api/instructor/questions/complete" &&
+        request.method === "POST")
+    ) {
+      if (!validToken(bearerToken(request)))
+        return sendJson(response, 401, {
+          error: "Instructor authentication required",
+          code: "INSTRUCTOR_AUTH_REQUIRED",
+        });
+      if (request.method === "GET")
+        return sendJson(response, 200, { questions: history() });
+      let body;
+      try {
+        body = await readJson(request, 4096);
+      } catch (error) {
+        return sendJson(response, error.status ?? 400, {
+          error: "Invalid request",
+        });
+      }
+      if (typeof body?.id !== "string" || body.id.length > 128)
+        return sendJson(response, 400, { error: "질문을 선택하세요." });
+      const result = complete(body.id, body.expectedRevision);
+      return sendJson(
+        response,
+        result.status,
+        result.error ? { error: result.error } : { ok: true },
+      );
     }
     return sendJson(response, 404, { error: "Not found" });
   }

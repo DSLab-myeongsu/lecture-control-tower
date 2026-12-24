@@ -18,7 +18,11 @@ export function summarizeLecture(
     (question) => question.kind !== "professor",
   ).length;
   const professorCount = onlineQuestions.length - practiceCount;
-  const waiting = onlineQuestions.filter((question) => !question.answeredAt);
+  const waiting = onlineQuestions.filter(
+    (question) =>
+      !question.answeredAt &&
+      (question.kind !== "professor" || !question.presentedAt),
+  );
   const calls = helpRequests.filter(
     (request) => request.status !== "cancelled",
   );
@@ -64,9 +68,7 @@ export function summarizeLecture(
     .slice(0, 10);
   const pending = waiting.map(
     (question) =>
-      (question.kind === "professor" ? "강사" : "실습") +
-      " · " +
-      question.text,
+      (question.kind === "professor" ? "강사" : "실습") + " · " + question.text,
   );
   return {
     summary,

@@ -74,6 +74,8 @@ const dashboardActions = new Set([
   "help-requests/record",
   "help-requests/label",
   "questions/answer",
+  "questions/tags",
+  "questions/present",
   "attachment",
   "screen-share/request",
   "screen-share/signal",
@@ -323,11 +325,18 @@ export function createActionRoutes({
         }
         if (action === "editor/resume") {
           if (
-            chromeOrigin || !requestStudent.chromeOwner ||
+            chromeOrigin ||
+            !requestStudent.chromeOwner ||
             requestStudent.floatingShare !== true ||
-            requestStudent.clientId !== headerClient || !isUuid(headerHost) ||
+            requestStudent.clientId !== headerClient ||
+            !isUuid(headerHost) ||
             !resumeEditor(requestStudent, token, headerHost)
-          ) return fail(403, "편집기 세션이 만료되었습니다.", "SESSION_AUTH_FAILED");
+          )
+            return fail(
+              403,
+              "편집기 세션이 만료되었습니다.",
+              "SESSION_AUTH_FAILED",
+            );
           agentTools?.cancel(requestStudent);
           events.emit("work:changed", { seatId: requestStudent.seatId });
           broadcastStudents();
@@ -645,7 +654,10 @@ export function createActionRoutes({
             )
               return fail(403, "Explicit editor consent required");
             if (editorBound(student)) {
-              if (student.floatingAi === true || body.aiAnalysisAllowed !== true)
+              if (
+                student.floatingAi === true ||
+                body.aiAnalysisAllowed !== true
+              )
                 return fail(409, "Editor already connected");
               // 기존 편집기 권한을 종료하고 새 동의로 다시 연동한다.
               onDetach(student);

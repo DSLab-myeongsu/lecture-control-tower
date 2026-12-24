@@ -60,7 +60,11 @@
           </button>
         </section>
         <section class="feature-card survey-consent-card">
-          <fieldset id="survey-consents" class="consents" aria-label="동의 항목">
+          <fieldset
+            id="survey-consents"
+            class="consents"
+            aria-label="동의 항목"
+          >
             <label class="consent">
               <input
                 id="survey-share-consent"
@@ -86,8 +90,8 @@
                 ><strong>외부 AI 분석 허용</strong>
                 <span id="survey-ai-description"
                   >AI 기반 오류 원인 분석을 위해 관련 실습 정보를 외부 AI
-                  서비스(OpenRouter 및 모델 제공업체)에 전송하고, 분석 결과를 조교
-                  서버에 저장합니다. 외부 AI 분석에 동의하십니까?</span
+                  서비스(OpenRouter 및 모델 제공업체)에 전송하고, 분석 결과를
+                  조교 서버에 저장합니다. 외부 AI 분석에 동의하십니까?</span
                 >
               </span>
             </label>
@@ -175,12 +179,24 @@
             <h2>조교 호출</h2>
             <span id="help-status" role="status"></span>
           </div>
-          <fieldset id="help-capture-consent" class="consents" aria-label="화면 자동 캡처 동의" hidden>
+          <fieldset
+            id="help-capture-consent"
+            class="consents"
+            aria-label="화면 자동 캡처 동의"
+            hidden
+          >
             <label class="consent">
-              <input id="help-capture-checkbox" type="checkbox" aria-describedby="help-capture-description" />
+              <input
+                id="help-capture-checkbox"
+                type="checkbox"
+                aria-describedby="help-capture-description"
+              />
               <span>
                 <strong>현재 탭 화면 자동 캡처 및 전송</strong>
-                <span id="help-capture-description">조교 호출 시 현재 Chrome 탭 화면을 자동으로 캡처하여 조교에게 전송합니다.</span>
+                <span id="help-capture-description"
+                  >조교 호출 시 현재 Chrome 탭 화면을 자동으로 캡처하여 조교에게
+                  전송합니다.</span
+                >
               </span>
             </label>
             <p class="consent-note">
@@ -218,7 +234,9 @@
               required
               placeholder="질문 내용을 입력하세요."
             ></textarea>
-            <button type="button" id="capture" class="secondary">현재 탭 화면 첨부</button>
+            <button type="button" id="capture" class="secondary">
+              현재 탭 화면 첨부
+            </button>
             <img id="capture-preview" alt="첨부 화면" hidden />
             <button type="button" id="remove-capture" class="secondary" hidden>
               첨부 제거
@@ -268,6 +286,9 @@
         </section>
       </section>
       <section id="instructor" class="feature-card" hidden>
+        <button id="instructor-questions" type="button">
+          교수님 질문 페이지 열기
+        </button>
         <h2>수업 신호</h2>
         <p id="instructor-status" role="status"></p>
       </section>
@@ -304,9 +325,18 @@
           <p id="compose-count" class="compose-count" aria-live="polite">
             0 / 1000
           </p>
-          <button type="button" id="compose-capture" class="secondary" hidden>현재 탭 화면 첨부</button>
+          <button type="button" id="compose-capture" class="secondary" hidden>
+            현재 탭 화면 첨부
+          </button>
           <img id="compose-capture-preview" alt="첨부 화면" hidden />
-          <button type="button" id="compose-remove-capture" class="secondary" hidden>첨부 제거</button>
+          <button
+            type="button"
+            id="compose-remove-capture"
+            class="secondary"
+            hidden
+          >
+            첨부 제거
+          </button>
           <p id="compose-capture-status" role="status" hidden></p>
           <button id="compose-submit" type="submit">질문 보내기</button>
         </form>

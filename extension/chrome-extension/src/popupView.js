@@ -1,5 +1,9 @@
 // 저장된 동의만 숨기고 아직 제출하지 않은 선택은 유지한다.
-export function renderSurveyConsents(document, editorConsent, helpCaptureConsent) {
+export function renderSurveyConsents(
+  document,
+  editorConsent,
+  helpCaptureConsent,
+) {
   const consentItems = [
     ["survey-share-consent", editorConsent?.workSharingAllowed === true],
     ["survey-ai-consent", editorConsent?.aiAnalysisAllowed === true],
@@ -10,7 +14,9 @@ export function renderSurveyConsents(document, editorConsent, helpCaptureConsent
     checkbox.closest("label").hidden = accepted;
     if (accepted) checkbox.checked = false;
   }
-  document.getElementById("survey-consents").hidden = consentItems.every(([, accepted]) => accepted);
+  document.getElementById("survey-consents").hidden = consentItems.every(
+    ([, accepted]) => accepted,
+  );
 }
 
 // 아직 동의하지 않은 항목에 맞춰 연동 안내를 표시한다.
@@ -68,7 +74,16 @@ export function createQuestionList(document, list) {
         question.kind === "professor" ? "강사 질문" : "조교 질문",
       );
       setText(record.title, question.text);
-      setText(record.state, question.answeredAt ? "답변 완료" : "답변 대기");
+      setText(
+        record.state,
+        question.answeredAt
+          ? "답변 완료"
+          : question.kind === "professor"
+            ? question.presentedAt
+              ? "강사에게 전달됨"
+              : "전달 대기"
+            : "답변 대기",
+      );
       setText(record.answer, question.answer ?? "");
       nextRecords.set(question.id, record);
     }

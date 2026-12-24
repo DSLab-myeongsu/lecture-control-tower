@@ -19,6 +19,8 @@ let editorConsent;
 let connected = false;
 let previousConnectionText;
 const renderQuestions = createQuestionList(document, element("questions"));
+element("instructor-questions").onclick = () =>
+  void run({ type: "instructor-questions-open" });
 let previouslyLinked = false;
 let capturedImage;
 let messageSource;
@@ -204,11 +206,17 @@ window.addEventListener("message", (event) => {
   if (event.source !== window.parent) return;
   if (event.data?.closeModal === true) closeAllModals();
   if (event.data?.closeHelp === true) setHelpExpanded(false);
-  if (event.data?.showHelp === true && !element("onsite").hidden && !element("connected").hidden) {
+  if (
+    event.data?.showHelp === true &&
+    !element("onsite").hidden &&
+    !element("connected").hidden
+  ) {
     closeAllModals();
     if (helpCaptureConsent !== true && !activeHelpId) setHelpExpanded(true);
     element("onsite").scrollIntoView({ block: "nearest" });
-    element(helpCaptureConsent === true ? "help" : "help-capture-checkbox").focus();
+    element(
+      helpCaptureConsent === true ? "help" : "help-capture-checkbox",
+    ).focus();
   }
 });
 
@@ -245,12 +253,24 @@ for (const option of document.querySelectorAll('input[name="mode"]'))
 function render(data) {
   const instructor = data.connected && data.role === "instructor";
   if (window.parent !== window) {
-    window.parent.postMessage({ quickHelp: {
-      available: Boolean(data.connected && !instructor && !data.online && !data.surveyPending && !data.disconnectPending && data.state),
-      active: Boolean(data.state?.activeHelpRequestId),
-      requestId: data.state?.activeHelpRequestId,
-      captureAllowed: data.helpCaptureConsent === true,
-    } }, "*");
+    window.parent.postMessage(
+      {
+        quickHelp: {
+          available: Boolean(
+            data.connected &&
+            !instructor &&
+            !data.online &&
+            !data.surveyPending &&
+            !data.disconnectPending &&
+            data.state,
+          ),
+          active: Boolean(data.state?.activeHelpRequestId),
+          requestId: data.state?.activeHelpRequestId,
+          captureAllowed: data.helpCaptureConsent === true,
+        },
+      },
+      "*",
+    );
   }
   element("instructor").hidden = !instructor;
   if (instructor) {
@@ -466,7 +486,8 @@ function render(data) {
   );
   element("onsite").hidden = data.online;
   element("online").hidden = !data.online;
-  if (data.online || data.surveyPending || data.disconnectPending) setHelpExpanded(false);
+  if (data.online || data.surveyPending || data.disconnectPending)
+    setHelpExpanded(false);
   activeHelpId = data.state.activeHelpRequestId;
   const status = data.state.helpRequestStatus;
   const helpStatusText =

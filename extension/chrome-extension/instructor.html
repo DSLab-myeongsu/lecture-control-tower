@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>교수님 질문 | Lecture Control Tower</title>
+    <link rel="stylesheet" href="./src/instructorPage.css" />
+  </head>
+  <body>
+    <header class="page-header">
+      <div class="brand">
+        <img src="/assistant.webp" alt="" width="40" height="40" />
+        <div>
+          <small>LECTURE CONTROL TOWER</small>
+          <h1>교수님 질문</h1>
+        </div>
+      </div>
+      <span id="connection" role="status">접속 확인 중</span>
+    </header>
+    <main>
+      <section id="login-panel" class="card" hidden>
+        <h2>강사로 접속</h2>
+        <p>조교가 전달한 질문을 확인하고 답변 완료 처리할 수 있습니다.</p>
+        <form id="login">
+          <label for="code">강사 접속 코드</label>
+          <div class="login-controls">
+            <input
+              id="code"
+              type="password"
+              autocomplete="off"
+              required
+            /><button type="submit">접속</button>
+          </div>
+        </form>
+      </section>
+      <section id="questions-panel" hidden>
+        <div class="toolbar">
+          <div>
+            <h2>전달받은 질문</h2>
+            <p>대기 질문은 전달된 순서대로 표시됩니다.</p>
+          </div>
+          <div class="toolbar-actions">
+            <button id="refresh" class="secondary" type="button">
+              새로고침</button
+            ><button id="logout" class="secondary" type="button">
+              연결 해제
+            </button>
+          </div>
+        </div>
+        <nav class="tabs" aria-label="질문 상태">
+          <button id="pending-tab" type="button" aria-pressed="true">
+            대기 질문 0개</button
+          ><button id="completed-tab" type="button" aria-pressed="false">
+            완료 기록 0개
+          </button>
+        </nav>
+        <button id="restore-permission" type="button" hidden>
+          서버 접근 권한 허용
+        </button>
+        <div id="question-list" aria-label="교수님 질문 목록"></div>
+        <div id="empty" class="card empty" hidden>
+          <h3>대기 중인 질문이 없습니다.</h3>
+          <p>조교가 질문을 전달하면 여기에 표시됩니다.</p>
+        </div>
+      </section>
+      <p id="error" role="alert" hidden></p>
+    </main>
+    <script type="module" src="./src/instructorPage.js"></script>
+  </body>
+</html>
