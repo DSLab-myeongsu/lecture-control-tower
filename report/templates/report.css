@@ -1,0 +1,130 @@
+/* 리포트의 스타일. 색상은 themes 폴더의 강의별 파일에서 지정한다. */
+@page { size: A4; margin: 0; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+:root { --text: #1b2333; --gray: #5f5c6e; }
+body {
+  font: 500 9.7pt/1.46 Pretendard, sans-serif;
+  color: var(--text);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  -webkit-print-color-adjust: exact;
+}
+
+/* 내용이 길면 render.py에서 --zoom을 줄여 정해진 쪽수에 맞춘다. */
+.page {
+  position: relative;
+  width: calc(210mm / var(--zoom));
+  min-height: calc(296.9mm / var(--zoom));
+  zoom: var(--zoom);
+  padding: 12mm 17mm 13mm;
+  display: flex;
+  flex-direction: column;
+  break-after: page;
+}
+.page:last-child { break-after: auto; }
+.page::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2.5mm;
+  background: var(--main);
+}
+/* 승인 전 리포트에만 배치에 영향을 주지 않는 표시를 추가한다. */
+.held {
+  position: absolute;
+  top: 4mm;
+  right: 17mm;
+  padding: .6mm 3mm;
+  font-size: 8.4pt;
+  font-weight: 700;
+  color: #fff;
+  background: #c0392b;
+}
+.run, .foot { display: flex; justify-content: space-between; font-size: 8.4pt; color: var(--gray); }
+.run { padding-bottom: 2.5mm; border-bottom: .25mm solid var(--line); }
+/* 쪽 번호는 모든 쪽에서 같은 위치에 표시한다. */
+.foot { position: absolute; right: 17mm; bottom: 6mm; left: 17mm; }
+.foot b { color: var(--main); }
+
+h1 { font-size: 17pt; font-weight: 800; line-height: 1.25; letter-spacing: -.02em; color: var(--main); }
+.sub { margin-top: 1.5mm; font-size: 10.8pt; color: var(--gray); }
+h3:first-child { margin-top: 0; }
+h3 { margin: 5.5mm 0 2.4mm; font-size: 10.6pt; font-weight: 700; color: var(--main); }
+h1 i { margin: 0 2mm; font-style: normal; font-weight: 300; color: var(--gray); }
+section { margin-top: 6mm; }
+section + section { margin-top: 9mm; }
+h2 { display: flex; align-items: center; gap: 2.8mm; font-size: 14pt; font-weight: 800; line-height: 1.2; color: var(--main); }
+h2 i { width: 7mm; height: 7mm; font: 800 11pt/7mm Pretendard; text-align: center; color: #fff; background: var(--main); }
+h2 + table { margin-top: 3.4mm; }
+h2 + h3 { margin-top: 4mm; }
+.lead { margin: 3.4mm 0 2.8mm; font-size: 11pt; font-weight: 700; }
+.lead em { font-style: normal; color: var(--accent); }
+.intro { margin: -1mm 0 3.4mm; line-height: 1.55; }
+
+table { width: 100%; border-collapse: collapse; border-top: .5mm solid var(--main); border-bottom: .35mm solid var(--main); }
+tr { break-inside: avoid; }
+thead th { padding: 1.3mm 2.5mm; font-weight: 700; text-align: center; color: #fff; background: var(--head); }
+td, tbody th { padding: 1.75mm 2.6mm; border-top: .2mm solid var(--line); text-align: left; vertical-align: middle; }
+td + td { border-left: .2mm solid var(--line); }
+tbody th { line-height: 1.35; text-align: center; font-weight: 700; color: var(--main); background: var(--tint); }
+tbody th small { display: block; }
+td b, .case b, .note b, .intro b { color: var(--main); }
+small { font-size: 8.8pt; font-weight: 500; color: var(--gray); }
+.mute { font-size: 8.8pt; text-align: center; color: var(--gray); }
+.say { font-weight: 600; }
+.value { font-weight: 600; color: var(--accent); }
+
+.note { margin-top: 4mm; padding: 2.2mm 4mm; background: var(--tint); border-left: 1.2mm solid var(--main); }
+
+/* 강의 요약. 굵은 남색은 교시 이름과 핵심 문장에만 사용한다. */
+.guide { padding-top: 10mm; }
+.guide .sub { margin-top: .5mm; font-size: 10pt; }
+.guide section { margin-top: 3.5mm; }
+.guide h3 { margin: 4mm 0 1.6mm; }
+.study { margin-top: 3.4mm; font-size: 9.7pt; line-height: 1.52; }
+.study td { padding: 2.3mm 2.6mm; }
+.study tbody th { padding: 2mm 1mm; font-size: 11pt; }
+.study small { margin-top: .6mm; font-size: 8.6pt; }
+.study .mute { padding: 1mm; font-size: 8.4pt; }
+.study thead th:last-child { padding-inline: 1mm; }
+.study .headline { display: block; margin-bottom: .6mm; font-size: 10.5pt; line-height: 1.4; letter-spacing: -.025em; }
+.study .steps { display: block; margin-top: .6mm; font-weight: 600; }
+.study li { margin-left: 2.8mm; list-style: none; text-indent: -2.8mm; }
+.study li + li { margin-top: 1mm; }
+.study li::before { content: "•"; display: inline-block; width: 2.8mm; text-indent: 0; }
+.words { display: grid; grid-template-columns: 1fr 1fr; gap: .5mm 6mm; padding: 2mm 3.5mm; font-size: 9pt; background: var(--tint); }
+.words div { display: flex; gap: 2mm; }
+.words dt { flex: none; width: 23mm; font-weight: 700; }
+
+.case { display: grid; grid-template-columns: 27mm 1fr; border-top: .2mm solid var(--line); }
+.case:last-of-type { border-bottom: .2mm solid var(--line); }
+.case > b { display: grid; place-content: center; text-align: center; background: var(--tint); }
+.case > p { padding: 2.4mm 4mm; }
+.case span { display: block; margin-top: .8mm; color: var(--gray); }
+sup { font-size: 7pt; line-height: 0; }
+
+.prompt { display: grid; grid-template-columns: 25mm 1fr; margin-top: 3mm; border: .3mm solid var(--main); }
+.prompt > b { display: grid; place-items: center; text-align: center; color: #fff; background: var(--head); }
+.prompt dl { display: grid; grid-template-columns: 20mm 1fr; gap: 1mm 2mm; padding: 2.8mm 4mm; }
+.prompt dt { font-weight: 700; color: var(--main); }
+u { padding: 0 1.2mm; font-weight: 700; text-decoration: none; background: var(--tint); border-bottom: .4mm dashed var(--main); }
+
+.flow { display: flex; align-items: center; gap: 1mm; margin-bottom: 3.6mm; text-align: center; }
+.flow div { flex: 1; padding: 1.6mm 1mm; line-height: 1.4; background: var(--tint); border: .3mm solid var(--main); }
+.flow b { display: block; color: var(--main); }
+.flow svg { flex: none; width: 4mm; color: var(--gray); }
+
+.done { display: flex; align-items: center; gap: 6mm; margin-top: 4mm; padding: 2.4mm 5mm; background: var(--tint); border: .35mm solid var(--main); }
+.done b { flex: none; margin-right: auto; color: var(--main); }
+.done span::before {
+  content: "";
+  display: inline-block;
+  width: 3.4mm;
+  height: 3.4mm;
+  margin-right: 1.8mm;
+  vertical-align: -.5mm;
+  background: #fff;
+  border: .35mm solid var(--main);
+}
+.source { margin-top: 4mm; font-size: 8pt; line-height: 1.5; color: var(--gray); }
+.source a { color: inherit; }

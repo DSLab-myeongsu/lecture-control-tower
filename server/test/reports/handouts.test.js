@@ -1,0 +1,140 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { createHandoutsHandler } from "../../src/http/handouts.js";
+import { createLectureServer } from "../../test-support/studentAuth.js";
+import { tunnelRequest } from "../../test-support/tunnelRequest.js";
+
+const SUBMISSION = "s".repeat(32);
+const EVALUATION = "e".repeat(32);
+
+const listen = async (t, server) => {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeEventStreams?.();
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  return server.address().port;
+};
+
+// 리포트 기능을 대신하는 서버
+async function setup(t, answer) {
+  const seen = [];
+  const feature = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    seen.push({ url: request.url, body: JSON.parse(Buffer.concat(chunks)) });
+    answer(response);
+  });
+  const port = await listen(t, feature);
+  return { seen, port };
+}
+
+async function startService(t, port) {
+  process.env.REPORT_SCREEN_PORT = port;
+  const server = createLectureServer({});
+  delete process.env.REPORT_SCREEN_PORT;
+  return `http://127.0.0.1:${await listen(t, server)}`;
+}
+
+const press = (base, body) =>
+  fetch(`${base}/handouts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+const pdf = (response) => {
+  response.writeHead(200, {
+    "Content-Type": "application/pdf",
+    "Content-Disposition": "attachment; filename*=UTF-8''a.pdf",
+  });
+  response.end("%PDF");
+};
+
+test("a learner downloads the handout through a temporary address", async (t) => {
+  const { seen, port } = await setup(t, pdf);
+  const base = await startService(t, port);
+  const answer = await press(base, {
+    submission: SUBMISSION,
+    evaluation: EVALUATION,
+  });
+  const { path } = await answer.json();
+  assert.match(path, /^\/handouts\/[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(seen, [
+    {
+      url: "/handout",
+      body: { submission: SUBMISSION, evaluation: EVALUATION },
+    },
+  ]);
+  // 온라인 수강생은 터널 주소로 접속한다.
+  const file = await tunnelRequest(base + path, {
+    headers: {
+      Host: "classroom.trycloudflare.com",
+      "X-Forwarded-Proto": "https",
+    },
+  });
+  assert.equal(file.status, 200);
+  const again = await fetch(base + path);
+  assert.equal(await again.text(), "%PDF");
+  assert.match(again.headers.get("content-disposition"), /a\.pdf/);
+  assert.equal(again.headers.get("cache-control"), "no-store");
+
+  // 다시 누르면 이전 주소는 사용할 수 없다.
+  await press(base, { submission: "", evaluation: EVALUATION });
+  assert.equal((await fetch(base + path)).status, 404);
+  assert.equal(seen[1].body.submission, "");
+});
+
+test("only a submitted post survey opens the handout", async (t) => {
+  const { seen, port } = await setup(t, (response) => {
+    response.writeHead(403, { "Content-Type": "application/json" });
+    response.end('{"error":"기간이 지났습니다."}');
+  });
+  const base = await startService(t, port);
+  const missing = await press(base, { submission: SUBMISSION });
+  assert.equal(missing.status, 403);
+  assert.match((await missing.json()).error, /먼저 참여/);
+  assert.equal(seen.length, 0);
+
+  const late = await press(base, { evaluation: EVALUATION });
+  assert.equal(late.status, 403);
+  assert.equal((await late.json()).error, "기간이 지났습니다.");
+  assert.equal((await fetch(`${base}/handouts/guess`)).status, 404);
+  assert.equal((await fetch(`${base}/handouts`)).status, 404);
+  const large = await press(base, { evaluation: "x".repeat(2000) });
+  assert.equal(large.status, 413);
+});
+
+test("report feature errors do not reach the learner", async (t) => {
+  const { port } = await setup(t, (response) => {
+    response.writeHead(500, { "Content-Type": "application/json" });
+    response.end('{"error":"C:/internal/path"}');
+  });
+  for (const target of [port, 1]) {
+    const base = await startService(t, target);
+    const answer = await press(base, { evaluation: EVALUATION });
+    assert.equal(answer.status, 503);
+    assert.match((await answer.json()).error, /잠시 후 다시/);
+    assert.equal((await fetch(`${base}/api/health`)).status, 200);
+  }
+});
+
+test("the temporary address expires", async (t) => {
+  const { port } = await setup(t, pdf);
+  const handler = createHandoutsHandler({ port, linkLifetimeMs: 30 });
+  const server = createServer((request, response) =>
+    handler(
+      request,
+      response,
+      new URL(request.url, "http://localhost").pathname,
+    ),
+  );
+  const base = `http://127.0.0.1:${await listen(t, server)}`;
+  const { path } = await (await press(base, { evaluation: EVALUATION })).json();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal((await fetch(base + path)).status, 404);
+});

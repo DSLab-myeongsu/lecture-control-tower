@@ -1,4 +1,6 @@
 import {
+  BookOpen,
+  FileCheck,
   LayoutDashboard,
   ChartNoAxesCombined,
   Bell,
@@ -43,6 +45,16 @@ export const NAVIGATION_ITEMS = [
     id: "seminar-admin",
     label: "설문·평가 관리",
     icon: ShieldCheck,
+  },
+  {
+    id: "report-approval",
+    label: "리포트 승인",
+    icon: FileCheck,
+  },
+  {
+    id: "lecture-materials",
+    label: "강의 자료 관리",
+    icon: BookOpen,
   },
 ] as const;
 

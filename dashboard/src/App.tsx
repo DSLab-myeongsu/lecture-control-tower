@@ -9,6 +9,7 @@ import { useLiveDashboard } from "./shared/hooks/useLiveDashboard";
 import ActivityLogsPage from "./features/activityLogs/ActivityLogsPage";
 import LectureAnalysisPage from "./features/lectureAnalysis/LectureAnalysisPage";
 import SeminarAdminPage from "./features/seminarAdmin/SeminarAdminPage";
+import ReportFeature from "./features/reports/ReportFeature";
 import type { Seat } from "./shared/types/dashboard";
 import {
   formatDashboardRoute,
@@ -96,6 +97,7 @@ export default function App() {
         acceptedNotices={live.acceptedNotices}
         connectionStatus={live.connectionStatus}
       />
+      <ReportFeature activeMenu={activeMenu} />
       <div hidden={activeMenu !== "dashboard"}>
         <DashboardPage
           focusSeat={focusSeat}

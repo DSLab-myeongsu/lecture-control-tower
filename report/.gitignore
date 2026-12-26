@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+output/
+
+# 강의 자료와 예시는 저장소에 포함하지 않고 직접 복사한다.
+/data/lectures/
+/data/examples/
+*.pdf
+*.pptx

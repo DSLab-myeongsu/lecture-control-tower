@@ -1,0 +1,407 @@
+/* 대시보드의 공통 스타일에 없는 리포트 화면의 스타일 */
+.sidebar-help-count.lct-report-count {
+  margin-left: auto;
+}
+.lct-report-cost {
+  margin: 0 0 14px;
+}
+.lct-reports p {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.lct-reports .lct-section-heading:has(> .lct-report-hint) {
+  align-items: baseline;
+}
+.lct-reports .lct-help-record > .lct-actions,
+.lct-reports .lct-card > .lct-actions {
+  margin-top: 14px;
+}
+.lct-reports .lct-help-record > p,
+.lct-reports .lct-card > p {
+  margin: 10px 0 0;
+  font-size: 14px;
+}
+.lct-reports .lct-report-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+.lct-reports .lct-report-problem {
+  padding: 10px 12px;
+  font-size: 13px;
+  white-space: pre-line;
+  color: #b91c1c;
+  background: #fef2f2;
+  border-radius: 8px;
+}
+/* 버튼과 같은 모양의 링크 및 파일 선택 */
+.lct-report-link,
+.lct-report-upload {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+  text-decoration: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.lct-report-link:hover,
+.lct-report-upload:hover {
+  background: var(--brand-soft);
+  border-color: var(--brand-line);
+}
+.lct-report-upload input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.lct-report-upload:focus-within {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+.lct-report-upload.disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.lct-report-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  color: #166534;
+  background: var(--color-surface);
+  border: 1px solid #bbe5cb;
+  border-left: 4px solid #16a34a;
+  border-radius: 10px;
+}
+.lct-report-notice.failed {
+  color: #b91c1c;
+  border-color: #f1d8d5;
+  border-left-color: #dc2626;
+}
+.lct-report-notice svg {
+  flex: none;
+}
+.lct-report-notice p {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+}
+.lct-report-notice small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.lct-report-notice button {
+  display: grid;
+  padding: 6px;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+
+/* 리포트 상세 */
+.lct-report-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  align-items: start;
+  gap: 16px;
+}
+.lct-report-sheet {
+  overflow: hidden;
+  padding: 0;
+}
+.lct-report-paper {
+  overflow: hidden;
+}
+.lct-report-paper iframe {
+  display: block;
+  width: 794px;
+  height: 1123px;
+  border: 0;
+  transform-origin: 0 0;
+}
+.lct-report-checks {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 12px;
+  max-height: calc(100dvh - var(--header-height) - 32px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.lct-reports .lct-report-checks p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.lct-report-checks .lct-actions > * {
+  flex: 1 1 100%;
+  justify-content: center;
+}
+.lct-report-checks ul {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.lct-report-checks li + li,
+.lct-report-one-source {
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+.lct-report-one-source {
+  margin-top: 12px;
+}
+.lct-report-checks strong {
+  font-size: 13px;
+}
+.lct-report-checks blockquote {
+  margin: 8px 0;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+  background: var(--color-muted);
+  border-radius: 8px;
+}
+.lct-report-checks li a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+.lct-report-checks small {
+  margin-right: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.lct-report-label {
+  display: table;
+  margin-bottom: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--color-primary);
+  background: var(--brand-soft);
+  border-radius: 6px;
+}
+.lct-report-checks details {
+  margin-top: 14px;
+}
+.lct-reports summary {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* 강의 자료 관리 */
+.lct-report-log {
+  display: grid;
+  gap: 7px;
+  margin: 14px 0 0;
+  padding: 14px 14px 14px 34px;
+  font-size: 13px;
+  background: #f8fafc;
+  border: 1px solid #e4eaf1;
+  border-radius: 8px;
+}
+.lct-report-draft {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.lct-report-warnings {
+  border-left: 4px solid #f59e0b;
+}
+.lct-report-warnings h3,
+.lct-report-approve h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.lct-report-warnings ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 14px;
+}
+.lct-report-draft h4 {
+  margin: 16px 0 0;
+  font-size: 14px;
+}
+.lct-report-draft .lct-help-record details,
+.lct-report-draft details .lct-report-paper {
+  margin-top: 12px;
+}
+.lct-report-draft details .lct-report-paper {
+  max-width: 794px;
+  border: 1px solid var(--color-border);
+}
+.lct-report-compare {
+  display: grid;
+  gap: 1px;
+  margin-top: 12px;
+  overflow: hidden;
+  background: var(--color-border);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.lct-report-compare > div {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 1px;
+}
+.lct-report-compare.with-old > div {
+  grid-template-columns: 112px minmax(0, 1fr) minmax(0, 1.15fr);
+}
+.lct-report-compare > div > * {
+  margin: 0;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  background: var(--color-surface);
+}
+.lct-report-compare-head > *,
+.lct-report-compare label {
+  font-size: 12px !important;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  background: #f8fafc !important;
+}
+.lct-report-compare p {
+  white-space: pre-line;
+  color: var(--color-text-secondary);
+}
+.lct-report-compare em {
+  display: table;
+  margin-top: 3px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-style: normal;
+  color: #92400e;
+  background: #fff2d7;
+  border-radius: 5px;
+}
+.lct-reports .lct-report-compare textarea {
+  display: block;
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  border: 0;
+  border-radius: 0;
+  resize: vertical;
+  field-sizing: content;
+}
+.lct-reports .lct-report-compare textarea:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+.lct-report-compare .differs textarea {
+  background: #fffbeb;
+}
+.lct-report-slides {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.lct-report-slides.compared {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.lct-report-slides figure {
+  margin: 0;
+}
+.lct-report-slides img,
+.lct-report-no-slide {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #f8fafc;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+}
+.lct-report-no-slide {
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  border-style: dashed;
+}
+.lct-report-slides figcaption {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.lct-report-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.lct-report-pages {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+.lct-report-pages > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.lct-report-pages dd {
+  margin: 0;
+  text-align: right;
+  color: var(--color-text-secondary);
+}
+.lct-report-approve {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: 0 -4px 18px #30234e14;
+}
+.lct-reports .lct-report-approve .lct-actions {
+  margin: 0;
+}
+.lct-report-approve p {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+@media (max-width: 1100px) {
+  .lct-report-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lct-report-checks {
+    position: static;
+    grid-row: 1;
+    max-height: none;
+  }
+}
+@media (max-width: 820px) {
+  .lct-report-compare > div,
+  .lct-report-compare.with-old > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lct-report-compare-head {
+    display: none !important;
+  }
+}

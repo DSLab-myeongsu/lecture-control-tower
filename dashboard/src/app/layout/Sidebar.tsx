@@ -1,5 +1,6 @@
 import { Fragment } from "react";
 import illustration from "./sidebar-robot.webp";
+import ReportCount from "../../features/reports/ReportCount";
 import {
   isSeminarAdminAvailable,
   NAVIGATION_ITEMS,
@@ -50,6 +51,9 @@ export default function Sidebar({
               {menuItem.id === "activity-logs" && (
                 <div className="sidebar-title">기록과 분석</div>
               )}
+              {menuItem.id === "report-approval" && (
+                <div className="sidebar-title">수강생 리포트</div>
+              )}
               <button
                 type="button"
                 className={`sidebar-menu ${isActive ? "active" : ""} ${isHelpMenu || menuItem.id === "online-questions" || menuItem.id === "professor" ? "sidebar-help-menu" : ""} ${hasPending ? "has-pending" : ""}`}
@@ -61,6 +65,7 @@ export default function Sidebar({
                   <MenuIcon size={18} strokeWidth={1.8} aria-hidden="true" />
                 </span>
                 <span className="sidebar-menu-label">{menuItem.label}</span>
+                {menuItem.id === "report-approval" && <ReportCount />}
                 {hasPending && (
                   <span
                     className="sidebar-help-count"

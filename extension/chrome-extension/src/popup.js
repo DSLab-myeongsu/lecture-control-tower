@@ -343,6 +343,8 @@ function render(data) {
   element("survey-panel").hidden = !showSurveyPanel;
   element("pre-survey-open").hidden = !data.surveyAvailable;
   element("post-survey-open").hidden = !data.postSurveyAvailable;
+  // 추가 자료는 강의 후 설문조사를 제출한 수강생에게만 제공한다.
+  element("handout-open").hidden = !data.postSurveyCompleted;
   setText(
     element("pre-survey-open"),
     data.surveyCompleted
@@ -667,6 +669,7 @@ element("post-survey-open").onclick = () => {
   if (surveyState.postSurveyCompleted) return;
   run({ type: "post-survey-open" });
 };
+element("handout-open").onclick = () => run({ type: "handout-open" });
 element("survey-skip").onclick = () => void run({ type: "survey-skip" });
 element("survey-next").onclick = () => void finishPreSurvey();
 element("help").onclick = () => {

@@ -1,0 +1,17 @@
+{# 요약 미리보기. 요약의 쪽수를 계산할 때도 사용한다. #}
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>{{ lecture_title }} {{ doc_name }}</title>
+<style>
+@font-face { font-family: Pretendard; src: url("{{ font }}"); font-weight: 100 900; }
+{{ theme }}
+{{ css }}
+:root { --zoom: 1; }
+</style>
+</head>
+<body>
+{% include "report_summary.html.j2" %}
+</body>
+</html>
