@@ -15,6 +15,7 @@ import {
 } from "../../../../../server/src/survey/questions.js";
 import {
   TEXT_LIMIT,
+  answerText,
   ratingAverage,
   surveyResultQuestions,
 } from "../../../../../server/src/survey/results.js";
@@ -54,28 +55,10 @@ function page(title: string, content: string, admin = false) {
 <title>${esc(title)} | AI 세미나</title><link rel="stylesheet" href="/styles.css">
 </head><body>
 <a class="skip" href="#content">본문 바로가기</a>
-<header class="site-header"><div class="shell header-inner"><a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>${brand}</a></div></header>
+${admin ? `<header class="site-header"><div class="shell header-inner"><a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>${brand}</a></div></header>` : ""}
 <main id="content" class="shell">${content}</main>
 <footer class="site-footer"><div class="shell footer-inner"><span>${brand}</span><span>${footer}</span></div></footer>
 </body></html>`;
-}
-
-export function landingPage(course: Course, evaluationOpen: boolean) {
-  const evaluationNote = evaluationOpen
-    ? `${evaluationQuestions(course).length}문항 · 약 2~3분`
-    : "강의 후 설문 접수가 마감되었습니다.";
-  const evaluationLink = evaluationOpen
-    ? '<a class="button primary" href="/evaluation">강의 후 설문 시작하기 <span aria-hidden="true">→</span></a>'
-    : "";
-  return page(
-    course.title,
-    `<section class="landing-hero">
-<div class="landing-copy"><p class="landing-label">강의 전 설문</p><h1>${esc(course.title)}</h1>
-<p class="landing-description">${esc(course.description)}</p><p class="landing-purpose">응답을 바탕으로 강사가 강의 난이도와 실습 내용을 조정합니다.</p>
-<div class="landing-actions"><a class="button landing-start" href="/survey">설문 시작하기 <span aria-hidden="true">→</span></a><span>${course.questions.length}문항 · 약 1~2분</span></div></div>
-<div class="hero-art" aria-hidden="true"><span class="art-orbit"></span><span class="art-sheet art-sheet-back"></span><span class="art-sheet art-sheet-front"><i></i><i></i><i></i></span><span class="art-star">✦</span></div>
-</section><section class="evaluation-entry" aria-labelledby="evaluation-title"><div><h2 id="evaluation-title">강의 후 설문</h2><p>강의를 들으신 뒤 도움이 된 점과 다음 강의에 바라는 점을 남겨주세요.</p><p class="evaluation-duration">${evaluationNote}</p></div>${evaluationLink}</section>`,
-  );
 }
 
 function questionBlock(
@@ -83,6 +66,7 @@ function questionBlock(
   position: number | null,
   selected: string | undefined,
   error: boolean,
+  otherDetail = "",
 ) {
   const key = esc(question.key);
   const extra = question.required
@@ -94,6 +78,8 @@ function questionBlock(
   const errorText =
     question.key === SEAT.key
       ? `좌석 번호를 ${SEAT_LIMIT}자리 이내의 숫자로 입력해 주세요.`
+      : question.otherLabel && selected === question.otherLabel
+        ? `기타 항목을 1~${TEXT_LIMIT}자로 입력해 주세요.`
       : question.options.length
         ? "응답을 선택해 주세요."
         : `응답을 ${TEXT_LIMIT}자 이내로 적어주세요.`;
@@ -114,6 +100,19 @@ function questionBlock(
     return `<fieldset class="question seat-question">${legend}${hint}${warning}<input type="text" name="${key}" inputmode="numeric" pattern="[0-9]+" maxlength="${SEAT_LIMIT}" value="${esc(selected)}" autocomplete="off" aria-label="${esc(question.title)}"${describedBy} required></fieldset>`;
   if (!question.options.length)
     return `<fieldset class="question text-question"${describedBy}>${legend}${hint}${warning}<textarea name="${key}" rows="4" maxlength="${TEXT_LIMIT}"${describedBy}${required} aria-label="${esc(question.title)}">${esc(selected)}</textarea><p class="text-limit">최대 ${TEXT_LIMIT}자</p></fieldset>`;
+  if (question.otherLabel) {
+    const options = question.options.map(
+      (option, index) =>
+        `<option value="${index}"${selected === option ? " selected" : ""}>${esc(option)}</option>`,
+    );
+    return `<fieldset class="question dropdown-question">${legend}${hint}${warning}
+<select name="${key}" aria-label="${esc(question.title)}"${describedBy}>
+<option value="">응답하지 않음</option>${join(options)}
+<option value="other"${selected === question.otherLabel ? " selected" : ""}>${esc(question.otherLabel)}</option>
+</select>
+<input type="text" name="${key}_other" value="${esc(otherDetail)}" maxlength="${TEXT_LIMIT}" aria-label="${esc(question.title)} 직접 입력" placeholder="직접 입력해 주세요">
+</fieldset>`;
+  }
   const options = question.options.map(
     (option, index) =>
       `<label class="choice"><input type="radio" name="${key}" value="${index}"${required}${selected === option ? " checked" : ""}><span>${esc(option)}</span></label>`,
@@ -157,14 +156,14 @@ export function surveyPage(
     : course.description;
   const privacy = evaluation
     ? "이름과 연락처 없이 응답합니다. 주관식에는 개인을 알아볼 수 있는 정보를 적지 말아주세요."
-    : "이름과 연락처 없이 응답합니다. 연령대는 건너뛸 수 있습니다.";
+    : "이름과 연락처 없이 응답합니다. 연령대, 산업, 직무는 건너뛸 수 있습니다.";
   const errorMessage = errors.length
     ? '<p class="form-error" role="alert">표시된 문항의 응답을 확인해 주세요.</p>'
     : "";
   return page(
     `${course.title} ${formName}`,
-    `<a class="back-link" href="/">← 강의 안내</a><div class="survey-layout"><section class="survey-intro"><span class="tag">${esc(course.tag)} · ${formName}</span><h1>${esc(course.title)}</h1><p>${esc(purpose)}</p>${seatNote}<div class="survey-details"><strong>${questions.length}문항 · 약 ${evaluation ? "2~3분" : "1~2분"}</strong><p>${esc(privacy)}</p></div></section>
-<form class="survey-form" action="${formPath}" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}">${hiddenField}${errorMessage}${join(questions.map((question, index) => questionBlock(question, index + 1, answers[question.key], errors.includes(question.key))))}<div class="form-actions"><button class="button primary" type="submit">${evaluation ? "평가 제출" : "응답 제출"}</button></div></form></div>`,
+    `<div class="survey-layout"><section class="survey-intro"><span class="tag">${esc(course.tag)} · ${formName}</span><h1>${esc(course.title)}</h1><p>${esc(purpose)}</p>${seatNote}<div class="survey-details"><strong>${questions.length}문항 · 약 ${evaluation ? "2~3분" : "1~2분"}</strong><p>${esc(privacy)}</p></div></section>
+<form class="survey-form" action="${formPath}" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}">${hiddenField}${errorMessage}${join(questions.map((question, index) => questionBlock(question, index + 1, answers[question.key], errors.includes(question.key), answers[question.key + "_other"])))}<div class="form-actions"><button class="button primary" type="submit">${evaluation ? "평가 제출" : "응답 제출"}</button></div></form></div>`,
   );
 }
 
@@ -194,8 +193,8 @@ function resultBreakdown(question: Question, rows: ResponseRow[]) {
   counts.delete(null);
   const options: [string, number][] = [
     ...new Set(
-      [...question.options, ...counts.keys()].filter(
-        (label): label is string => label !== null,
+      [...question.options, question.otherLabel, ...counts.keys()].filter(
+        (label): label is string => label != null,
       ),
     ),
   ].map((label) => [label, counts.get(label) ?? 0]);
@@ -318,7 +317,7 @@ function seatEntries(
           )
           .map(
             (question) =>
-              `<dt>${esc(question.title)}</dt><dd>${esc(answers[question.key])}</dd>`,
+              `<dt>${esc(question.title)}</dt><dd>${esc(answerText(question, answers))}</dd>`,
           ),
       );
       return `<article class="seat-entry"><p class="seat-time">${esc(timestamp.slice(0, 19).replace("T", " "))}</p>${items ? `<dl>${items}</dl>` : "<p>기록된 문항 응답이 없습니다.</p>"}</article>`;
@@ -419,7 +418,7 @@ export function evaluationReport(
 export function message(title: string, details: string, admin = false) {
   return page(
     title,
-    `<section class="message-panel"><h1>${esc(title)}</h1><p>${esc(details)}</p><a class="button primary" href="/">${admin ? "응답 현황으로" : "강의 안내로"}</a></section>`,
+    `<section class="message-panel"><h1>${esc(title)}</h1><p>${esc(details)}</p>${admin ? '<a class="button primary" href="/">응답 현황으로</a>' : ""}</section>`,
     admin,
   );
 }

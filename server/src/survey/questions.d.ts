@@ -2,6 +2,7 @@ export interface Question {
   key: string;
   title: string;
   options: string[];
+  otherLabel?: string;
   required: boolean;
   hint: string;
   scored: boolean;

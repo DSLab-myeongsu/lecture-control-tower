@@ -2,6 +2,14 @@ import { LEGACY_PACE, SEAT_LIMIT } from "./questions.js";
 
 export const TEXT_LIMIT = 600;
 
+export function answerText(question, answers) {
+  const value = answers[question.key] ?? "";
+  const detail = answers[question.key + "_other"];
+  return question.otherLabel && value === question.otherLabel && detail
+    ? `${value} · ${detail}`
+    : value;
+}
+
 export const validSeat = (value) =>
   typeof value === "string" &&
   value.length <= SEAT_LIMIT &&

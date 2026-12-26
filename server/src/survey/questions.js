@@ -22,6 +22,60 @@ export const LEGACY_PACE = {
   hint: "",
   scored: false,
 };
+const workQuestions = [
+  {
+    key: "industry",
+    title: "어떤 산업에서 일하고 계신가요?",
+    options: [
+      "서비스업",
+      "금융·은행업",
+      "IT·정보통신업",
+      "판매·유통업",
+      "제조·생산·화학업",
+      "교육업",
+      "건설업",
+      "의료·제약업",
+      "미디어·광고업",
+      "문화·예술·디자인업",
+      "기관·협회",
+    ],
+    otherLabel: "기타(직접 입력)",
+    required: false,
+    hint: "",
+    scored: false,
+  },
+  {
+    key: "job",
+    title: "어떤 직무를 맡고 계신가요?",
+    options: [
+      "기획·전략",
+      "법무·사무·총무",
+      "인사·HR",
+      "회계·세무",
+      "마케팅·광고·MD",
+      "AI·개발·데이터",
+      "디자인",
+      "물류·무역",
+      "운전·운송·배송",
+      "영업",
+      "고객상담·TM",
+      "금융·보험",
+      "식·음료",
+      "고객서비스·리테일",
+      "엔지니어링·설계",
+      "제조·생산",
+      "교육",
+      "건축·시설",
+      "의료·바이오",
+      "미디어·문화·스포츠",
+      "공공·복지",
+    ],
+    otherLabel: "기타(직접 입력)",
+    required: false,
+    hint: "",
+    scored: false,
+  },
+];
 export const COURSES = [
   {
     slug: "data-intelligence",
@@ -46,6 +100,7 @@ export const COURSES = [
         hint: "",
         scored: false,
       },
+      ...workQuestions,
       {
         key: "experience",
         title: "엑셀이나 구글 스프레드시트로 데이터를 얼마나 다뤄보셨나요?",
@@ -127,6 +182,7 @@ export const COURSES = [
         hint: "",
         scored: false,
       },
+      ...workQuestions,
       {
         key: "experience",
         title: "여러 단계로 이뤄진 반복 업무를 자동화해 보신 적이 있나요?",
@@ -208,6 +264,7 @@ export const COURSES = [
         hint: "",
         scored: false,
       },
+      ...workQuestions,
       {
         key: "experience",
         title:

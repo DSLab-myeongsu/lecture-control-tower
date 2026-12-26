@@ -9,6 +9,7 @@ import {
 import { openSurveyStore } from "./database.js";
 import {
   TEXT_LIMIT,
+  answerText,
   csvCell,
   encodeCsv,
   seatResponseGroups,
@@ -95,11 +96,7 @@ function surveyCsv(course, rows, evaluation, day) {
   for (const [timestamp, answers] of rows)
     records.push([
       timestamp,
-      ...questions.map((question) =>
-        question.options.length
-          ? (answers[question.key] ?? "")
-          : csvCell(answers[question.key]),
-      ),
+      ...questions.map((question) => csvCell(answerText(question, answers))),
     ]);
   return {
     body: encodeCsv(records),
@@ -133,7 +130,7 @@ function seatsCsv(course, groups, surveyQuestions, day) {
               index + 1,
               timestamp,
               question.title,
-              csvCell(answers[question.key]),
+              csvCell(answerText(question, answers)),
             ]);
       }
     }
@@ -225,7 +222,7 @@ export function handleSurvey({
       } catch {
         return message(
           "설문을 다시 열어 주세요",
-          "강의 안내에서 설문을 다시 시작해 주세요.",
+          "강의 전 설문 링크를 다시 열어 주세요.",
           400,
         );
       }
@@ -249,6 +246,14 @@ export function handleSurvey({
     for (const question of questions) {
       if (question.key === "seat") continue;
       const value = form[question.key] ?? "";
+      if (question.otherLabel && value === "other") {
+        const key = question.key + "_other";
+        const detail = Array.from((form[key] ?? "").trim());
+        answers[question.key] = question.otherLabel;
+        answers[key] = detail.slice(0, TEXT_LIMIT).join("");
+        if (!detail.length || detail.length > TEXT_LIMIT) errors.push(question.key);
+        continue;
+      }
       if (question.options.length) {
         const index = question.options.findIndex(
           (_, index) => String(index) === value,
@@ -279,7 +284,7 @@ export function handleSurvey({
       if (!evaluation && surveyRound !== store.currentSurveyRound(course.slug))
         return message(
           "설문이 초기화되었습니다",
-          "강의 안내에서 강의 전 설문을 다시 열어 주세요.",
+          "강의 전 설문 링크를 다시 열어 주세요.",
           409,
         );
       store.saveSubmission(table, {
@@ -321,9 +326,7 @@ export function handleSurvey({
         return saveSurvey(route === "evaluation");
       return notFound();
     }
-    if (!route)
-      return send(views.landingPage(course, store.evaluationIsOpen(course.slug)));
-    if (route === "survey") {
+    if (!route || route === "survey") {
       const seats = params.getAll("seat").filter(Boolean);
       const seat = seats.length === 1 ? seats[0].trim() : "";
       return send(

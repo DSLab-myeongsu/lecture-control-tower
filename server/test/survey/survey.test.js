@@ -53,9 +53,10 @@ function answersFrom(page, questions, additional = {}) {
 test("survey routes, styles and seat prefill remain unchanged", (context) => {
   const { request } = fixture(context);
   for (const [path, admin, status, marker] of [
-    ["/", false, 200, "landing-hero"],
+    ["/", false, 200, "submission_id"],
     ["/survey", false, 200, "submission_id"],
-    ["/styles.css", false, 200, ".landing-hero"],
+    ["/evaluation", false, 200, "/evaluation/start"],
+    ["/styles.css", false, 200, ".survey-layout"],
     ["/admin", true, 200, "site-header"],
     ["/admin/seats", true, 200, "site-header"],
     ["/styles.css", true, 200, ".result-card"],
@@ -64,6 +65,9 @@ test("survey routes, styles and seat prefill remain unchanged", (context) => {
     const result = request(path, { admin });
     assert.equal(result.status, status);
     assert.ok(result.body.toString().includes(marker));
+    if (!admin && path !== "/styles.css") {
+      assert.doesNotMatch(result.body.toString(), /site-header|강의 안내|landing-hero/);
+    }
   }
   for (const [query, seat] of [
     ["", ""],
@@ -77,6 +81,44 @@ test("survey routes, styles and seat prefill remain unchanged", (context) => {
       )[1],
       seat,
     );
+  }
+});
+
+test("optional industry and job dropdowns support custom answers only before class", (context) => {
+  const { request, course } = fixture(context);
+  const pre = request("/survey");
+  const post = request("/evaluation/start", { form: { seat: "12" } });
+  for (const key of ["industry", "job"]) {
+    assert.ok(pre.body.toString().includes(`<select name="${key}"`));
+    assert.ok(!post.body.toString().includes(`name="${key}"`));
+  }
+  const form = answersFrom(pre, course.questions, {
+    industry: "other",
+    job: "5",
+    job_other: "ignored",
+  });
+  const incomplete = request("/survey", { form });
+  assert.equal(incomplete.status, 400);
+  assert.match(incomplete.body.toString(), /value="other" selected/);
+  assert.match(incomplete.body.toString(), /value="5" selected>AI·개발·데이터/);
+  form.industry_other = "연구 <센터>";
+  assert.equal(request("/survey", { form }).status, 303);
+  const skipped = answersFrom(request("/survey"), course.questions, {
+    industry: "",
+    job: "",
+  });
+  assert.equal(request("/survey", { form: skipped }).status, 303);
+  const base = "/admin/" + course.slug;
+  const summary = request(base, { admin: true }).body.toString();
+  assert.match(summary, /기타\(직접 입력\)<\/span><strong>1건 · 50%/);
+  assert.match(summary, /미응답<\/span><strong>1건 · 50%/);
+  const seats = "/admin/seats/" + course.slug;
+  assert.match(request(seats, { admin: true }).body.toString(), /연구 &lt;센터&gt;/);
+  for (const path of [base, seats]) {
+    const csv = request(path + "/csv", { admin: true }).body.toString();
+    assert.match(csv, /연구 <센터>/);
+    assert.match(csv, /AI·개발·데이터/);
+    assert.doesNotMatch(csv, /ignored/);
   }
 });
 

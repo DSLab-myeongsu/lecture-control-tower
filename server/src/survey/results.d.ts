@@ -7,6 +7,7 @@ export interface SeatGroup {
   evaluation: ResponseRow[];
 }
 export const TEXT_LIMIT: number;
+export function answerText(question: Question, answers: Answers): string;
 export function ratingAverage(
   question: Question,
   counts: Map<string | null, number>,
