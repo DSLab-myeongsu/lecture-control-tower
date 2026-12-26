@@ -12,6 +12,8 @@ import { isLocalDashboardRequest } from "./http/localDashboard.js";
 import { connectionMode } from "./http/connectionSecurity.js";
 import { resolveSurveyCourse } from "./repositories/surveyCourses.js";
 import { createSurveyHandler } from "./http/survey.js";
+import { createReportsHandler } from "./http/reports.js";
+import { createHandoutsHandler } from "./http/handouts.js";
 import {
   authorizeRemoteDashboard,
   loginRemoteDashboard,
@@ -536,6 +538,8 @@ export function createLectureServer({
   const survey = surveyEnabled
     ? createSurveyHandler({ database: surveyDatabase })
     : null;
+  const reports = createReportsHandler();
+  const handouts = createHandoutsHandler();
   const dispatch = async (request, response) => {
     try {
       const mode = connectionMode(request, allowExternalHttp);
@@ -637,6 +641,9 @@ export function createLectureServer({
           response.setHeader("X-Frame-Options", "SAMEORIGIN");
           return await survey(request, response, path, true);
         }
+        // 리포트 승인과 강의 자료 관리 요청은 리포트 기능에서 처리한다.
+        if (path.startsWith("/api/dashboard/reports"))
+          return await reports(request, response, path);
         if (dashboardPage) {
           if (path === "/dashboard") {
             response.writeHead(302, { Location: "/dashboard/" });
@@ -652,6 +659,9 @@ export function createLectureServer({
         if (!survey)
           return sendJson(response, 404, { error: "Survey unavailable" });
         return await survey(request, response, path, false);
+      } else if (path === "/handouts" || path.startsWith("/handouts/")) {
+        // 강의 후 설문을 제출한 수강생에게 추가 자료를 전달한다.
+        return await handouts(request, response, path);
       } else if (path !== "/api/health" && !path.startsWith("/api/student/")) {
         return sendJson(response, 404, { error: "Not found" });
       }

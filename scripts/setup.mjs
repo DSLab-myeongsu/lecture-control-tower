@@ -6,6 +6,7 @@ import {
   nodeComponents,
   resolveNpmCli,
 } from "./project-paths.mjs";
+import { setupReports } from "./reports.mjs";
 
 function runStep(label, command, args, cwd) {
   console.log(`\n=== ${label} ===`);
@@ -58,6 +59,7 @@ export async function setup({
 if (import.meta.main) {
   try {
     await setup();
+    setupReports();
     console.log("\n설치가 완료되었습니다. server/.env의 STUDENT_ACCESS_CODE와 DASHBOARD_ACCESS_CODE를 서로 다른 값으로 설정하세요.");
   } catch (error) {
     console.error(`\n설치 실패: ${error.message}`);

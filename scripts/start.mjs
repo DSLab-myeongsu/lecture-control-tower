@@ -10,6 +10,7 @@ import { projectRoot, resolveNpmCli } from "./project-paths.mjs";
 import { installDevelopmentExtension } from "./dev-extension.mjs";
 import { prepareDevelopmentExtension } from "./prepare-dev-extension.mjs";
 import { chromeBuildEnvironment } from "./chrome-build.mjs";
+import { startReports } from "./reports.mjs";
 
 const require = createRequire(import.meta.url);
 const crossSpawn = require("cross-spawn");
@@ -262,6 +263,9 @@ try {
   );
 
   await waitForServiceReady("http://127.0.0.1:3000/api/health", true);
+
+  // 리포트 기능의 오류는 다른 서비스를 종료하지 않는다.
+  startReports(spawnManaged, () => isStopping);
 
   console.log(
     `Dashboard: ${serverUrl}/dashboard/\n` +

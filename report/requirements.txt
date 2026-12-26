@@ -1,0 +1,10 @@
+ddgs==9.16.1
+httpx==0.29.0
+jinja2==3.1.6
+lxml==6.2.1
+pdfplumber==0.11.11
+pillow==13.0.0
+pydantic==2.14.4
+pypdf==7.4.2
+pypdfium2==5.16.0
+python-dotenv==1.2.5

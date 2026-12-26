@@ -668,6 +668,36 @@ export function initializeBackground({
       await chrome.tabs.create({ url: url.href, active: true });
       return refresh(session);
     }
+    if (type === "handout-open") {
+      if (!session.postSurveyCompleted)
+        throw Error("강의 후 설문조사에 먼저 참여해 주세요.");
+      let response, result;
+      try {
+        // 설문 제출 번호가 방문 기록에 남지 않도록 본문으로 보내고 임시 주소를 받는다.
+        response = await fetch(new URL("/handouts", session.serverUrl), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            submission: session.surveySubmissionId,
+            evaluation: session.postSurveySubmissionId,
+          }),
+          redirect: "error",
+          credentials: "omit",
+          signal: AbortSignal.timeout(20000),
+        });
+        result = await response.json();
+      } catch {
+        throw Error("추가 자료를 받지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      }
+      if (!response.ok) throw Error(result.error);
+      if (!/^\/handouts\/[A-Za-z0-9_-]{43}$/.test(result.path))
+        throw Error("추가 자료 주소가 올바르지 않습니다.");
+      await chrome.tabs.create({
+        url: new URL(result.path, session.serverUrl).href,
+        active: true,
+      });
+      return refresh(session);
+    }
     if (["capture", "read-capture", "remove-capture"].includes(type)) {
       if (type === "capture") {
         const image = await captureActiveTab(sender);

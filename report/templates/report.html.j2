@@ -1,0 +1,103 @@
+{# 리포트의 배치와 고정 문구. 스타일은 report.css, 색상은 themes 폴더에서 변경한다. #}
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>{{ lecture_title }} 실무 적용 리포트</title>
+<style>
+@font-face { font-family: Pretendard; src: url("{{ font }}"); font-weight: 100 900; }
+{{ theme }}
+{{ css }}
+:root { --zoom: {{ zoom }}; }
+</style>
+</head>
+<body>
+{% macro run() %}
+<div class="run"><span>{{ lecture_title }} │ 실무 적용 리포트</span><span>{{ who }}</span></div>
+{% endmacro %}
+{% macro heading(number, name) %}
+<h2><i>{{ number }}</i>{{ name }}</h2>
+{% endmacro %}
+{% macro foot(page, note="") %}
+<div class="foot"><span>{{ note }}</span><span>실무 적용 리포트 │ <b>{{ page }}</b></span></div>
+{% endmacro %}
+{% macro flow(boxes) %}
+<div class="flow">
+{% for box in boxes %}
+<div><b>{{ box.name }}</b>{{ box.action }}</div>{% if not loop.last %}<svg viewBox="0 0 10 10"><path d="M0 5h7M4 1.5 8.5 5 4 8.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>{% endif %}
+{% endfor %}
+</div>
+{% endmacro %}
+
+{% include "report_summary.html.j2" %}
+
+<div class="page">
+{{ run() }}
+<section>
+{{ heading(2, "실무 적용 시나리오") }}
+<h3>AI 활용 예시</h3>
+{% for case in cases %}
+<div class="case"><b>{{ case.organization }}{% if case.label %}<small>{{ case.label }}</small>{% endif %}</b><p>{{ case.body }}<sup>{{ case.number }})</sup><span>강의와 이어 보기 — {{ case.lesson }}</span></p></div>
+{% endfor %}
+<h3>업무에 이렇게 적용해 보세요</h3>
+<table>
+<thead><tr><th style="width:27mm">업무 단계</th><th style="width:70mm">강의에서 배운 것</th><th>AI 실무 적용</th></tr></thead>
+<tbody>
+{% for step in c.scenario.steps %}
+<tr><th>{{ marks[loop.index0] }} {{ names[loop.index0] }}</th><td><b>{{ step.concept_name }}</b> <small>{{ period(step.concept_id) }}교시 {{ pages([step.concept_id]) }}</small><br>{{ step.concept_use }}</td><td>{{ step.apply }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
+
+<section>
+{{ heading(3, "실무 활용 방법") }}
+<table>
+<thead><tr><th style="width:27mm">업무 단계</th><th style="width:43mm">강의에서 배운 것</th><th style="width:58mm">업무에 활용하기</th><th>프롬프트</th></tr></thead>
+<tbody>
+{% for step in c.method.steps %}
+<tr><th>{{ marks[loop.index0] }} {{ names[loop.index0] }}</th><td>{{ step.learned }} <small>{{ pages(step.concept_ids) }}</small></td><td><b>{{ step.tool }}</b><br>{{ step.how }}</td><td class="say">{% if loop.index == c.method.prompt.step %}{{ step.instruction }}{% else %}“{{ step.instruction | unquote }}”{% endif %}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
+{{ foot(parts | length + 1, "업무 단계는 이해를 돕기 위한 가상 예시") }}
+</div>
+
+<div class="page">
+{{ run() }}
+<section>
+{% set box = c.method.prompt %}
+<h3>실무 활용 방법 {{ marks[box.step - 1] }}에 쓰는 프롬프트</h3>
+<div class="prompt"><b>{{ marks[box.step - 1] }} {{ box.name }}<br>프롬프트</b><dl>
+<dt>역할</dt><dd>{{ box.role }}</dd>
+<dt>상황</dt><dd>{{ box.context | blanks }}</dd>
+<dt>할 일</dt><dd>{{ box.task }}</dd>
+<dt>스스로 고치기</dt><dd>{{ box.review }}</dd>
+<dt>형식</dt><dd>{{ box.format }}</dd>
+</dl></div>
+<div class="note"><b>Tip</b> — {{ c.method.tip }} <small>{{ pages([c.method.tip_concept_id]) }}</small></div>
+</section>
+
+<section>
+{{ heading(4, "응용 실습 과제") }}
+<p class="lead">{{ c.exercise.lead }} <em>{{ c.exercise.lead_accent }}</em></p>
+<p class="intro">{{ c.exercise.intro }}<br><b>해 보면 좋은 점</b> — {{ c.exercise.benefit }}<br><b>진행 방법</b> — {{ guide }}{% if prerequisites %}<br><b>미리 필요한 것</b> — {{ prerequisites | join(", ") }}{% endif %}</p>
+{{ flow(c.exercise.flow) }}
+<table>
+<thead><tr><th style="width:25mm">바꿀 곳</th><th style="width:44mm">강의에서 배운 것</th><th>이렇게 응용해 보세요</th><th style="width:22mm">강의 쪽</th></tr></thead>
+<tbody>
+{% for change in c.exercise.changes %}
+<tr><th>{{ change.name }}</th><td>{{ change.original }}</td><td>{{ change.changed | blanks | quoted }}</td><td class="mute">{{ step_pages(change.lecture_step) }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+<div class="done"><b>완료 기준</b>{% for item in c.exercise.done %}<span>{{ item }}</span>{% endfor %}</div>
+<div class="note"><b>업무에 활용하기</b> — {{ c.exercise.next_step }}</div>
+</section>
+
+<p class="source">강의 쪽은 강의 자료 PDF 기준입니다. 사례의 수치는 출처에 실린 값입니다.{% if method_label %} 활용 방법은 {{ method_label }} 자료를 참고했습니다.{% endif %}{% for case in cases %} {{ case.number }}) <a href="{{ case.url }}">{{ case.source }}</a>{% endfor %}</p>
+{{ foot(parts | length + 2) }}
+</div>
+</body>
+</html>

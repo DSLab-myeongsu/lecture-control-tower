@@ -49,6 +49,14 @@
 - 모든 질문 완료 시 플로팅의 질문 영역 미표시. 강사 접속 후 확장 프로그램의 **교수님 질문 페이지 열기** 버튼으로도 접근 가능.
 - 강사 Chrome 확장 프로그램에서 강사 역할 선택 후 `INSTRUCTOR_ACCESS_CODE`로 접속. 강사 질문의 텍스트·구두 답변 전송 기능 미사용.
 
+### 2.6. 개인화 리포트
+
+- 강의 전 설문의 산업·직무·경험에 맞춘 실무 적용 리포트 자동 생성
+- 조교 대시보드의 **리포트 승인**에서 확인한 리포트만 제공
+- 조교 대시보드의 **강의 자료 관리**에서 강의 자료 등록 및 변경
+- 강의 후 설문을 제출한 수강생은 Chrome 확장 프로그램의 **추가 자료 다운받기**로 리포트 또는 강의 요약본 PDF 수신
+- 설치, 설정 및 강의 자료 준비 방법은 [`report/README.md`](report/README.md) 참고
+
 ## 6. 설치 및 실행
 
 ### 6.1. 사전 요구 사항
@@ -80,6 +88,8 @@ npm run setup
 | `OPENROUTER_API_KEY`            | OpenRouter API 키     |
 | `OPENROUTER_MODEL`              | AI 분석 모델          |
 | `OPENROUTER_VERIFICATION_MODEL` | AI 검증 모델          |
+| `REPORT_OPENROUTER_API_KEY`     | 리포트 전용 API 키    |
+| `TAVILY_API_KEY`                | 리포트 웹 검색 키     |
 
 수강생·조교·강사의 접속 코드는 서로 다른 값으로 설정.
 

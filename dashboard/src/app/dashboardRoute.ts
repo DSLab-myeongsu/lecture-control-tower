@@ -28,6 +28,8 @@ export function readDashboardRoute(hash: string): DashboardRoute {
     case "activity-logs":
     case "lecture-analysis":
     case "seminar-admin":
+    case "report-approval":
+    case "lecture-materials":
       return { menu: page, historySeat: null };
     default:
       return { menu: "dashboard", historySeat: null };
