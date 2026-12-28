@@ -12,6 +12,10 @@ const {
 
 const projectRoot = resolve(__dirname, "../../../..");
 const practice = join(projectRoot, "test-workspace");
+const canonicalPath = (path) =>
+  process.platform === "win32" ? path.toLowerCase() : path;
+const expectedProjectRoot = canonicalPath(projectRoot);
+const expectedPractice = canonicalPath(practice);
 const folders = (...paths) =>
   paths.map((fsPath) => ({ uri: { scheme: "file", fsPath } }));
 const identity = {
@@ -26,7 +30,7 @@ test("only the exact test workspace receives the one-time handoff; the project s
   const home = mkdtempSync(join(tmpdir(), "lct-launch-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const launch = writeDevelopmentLaunch(projectRoot, identity, home);
-  assert.equal(launch.workspace, practice);
+  assert.equal(launch.workspace, expectedPractice);
   assert.equal(takeDevelopmentLaunch(folders(projectRoot), home), null);
   assert.equal(
     takeDevelopmentLaunch(folders(join(projectRoot, "server")), home),
@@ -35,7 +39,7 @@ test("only the exact test workspace receives the one-time handoff; the project s
   assert.equal(takeDevelopmentLaunch(folders(home), home), null);
   assert.deepEqual(takeDevelopmentLaunch(folders(practice), home), {
     identity,
-    projectRoot,
+    projectRoot: expectedProjectRoot,
   });
   assert.equal(takeDevelopmentLaunch(folders(practice), home), null);
   assert.deepEqual(readdirSync(join(home, ".lecture-control-tower")), []);
@@ -107,7 +111,10 @@ const productionIdentity = {
 test("production workspace eligibility excludes server project folders but allows practice, other, and empty windows", (t) => {
   const outside = mkdtempSync(join(tmpdir(), "lct-prod-practice-"));
   t.after(() => rmSync(outside, { recursive: true, force: true }));
-  assert.equal(isServerProjectWorkspace(folders(projectRoot), projectRoot), true);
+  assert.equal(
+    isServerProjectWorkspace(folders(projectRoot), projectRoot),
+    true,
+  );
   assert.equal(
     isServerProjectWorkspace(folders(join(projectRoot, "server")), projectRoot),
     true,
@@ -135,10 +142,7 @@ test("production workspace eligibility excludes server project folders but allow
     isWorkspaceEligible(folders(outside), PRODUCTION_SERVER, projectRoot),
     true,
   );
-  assert.equal(
-    isWorkspaceEligible([], PRODUCTION_SERVER, projectRoot),
-    true,
-  );
+  assert.equal(isWorkspaceEligible([], PRODUCTION_SERVER, projectRoot), true);
 });
 
 test("local server runtime marker tracks active runId and cleans up on shutdown", (t) => {
@@ -151,12 +155,9 @@ test("local server runtime marker tracks active runId and cleans up on shutdown"
   );
   const runtime = readLocalServerRuntime(home);
   assert.equal(runtime.runId, runId);
-  assert.equal(runtime.projectRoot, projectRoot);
+  assert.equal(runtime.projectRoot, expectedProjectRoot);
   assert.equal(runtime.developmentMode, false);
-  assert.equal(
-    readLocalServerRuntime(home, { checkPid: () => false }),
-    null,
-  );
+  assert.equal(readLocalServerRuntime(home, { checkPid: () => false }), null);
   cleanup();
   assert.equal(readLocalServerRuntime(home), null);
 });
@@ -202,20 +203,24 @@ test("targeted and new-window handoffs are claimed once and never by the server 
   assert.equal(takeTargetedLaunch(hostB, home), null);
   assert.deepEqual(takeTargetedLaunch(hostA, home), {
     identity: productionIdentity,
-    projectRoot,
+    projectRoot: expectedProjectRoot,
   });
   assert.equal(takeTargetedLaunch(hostA, home), null);
 
-  writeWindowLaunch(productionIdentity, { projectRoot, workspace: practice, home });
+  writeWindowLaunch(productionIdentity, {
+    projectRoot,
+    workspace: practice,
+    home,
+  });
   // 서버 프로젝트 창은 새 창 handoff를 소비하지 않는다.
   assert.equal(
     takeWindowLaunch(folders(projectRoot), home, Date.now(), projectRoot),
     null,
   );
-  assert.deepEqual(
-    takeWindowLaunch([], home, Date.now(), projectRoot),
-    { identity: productionIdentity, projectRoot },
-  );
+  assert.deepEqual(takeWindowLaunch([], home, Date.now(), projectRoot), {
+    identity: productionIdentity,
+    projectRoot: expectedProjectRoot,
+  });
   assert.equal(takeWindowLaunch([], home, Date.now(), projectRoot), null);
 });
 

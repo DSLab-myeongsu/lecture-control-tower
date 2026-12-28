@@ -142,8 +142,9 @@ export function createConsoleLogger(
       !jsonMode && sanitizedFields
         ? " " +
           Object.entries(sanitizedFields)
-            .map(([key, value]) =>
-              `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`,
+            .map(
+              ([key, value]) =>
+                `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`,
             )
             .join(" ")
         : "";

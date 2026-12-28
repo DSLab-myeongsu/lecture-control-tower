@@ -300,11 +300,15 @@ test("workspace changes bind pending captures to the original queue without mixi
   await queue.acknowledge([first.id]);
 });
 
- test("concurrent queue handles preserve both writes and refresh acknowledgements", async (t) => {
+test("concurrent queue handles preserve both writes and refresh acknowledgements", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "lct-concurrent-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const [firstQueue, secondQueue] = await Promise.all([createSnapshotQueue(root), createSnapshotQueue(root)]);
-  const first = { id: randomUUID() }, second = { id: randomUUID() };
+  const [firstQueue, secondQueue] = await Promise.all([
+    createSnapshotQueue(root),
+    createSnapshotQueue(root),
+  ]);
+  const first = { id: randomUUID() },
+    second = { id: randomUUID() };
   await Promise.all([firstQueue.enqueue(first), secondQueue.enqueue(second)]);
   await firstQueue.acknowledge([first.id]);
   assert.deepEqual(await secondQueue.pending(), [second]);

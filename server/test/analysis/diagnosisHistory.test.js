@@ -238,11 +238,10 @@ test("terminal_error for test.py TypeError provides traceback and source in S1 a
               content: JSON.stringify({
                 errorType: "type",
                 estimatedCause:
-                  "load_user() 함수에 return 문이 누락되어 None이 반환되었고, 이 값이 get_user_name(user)로 전달되어 user[\"name\"] 접근 시 TypeError가 발생했습니다.",
+                  'load_user() 함수에 return 문이 누락되어 None이 반환되었고, 이 값이 get_user_name(user)로 전달되어 user["name"] 접근 시 TypeError가 발생했습니다.',
                 reasoning:
                   "터미널 트레이스백에서 get_user_name의 return user[\"name\"]에서 TypeError: 'NoneType' object is not subscriptable이 발생했고, test.py의 load_user() 함수에 return user가 누락되어 있습니다.",
-                solution:
-                  "load_user() 함수 끝에 return user 문을 추가하세요.",
+                solution: "load_user() 함수 끝에 return user 문을 추가하세요.",
                 additionalData: [],
                 evidence: [
                   {

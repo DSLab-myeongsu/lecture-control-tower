@@ -36,7 +36,8 @@ test("retained help capture has no automatic expiration timer", (t) => {
   const attachments = createAttachments();
   t.after(() => attachments.clear());
   const jpeg = "data:image/jpeg;base64,/9j/2Q==";
-  const supportsObjectTimers = Number(process.versions.node.split(".")[0]) >= 20;
+  const supportsObjectTimers =
+    Number(process.versions.node.split(".")[0]) >= 20;
   t.mock.timers.enable(
     supportsObjectTimers ? { apis: ["setTimeout"] } : ["setTimeout"],
   );
@@ -69,7 +70,10 @@ test("question images persist immediately, help images persist on label, and bot
       persist: false,
     });
     assert.equal(initialHelpPath, null);
-    assert.equal(existsSync(join(runDirectory, "attachments/help/h-1.jpg")), false);
+    assert.equal(
+      existsSync(join(runDirectory, "attachments/help/h-1.jpg")),
+      false,
+    );
     assert.equal(attachments.get("h-1"), jpeg);
 
     // 라벨링 완료 시 디스크에 저장
@@ -82,22 +86,24 @@ test("question images persist immediately, help images persist on label, and bot
     attachments.clear();
     assert.equal(attachments.get("q-1", { path: qPath }), jpeg);
 
-    const restarted = createAttachments({ runDirectory: join(root, "AI_Agent", "run-2") });
-    assert.equal(
-      restarted.get("q-1", { path: qPath, runDirectory }),
-      jpeg,
-    );
-    assert.equal(
-      restarted.get("h-1", { path: hPath, runDirectory }),
-      jpeg,
-    );
+    const restarted = createAttachments({
+      runDirectory: join(root, "AI_Agent", "run-2"),
+    });
+    assert.equal(restarted.get("q-1", { path: qPath, runDirectory }), jpeg);
+    assert.equal(restarted.get("h-1", { path: hPath, runDirectory }), jpeg);
 
     // 경로 탐색 공격 차단
     assert.equal(isValidAttachmentPath("../secret.jpg"), false);
-    assert.equal(isValidAttachmentPath("attachments/questions/../h-1.jpg"), false);
+    assert.equal(
+      isValidAttachmentPath("attachments/questions/../h-1.jpg"),
+      false,
+    );
     assert.equal(isValidAttachmentPath("attachments/questions/q-1.jpg"), true);
     assert.equal(
-      restarted.get("q-1", { path: "attachments/questions/../secret.jpg", runDirectory }),
+      restarted.get("q-1", {
+        path: "attachments/questions/../secret.jpg",
+        runDirectory,
+      }),
       undefined,
     );
   } finally {
@@ -117,8 +123,14 @@ test("persisted attachments enforce LRU memory cap and reload transparently from
   });
   t.after(() => attachments.clear());
 
-  const pathA = attachments.save("att-a", jpegA, { category: "questions", persist: true });
-  const pathB = attachments.save("att-b", jpegB, { category: "questions", persist: true });
+  const pathA = attachments.save("att-a", jpegA, {
+    category: "questions",
+    persist: true,
+  });
+  const pathB = attachments.save("att-b", jpegB, {
+    category: "questions",
+    persist: true,
+  });
   assert.ok(pathA && pathB);
   assert.equal(attachments.stats().volatileBytes, 0);
   assert.ok(attachments.stats().persistedCacheBytes <= jpegA.length + 4);

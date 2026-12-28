@@ -208,17 +208,29 @@ test("structure changes invalidate only affected closed source cache entries", a
   const state = setup();
   const originalStat = state.vscode.workspace.fs.stat;
   state.vscode.workspace.fs.stat = async (uri) => ({
-    ...(await originalStat(uri)), mtime: 100, ctime: 100,
+    ...(await originalStat(uri)),
+    mtime: 100,
+    ctime: 100,
   });
   let onCreate;
   state.vscode.workspace.createFileSystemWatcher = () => ({
-    onDidCreate(callback) { onCreate = callback; return { dispose() {} }; },
-    onDidDelete() { return { dispose() {} }; },
-    onDidChange() { return { dispose() {} }; },
+    onDidCreate(callback) {
+      onCreate = callback;
+      return { dispose() {} };
+    },
+    onDidDelete() {
+      return { dispose() {} };
+    },
+    onDidChange() {
+      return { dispose() {} };
+    },
     dispose() {},
   });
   const collector = state.load("officialEvidence.js").createOfficialEvidence();
-  const read = () => collector.invoke("read_source_file", { file: "other.py" }, undefined, { dashboard: true });
+  const read = () =>
+    collector.invoke("read_source_file", { file: "other.py" }, undefined, {
+      dashboard: true,
+    });
   await read();
   const initialReads = state.reads();
   onCreate(state.uri("/lab/unrelated.py"));

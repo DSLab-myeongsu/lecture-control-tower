@@ -75,7 +75,10 @@ function createWorkSnapshots({
     });
     if (recentCaptureLosses.length > 20) recentCaptureLosses.shift();
     // 유실된 이벤트의 파일을 다음 복구 수집에 포함한다.
-    for (const file of [event.triggerFile, ...(event.changedFiles ?? []).map(({ file }) => file)])
+    for (const file of [
+      event.triggerFile,
+      ...(event.changedFiles ?? []).map(({ file }) => file),
+    ])
       if (file) {
         recoveryFiles.add(file);
         recoveryFileAttempts.delete(file);
@@ -158,11 +161,14 @@ function createWorkSnapshots({
   // 부분 탐색은 후속 사용자 이벤트가 없어도 다시 시도한다.
   function scheduleProjectRetry() {
     if (disposed || projectRetryTimer || !initialized) return;
-    projectRetryTimer = setTimeout(() => {
-      projectRetryTimer = undefined;
-      if (disposed || !vscode.workspace.isTrusted) return;
-      if (!capture("file_structure_changed")) scheduleProjectRetry();
-    }, Math.min(60000, 2000 * 2 ** Math.min(projectRetryAttempts++, 5)));
+    projectRetryTimer = setTimeout(
+      () => {
+        projectRetryTimer = undefined;
+        if (disposed || !vscode.workspace.isTrusted) return;
+        if (!capture("file_structure_changed")) scheduleProjectRetry();
+      },
+      Math.min(60000, 2000 * 2 ** Math.min(projectRetryAttempts++, 5)),
+    );
   }
   let deliveryRecoveryTimer;
   let deliveryRecoveryAttempts = 0;
@@ -173,7 +179,6 @@ function createWorkSnapshots({
   const pendingCaptureFiles = new Map();
   let recoveryCaptureInProgress = false;
 
-
   // 디스크 저장 실패 이후 현재 작업 공간의 최신 상태를 다시 수집한다.
   function scheduleDeliveryRecovery() {
     if (
@@ -181,14 +186,34 @@ function createWorkSnapshots({
       deliveryRecoveryTimer ||
       !deliveryRecoveryNeeded ||
       recoveryCaptureInProgress ||
-      [...pendingRecoveryAcks.values()].some((ack) => ack.revision === deliveryRecoveryRevision)
-    ) return;
-    deliveryRecoveryTimer = setTimeout(() => {
-      deliveryRecoveryTimer = undefined;
-      if (disposed || !vscode.workspace.isTrusted) return;
-      if (deliveryQueue.canRecover?.() === false || !capture("connected", null, null, null, [], null, [...recoveryFiles].slice(0, MAX_DASHBOARD_SOURCE_FILES)))
-        scheduleDeliveryRecovery();
-    }, Math.min(60000, deliveryRecoveryBaseMs * 2 ** Math.min(deliveryRecoveryAttempts++, 4)));
+      [...pendingRecoveryAcks.values()].some(
+        (ack) => ack.revision === deliveryRecoveryRevision,
+      )
+    )
+      return;
+    deliveryRecoveryTimer = setTimeout(
+      () => {
+        deliveryRecoveryTimer = undefined;
+        if (disposed || !vscode.workspace.isTrusted) return;
+        if (
+          deliveryQueue.canRecover?.() === false ||
+          !capture(
+            "connected",
+            null,
+            null,
+            null,
+            [],
+            null,
+            [...recoveryFiles].slice(0, MAX_DASHBOARD_SOURCE_FILES),
+          )
+        )
+          scheduleDeliveryRecovery();
+      },
+      Math.min(
+        60000,
+        deliveryRecoveryBaseMs * 2 ** Math.min(deliveryRecoveryAttempts++, 4),
+      ),
+    );
   }
   // 수집기 재생성 이후의 변경 순번은 이전 수집기의 순번과 독립적이다.
   const collectorGenerationId = randomUUID();
@@ -243,14 +268,16 @@ function createWorkSnapshots({
       disposed ||
       terminalUpdateTimer ||
       !vscode.workspace.isTrusted
-    ) return;
+    )
+      return;
     terminalUpdateTimer = setTimeout(() => {
       terminalUpdateTimer = undefined;
       if (
         disposed ||
         !vscode.workspace.isTrusted ||
         !vscode.workspace.workspaceFolders?.length
-      ) return;
+      )
+        return;
       if (!capture("live_update", null)) scheduleTerminalUpdate();
     }, 1000);
   }
@@ -268,7 +295,6 @@ function createWorkSnapshots({
     if (file) {
       liveFiles.delete(file);
       liveFiles.add(file);
-
     }
     // 연속 편집 중에도 발행하되 짧은 입력 간격은 함께 처리한다.
     const now = Date.now();
@@ -465,7 +491,8 @@ function createWorkSnapshots({
     if (!captureQueue.length) return;
     // 일반 수집이나 디스크 지연이 긴급 수집을 막지 않도록 한다.
     if (runningCapture) {
-      if (urgentCaptureRunning || (activeProjectScan && !protectedProjectScan)) return;
+      if (urgentCaptureRunning || (activeProjectScan && !protectedProjectScan))
+        return;
       const urgentIndex = captureQueue.findIndex(
         (item) => item.isNewError || item.trigger === "help_requested",
       );
@@ -548,8 +575,10 @@ function createWorkSnapshots({
       notebooks: [],
       // 변경 경로만 전달하여 조교가 추가 조회한 파일도 필요한 경우에만 갱신한다.
       collectorGenerationId,
-      changedFiles: [...changedFiles]
-        .map(([file, revision]) => ({ file, revision })),
+      changedFiles: [...changedFiles].map(([file, revision]) => ({
+        file,
+        revision,
+      })),
       diagnostics: [],
       projectFiles: [],
       projectFolders: [],
@@ -557,8 +586,10 @@ function createWorkSnapshots({
       projectTruncated: true,
       projectRootNames: [],
       workspaceRoots: workspaceRoots(),
-      pathRemovals: [...removedPaths]
-        .map(([path, { removedAt }]) => ({ path, removedAt })),
+      pathRemovals: [...removedPaths].map(([path, { removedAt }]) => ({
+        path,
+        removedAt,
+      })),
       terminalExecutions: [],
       collectionStatus: "completed",
       collectionIssues: [],
@@ -614,7 +645,9 @@ function createWorkSnapshots({
                 item.trigger === "file_saved" || item.trigger === "live_update",
             );
       const queuedErrors = captureQueue
-        .map((item, index) => (item.isNewError && item.trigger !== "connected" ? index : -1))
+        .map((item, index) =>
+          item.isNewError && item.trigger !== "connected" ? index : -1,
+        )
         .filter((index) => index >= 0);
 
       const replaceIndex =
@@ -1090,7 +1123,10 @@ function createWorkSnapshots({
         evidence.getProjectGeneration() === eventProjectGeneration &&
         projectRevision === eventProjectRevision
       ) {
-        if (trigger !== "connected" && acknowledgedProjectIndex === completeProjectIndex) {
+        if (
+          trigger !== "connected" &&
+          acknowledgedProjectIndex === completeProjectIndex
+        ) {
           snapshot.projectUnchanged = true;
           snapshot.projectTruncated = false;
           return;
@@ -1123,10 +1159,11 @@ function createWorkSnapshots({
       ]);
 
       if (
-        !protectedProjectScan && (captureQueue.length >= 4 ||
-        captureQueue.some(
-          (item) => item.isNewError || item.trigger === "help_requested",
-        ))
+        !protectedProjectScan &&
+        (captureQueue.length >= 4 ||
+          captureQueue.some(
+            (item) => item.isNewError || item.trigger === "help_requested",
+          ))
       )
         scanController.abort();
       else if (protectedProjectScan) drainCaptures();
@@ -1208,14 +1245,13 @@ function createWorkSnapshots({
         projectRetryTimer = undefined;
         if (!hasRetryableIncompleteFiles()) projectRetryAttempts = 0;
         completeProjectIndex = {
-        generation: eventProjectGeneration,
-        revision: eventProjectRevision,
-        workspaceKey,
-        files: [...snapshot.projectFiles],
-        folders: [...snapshot.projectFolders],
+          generation: eventProjectGeneration,
+          revision: eventProjectRevision,
+          workspaceKey,
+          files: [...snapshot.projectFiles],
+          folders: [...snapshot.projectFolders],
         };
       }
-
     }
     // 취소되어도 이미 수집된 근거는 저장한다.
     let finish;
@@ -1252,25 +1288,35 @@ function createWorkSnapshots({
           for (let attempt = 0; ; attempt++) {
             try {
               await enqueueSnapshot(snapshot);
-              if (!snapshot.projectTruncated && !snapshot.projectUnchanged &&
-                  completeProjectIndex?.generation === eventProjectGeneration &&
-                  completeProjectIndex.revision === eventProjectRevision)
+              if (
+                !snapshot.projectTruncated &&
+                !snapshot.projectUnchanged &&
+                completeProjectIndex?.generation === eventProjectGeneration &&
+                completeProjectIndex.revision === eventProjectRevision
+              )
                 pendingProjectIndexes.set(snapshot.id, completeProjectIndex);
               const collectedFiles = new Set([
                 ...snapshot.sources
                   .filter((source) => !source.truncated)
                   .map(({ file }) => file),
                 ...snapshot.notebooks
-                  .filter((notebook) => !notebook.collectionIncomplete &&
-                    notebook.cells.length >= notebook.totalCells &&
-                    !notebook.cells.some((cell) => cell.sourceTruncated || cell.outputsLimited))
+                  .filter(
+                    (notebook) =>
+                      !notebook.collectionIncomplete &&
+                      notebook.cells.length >= notebook.totalCells &&
+                      !notebook.cells.some(
+                        (cell) => cell.sourceTruncated || cell.outputsLimited,
+                      ),
+                  )
                   .map(({ file }) => file),
               ]);
               // 읽기에 실패한 변경 파일은 다음 수집 대상으로 유지한다.
               for (const { file } of snapshot.changedFiles)
-                if (collectedFiles.has(file) &&
-                    changedFiles.has(file) &&
-                    sameRoot(file, snapshot.workspaceRoots, previousRoots))
+                if (
+                  collectedFiles.has(file) &&
+                  changedFiles.has(file) &&
+                  sameRoot(file, snapshot.workspaceRoots, previousRoots)
+                )
                   automaticallyCollectedFiles.add(file);
               // 읽기에 실패한 Notebook은 성공으로 확인하지 않으며 오래된 수집 결과는 재시도 상태를 바꾸지 않는다.
               const deliveredFiles = new Set([
@@ -1312,7 +1358,10 @@ function createWorkSnapshots({
                   changes,
                 });
               pendingCaptureFiles.set(snapshot.id, [...attemptedSourceFiles]);
-              if (recoveryRevision !== null && recoveryRevision === deliveryRecoveryRevision) {
+              if (
+                recoveryRevision !== null &&
+                recoveryRevision === deliveryRecoveryRevision
+              ) {
                 // 제한 내에서 수집된 본문, 삭제 확인, 완전 탐색에서 제외된 경로는 복구 완료로 처리한다.
                 const projectFileSet = !snapshot.projectTruncated
                   ? new Set(snapshot.projectFiles)
@@ -1337,17 +1386,29 @@ function createWorkSnapshots({
                     if (attempts >= MAX_RECOVERY_FILE_ATTEMPTS) {
                       recoveryFileAttempts.delete(file);
                       recoveredSet.add(file);
-                      logger("warn", "work_recovery_file_exhausted", undefined, {
-                        file,
-                        attempts,
-                      });
+                      logger(
+                        "warn",
+                        "work_recovery_file_exhausted",
+                        undefined,
+                        {
+                          file,
+                          attempts,
+                        },
+                      );
                     } else recoveryFileAttempts.set(file, attempts);
                   }
                   if (recoveryFiles.delete(file)) recoveryFiles.add(file);
                 }
                 const recoveredFiles = [...recoveredSet];
-                if (recoveredFiles.length || (!recoveryFiles.size && !snapshot.projectTruncated)) {
-                  pendingRecoveryAcks.set(snapshot.id, { revision: recoveryRevision, files: recoveredFiles, completeProject: !snapshot.projectTruncated });
+                if (
+                  recoveredFiles.length ||
+                  (!recoveryFiles.size && !snapshot.projectTruncated)
+                ) {
+                  pendingRecoveryAcks.set(snapshot.id, {
+                    revision: recoveryRevision,
+                    files: recoveredFiles,
+                    completeProject: !snapshot.projectTruncated,
+                  });
                   clearTimeout(deliveryRecoveryTimer);
                   deliveryRecoveryTimer = undefined;
                 }
@@ -1422,7 +1483,10 @@ function createWorkSnapshots({
       });
     }
     // 지속적 과부하 시 선택적 파일 탐색을 생략하고 오류 근거를 보존한다.
-    if (!protectedProjectScan && (isNewError || trigger === "help_requested" || captureQueue.length >= 4))
+    if (
+      !protectedProjectScan &&
+      (isNewError || trigger === "help_requested" || captureQueue.length >= 4)
+    )
       activeProjectScan?.abort();
     drainCaptures();
     return snapshot.id;
@@ -1435,8 +1499,7 @@ function createWorkSnapshots({
     recoveryFileAttempts.clear();
     const currentRoots = workspaceRoots();
     for (const file of liveFiles)
-      if (!sameRoot(file, previousRoots, currentRoots))
-        liveFiles.delete(file);
+      if (!sameRoot(file, previousRoots, currentRoots)) liveFiles.delete(file);
     if (!liveFiles.size) {
       clearTimeout(liveTimer);
       liveTimer = undefined;
@@ -2027,7 +2090,8 @@ function createWorkSnapshots({
       // 서버가 확인한 구조만 이후 전송에서 생략한다.
       for (const id of ids) {
         const index = pendingProjectIndexes.get(id);
-        if (index && index === completeProjectIndex) acknowledgedProjectIndex = index;
+        if (index && index === completeProjectIndex)
+          acknowledgedProjectIndex = index;
         pendingProjectIndexes.delete(id);
       }
       // 서버 수신 확인 이후에만 복구 상태를 해제한다.

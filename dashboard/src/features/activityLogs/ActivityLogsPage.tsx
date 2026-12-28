@@ -122,8 +122,8 @@ function renderLogDetail(
     const hasLabel = Boolean(label?.errorType || label?.captureNote);
     const wasEdited = Boolean(
       label?.labelUpdatedAt &&
-        label.labeledAt &&
-        label.labelUpdatedAt !== label.labeledAt,
+      label.labeledAt &&
+      label.labelUpdatedAt !== label.labeledAt,
     );
     return (
       <div className="lct-log-detail-stack">
@@ -175,8 +175,8 @@ function renderLogDetail(
         Boolean(record.notes));
     const wasEdited = Boolean(
       record?.recordUpdatedAt &&
-        record.completedAt &&
-        record.recordUpdatedAt !== record.completedAt,
+      record.completedAt &&
+      record.recordUpdatedAt !== record.completedAt,
     );
     return (
       <div className="lct-log-detail-stack">
@@ -398,7 +398,8 @@ export default function ActivityLogsPage({
       link.download =
         response.headers
           .get("Content-Disposition")
-          ?.match(/filename="?([^";]+)"?/i)?.[1] ?? "lecture-activity-logs.jsonl";
+          ?.match(/filename="?([^";]+)"?/i)?.[1] ??
+        "lecture-activity-logs.jsonl";
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -472,8 +473,8 @@ export default function ActivityLogsPage({
           <div>
             <h3>활동 로그</h3>
             <span className="lct-log-caption">
-              {isCurrentRun ? "현재 서버 실행 기준" : "이전 서버 실행 기준"} · 조회 결과 {summary.total}건 · 최신순 · 발생
-              시각은 PC 현지 시간
+              {isCurrentRun ? "현재 서버 실행 기준" : "이전 서버 실행 기준"} ·
+              조회 결과 {summary.total}건 · 최신순 · 발생 시각은 PC 현지 시간
             </span>
           </div>
           <div className="lct-log-actions">
@@ -518,7 +519,9 @@ export default function ActivityLogsPage({
                 >
                   {availableRuns.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.id === currentRunId ? "현재 실행" : formatDateTime(item.startedAt)}
+                      {item.id === currentRunId
+                        ? "현재 실행"
+                        : formatDateTime(item.startedAt)}
                       {item.lectureName ? ` · ${item.lectureName}` : ""}
                     </option>
                   ))}
@@ -614,7 +617,12 @@ export default function ActivityLogsPage({
                     {log.seatId.startsWith("online-") ? "온라인 " : ""}
                     {log.seatNumber}번
                   </td>
-                  <td className="lct-log-detail">{renderLogDetail(log, { runId: selectedRunId, lectureName: selectedRun?.lectureName })}</td>
+                  <td className="lct-log-detail">
+                    {renderLogDetail(log, {
+                      runId: selectedRunId,
+                      lectureName: selectedRun?.lectureName,
+                    })}
+                  </td>
                 </tr>
               ))}
             </tbody>

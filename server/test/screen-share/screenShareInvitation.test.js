@@ -17,7 +17,10 @@ function fixture() {
   const call = (role, action, extra = {}) =>
     handle({
       role,
-      action: role === "student" ? `chrome/screen-share/${action}` : `screen-share/${action}`,
+      action:
+        role === "student"
+          ? `chrome/screen-share/${action}`
+          : `screen-share/${action}`,
       secureStudent: true,
       body: {
         seatId: "online-1",
@@ -156,12 +159,17 @@ test("suspension clears accepted screen invitations so reconnect can request aga
     clientId: student.clientId,
   });
   assert.equal(connected.status, 200);
-  assert.equal((await post("student/chrome/screen-share/request", student)).status, 200);
+  assert.equal(
+    (await post("student/chrome/screen-share/request", student)).status,
+    200,
+  );
   const invite = (await post("student/chrome/state", student)).data
     .screenShareInvite;
   assert.ok(invite);
   const snapshot = await (
-    await fetch(`http://127.0.0.1:${server.address().port}/api/dashboard/snapshot`)
+    await fetch(
+      `http://127.0.0.1:${server.address().port}/api/dashboard/snapshot`,
+    )
   ).json();
   const sessionId = snapshot.events
     .find(({ event }) => event === "students")
@@ -184,7 +192,10 @@ test("suspension clears accepted screen invitations so reconnect can request aga
     clientId: student.clientId,
   });
   assert.equal(reconnected.status, 200);
-  assert.equal((await post("student/chrome/screen-share/request", student)).status, 200);
+  assert.equal(
+    (await post("student/chrome/screen-share/request", student)).status,
+    200,
+  );
   const next = (await post("student/chrome/state", student)).data
     .screenShareInvite;
   assert.ok(next);

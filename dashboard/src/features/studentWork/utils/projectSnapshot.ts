@@ -30,11 +30,20 @@ export function mergeProjectSnapshot(
   );
   if (outdated && previous) return previous;
   // 구조 정보가 없는 부분 이벤트는 기존 인덱스와 표시 경로를 그대로 유지한다.
-  if (prior && previous && !changed &&
-      (incoming.projectUnchanged || incoming.projectTruncated || !incoming.projectFiles) &&
-      !incoming.projectFiles?.length && !incoming.projectFolders?.length &&
-      !incoming.pathRemovals?.length && !incoming.removedPaths?.length) {
-    const latest = previous.capturedAt > incoming.capturedAt ? previous : incoming;
+  if (
+    prior &&
+    previous &&
+    !changed &&
+    (incoming.projectUnchanged ||
+      incoming.projectTruncated ||
+      !incoming.projectFiles) &&
+    !incoming.projectFiles?.length &&
+    !incoming.projectFolders?.length &&
+    !incoming.pathRemovals?.length &&
+    !incoming.removedPaths?.length
+  ) {
+    const latest =
+      previous.capturedAt > incoming.capturedAt ? previous : incoming;
     return {
       ...shareUnchanged<WorkSnapshot>(previous, {
         ...latest,
@@ -94,10 +103,7 @@ export function mergeProjectSnapshot(
     const insert = (paths: Map<string, Observation>, values: string[]) => {
       for (const path of values) {
         if ((paths.get(path)?.at ?? "") > incoming.capturedAt) continue;
-        if (
-          latestPathRemovalAt(removals, path) > incoming.capturedAt
-        )
-          continue;
+        if (latestPathRemovalAt(removals, path) > incoming.capturedAt) continue;
         paths.set(path, { id: incoming.id, at: incoming.capturedAt });
       }
     };

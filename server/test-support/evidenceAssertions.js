@@ -47,7 +47,9 @@ function matchingEvidenceEntry(evidence, quote, recordIndex) {
       const terminalIds = new Set(
         entries
           .filter((entry) => entry.kind === "terminal")
-          .map((entry) => `${entry.executionId ?? ""}:${entry.executionAt ?? ""}`),
+          .map(
+            (entry) => `${entry.executionId ?? ""}:${entry.executionAt ?? ""}`,
+          ),
       );
       if (sourceFiles.size === 1 && terminalIds.size === 1) {
         return entries.find((entry) => entry.kind === "source");
@@ -168,7 +170,6 @@ export function buildVerificationEvidence(references, registry) {
     };
   });
 }
-
 
 // 인용은 허용 필드의 원문이어야 하며 오류 대상 근거를 반드시 포함한다.
 

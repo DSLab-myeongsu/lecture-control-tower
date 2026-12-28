@@ -14,7 +14,11 @@ import {
   requestProjectFiles,
   completeWorkFiles,
 } from "../utils/workFileCache";
-import type { WorkFileCache, WorkFileEntry, WorkFileCompletion } from "../utils/workFileCache";
+import type {
+  WorkFileCache,
+  WorkFileEntry,
+  WorkFileCompletion,
+} from "../utils/workFileCache";
 import { shareUnchanged } from "../utils/stableData";
 import { mergeProjectSnapshot } from "../utils/projectSnapshot";
 import {
@@ -205,7 +209,11 @@ function ProjectFileRequest({
   onComplete: (completion: WorkFileCompletion) => void;
   setFailedRequests: Dispatch<SetStateAction<FileRefreshFailures>>;
 }) {
-  const { file: pendingFile, snapshotId: pendingSnapshotId, previewVersion: pendingPreviewVersion } = pendingRequest;
+  const {
+    file: pendingFile,
+    snapshotId: pendingSnapshotId,
+    previewVersion: pendingPreviewVersion,
+  } = pendingRequest;
   useEffect(() => {
     const controller = new AbortController();
     void fetchFullSource(
@@ -398,7 +406,10 @@ function ProjectPanel({
         : undefined),
     [entry, snapshot.notebooks, currentFile, source],
   );
-  const sourceLines = useMemo(() => source?.content.split("\n") ?? [], [source?.content]);
+  const sourceLines = useMemo(
+    () => source?.content.split("\n") ?? [],
+    [source?.content],
+  );
   const currentDiagnostics = useMemo(
     () => snapshot.diagnostics.filter((item) => item.file === currentFile),
     [snapshot.diagnostics, currentFile],
@@ -420,9 +431,11 @@ function ProjectPanel({
   }, [retryTime, retryClock]);
   const [pendingRequests, setPendingRequests] = useState<WorkFileEntry[]>([]);
   useEffect(() => {
-    const priorityFiles = [currentFile, snapshot.activeFile, ...errorFiles].filter(
-      (file): file is string => Boolean(file),
-    );
+    const priorityFiles = [
+      currentFile,
+      snapshot.activeFile,
+      ...errorFiles,
+    ].filter((file): file is string => Boolean(file));
     const frame = requestAnimationFrame(() => {
       setPendingRequests((previous) => {
         const next = nextFileRefreshBatch(
@@ -447,26 +460,41 @@ function ProjectPanel({
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [fileCache, failedRequests, retryClock, currentFile, snapshot.activeFile, errorFiles]);
+  }, [
+    fileCache,
+    failedRequests,
+    retryClock,
+    currentFile,
+    snapshot.activeFile,
+    errorFiles,
+  ]);
   const liveSeatId = liveScope?.seatId;
   const liveSessionId = liveScope?.sessionId;
   const completionQueue = useRef<WorkFileCompletion[]>([]);
-  const completionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const completionTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   // 짧은 시간 내 완료된 요청을 묶되 좌석 전환 시 이전 응답을 폐기한다.
-  const onComplete = useCallback((completion: WorkFileCompletion) => {
-    completionQueue.current.push(completion);
-    if (completionTimer.current !== undefined) return;
-    completionTimer.current = setTimeout(() => {
+  const onComplete = useCallback(
+    (completion: WorkFileCompletion) => {
+      completionQueue.current.push(completion);
+      if (completionTimer.current !== undefined) return;
+      completionTimer.current = setTimeout(() => {
+        completionTimer.current = undefined;
+        const completions = completionQueue.current.splice(0);
+        setFileCache?.((previous) => completeWorkFiles(previous, completions));
+      }, 16);
+    },
+    [setFileCache],
+  );
+  useEffect(
+    () => () => {
+      clearTimeout(completionTimer.current);
       completionTimer.current = undefined;
-      const completions = completionQueue.current.splice(0);
-      setFileCache?.((previous) => completeWorkFiles(previous, completions));
-    }, 16);
-  }, [setFileCache]);
-  useEffect(() => () => {
-    clearTimeout(completionTimer.current);
-    completionTimer.current = undefined;
-    completionQueue.current = [];
-  }, [liveSeatId, liveSessionId, setFileCache]);
+      completionQueue.current = [];
+    },
+    [liveSeatId, liveSessionId, setFileCache],
+  );
 
   useEffect(() => {
     if (!liveSeatId || !liveSessionId || !setFileCache) return;
@@ -480,7 +508,9 @@ function ProjectPanel({
       setRetryClock(Date.now());
     };
     dashboardEvents.on("connect", onConnect);
-    return () => { dashboardEvents.off("connect", onConnect); };
+    return () => {
+      dashboardEvents.off("connect", onConnect);
+    };
   }, [liveSeatId, liveSessionId]);
 
   function requestFile(file: string) {
@@ -568,16 +598,25 @@ function ProjectPanel({
   ]);
   return (
     <section className="lct-work-card">
-      {liveSeatId && liveSessionId && setFileCache && pendingRequests.map((request) => (
-        <ProjectFileRequest
-          key={JSON.stringify([liveSeatId, liveSessionId, request.file, request.snapshotId, request.previewVersion])}
-          pendingRequest={request}
-          liveSeatId={liveSeatId}
-          liveSessionId={liveSessionId}
-          onComplete={onComplete}
-          setFailedRequests={setFailedRequests}
-        />
-      ))}
+      {liveSeatId &&
+        liveSessionId &&
+        setFileCache &&
+        pendingRequests.map((request) => (
+          <ProjectFileRequest
+            key={JSON.stringify([
+              liveSeatId,
+              liveSessionId,
+              request.file,
+              request.snapshotId,
+              request.previewVersion,
+            ])}
+            pendingRequest={request}
+            liveSeatId={liveSeatId}
+            liveSessionId={liveSessionId}
+            onComplete={onComplete}
+            setFailedRequests={setFailedRequests}
+          />
+        ))}
       <div className="lct-work-card-heading">
         <h4>
           <Folder size={17} /> 프로젝트 구조
@@ -1199,9 +1238,7 @@ export default function StudentWorkPanel({
         if (response.status === 304) {
           failures = 0;
           setStatus(
-            hasSnapshots
-              ? ""
-              : "수강생이 아직 VS Code를 연동하지 않았습니다.",
+            hasSnapshots ? "" : "수강생이 아직 VS Code를 연동하지 않았습니다.",
           );
           return;
         }
@@ -1296,7 +1333,8 @@ export default function StudentWorkPanel({
               attempt < 2 &&
               (detailResponse.status === 429 || detailResponse.status >= 500)
             ) {
-              const retryAfterHeader = detailResponse.headers.get("Retry-After");
+              const retryAfterHeader =
+                detailResponse.headers.get("Retry-After");
               const retryAfterSeconds =
                 retryAfterHeader !== null ? Number(retryAfterHeader) : NaN;
               const retryDelayMs =
@@ -1318,7 +1356,9 @@ export default function StudentWorkPanel({
                   controller.signal.removeEventListener("abort", onAbort);
                   resolve();
                 }, retryDelayMs);
-                controller.signal.addEventListener("abort", onAbort, { once: true });
+                controller.signal.addEventListener("abort", onAbort, {
+                  once: true,
+                });
               });
               if (disposed) return null;
               continue;
@@ -1352,7 +1392,8 @@ export default function StudentWorkPanel({
         }
         if (data.sessionId && firstLiveItem) {
           // 최초 조회는 부분 스냅샷 이전의 경로와 삭제 이벤트까지 복구한다.
-          if (initializing && data.syncCursor === 0) await mergeDetail(firstLiveItem);
+          if (initializing && data.syncCursor === 0)
+            await mergeDetail(firstLiveItem);
           while (cursor < data.syncCursor) {
             const after = cursor;
             const syncQuery = new URLSearchParams({
@@ -1411,7 +1452,8 @@ export default function StudentWorkPanel({
           if (disposed) return;
           // 복구 중 과거 화면을 표시하거나 과거 파일을 자동 요청하지 않는다.
           if (initializing) {
-            if (!initialSnapshot) throw Error("현재 작업 자료를 복구하지 못했습니다.");
+            if (!initialSnapshot)
+              throw Error("현재 작업 자료를 복구하지 못했습니다.");
             setFileCache(initialFiles);
             setLiveDetail({
               seatId,
@@ -1436,9 +1478,7 @@ export default function StudentWorkPanel({
           }),
         );
         setStatus(
-          hasSnapshots
-            ? ""
-            : "수강생이 아직 VS Code를 연동하지 않았습니다.",
+          hasSnapshots ? "" : "수강생이 아직 VS Code를 연동하지 않았습니다.",
         );
       } catch (error) {
         if (!disposed) {
@@ -1537,7 +1577,8 @@ export default function StudentWorkPanel({
           {!snapshot && (
             <div className="lct-work-placeholder">
               {status === "수강생이 아직 VS Code를 연동하지 않았습니다." &&
-              awaitingWork && !awaitingEditor
+              awaitingWork &&
+              !awaitingEditor
                 ? "VS Code 실습 자료를 기다리는 중입니다. 실습 폴더가 열려 있고 신뢰 상태인지 확인해 주세요."
                 : status}
             </div>
@@ -1605,7 +1646,16 @@ export default function StudentWorkPanel({
               />
             )}
           </div>
-          {sessionId && aiAccess.allowed && <DiagnosisHistory key={`${seatId}:${sessionId}`} seatId={seatId} sessionId={sessionId} revision={JSON.stringify(aiAccess.resultVersions)} explorerWidth={explorerWidth} onExplorerWidthChange={setExplorerWidth} />}
+          {sessionId && aiAccess.allowed && (
+            <DiagnosisHistory
+              key={`${seatId}:${sessionId}`}
+              seatId={seatId}
+              sessionId={sessionId}
+              revision={JSON.stringify(aiAccess.resultVersions)}
+              explorerWidth={explorerWidth}
+              onExplorerWidthChange={setExplorerWidth}
+            />
+          )}
           {status && snapshot && <p className="lct-work-note">{status}</p>}
         </>
       )}
@@ -1614,112 +1664,269 @@ export default function StudentWorkPanel({
 }
 
 // 현재 실습 화면과 분리된 불변 진단 이력 조회.
-function DiagnosisHistory({seatId, sessionId, revision, explorerWidth, onExplorerWidthChange}: {seatId: string; sessionId: string; revision: string; explorerWidth: number; onExplorerWidthChange: (width: number) => void}) {
-  const [items, setItems] = useState<{id: string; analyzedAt: string; errorType?: string}[]>([]);
+function DiagnosisHistory({
+  seatId,
+  sessionId,
+  revision,
+  explorerWidth,
+  onExplorerWidthChange,
+}: {
+  seatId: string;
+  sessionId: string;
+  revision: string;
+  explorerWidth: number;
+  onExplorerWidthChange: (width: number) => void;
+}) {
+  const [items, setItems] = useState<
+    { id: string; analyzedAt: string; errorType?: string }[]
+  >([]);
   const [selected, setSelected] = useState("");
   const latestId = useRef("");
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
   const historyTrigger = useRef<HTMLButtonElement>(null);
   const detailKey = selected ? `${seatId}:${sessionId}:${selected}` : "";
-  const [detailState, setDetailState] = useState<{key: string; value: {analysis: Parameters<typeof getAnalysisPresentation>[0] & {errorType?: string}; snapshot?: WorkSnapshot & {diagnosisMissingFiles?: string[]}}} | null>(null);
-  const detail = detailState && detailState.key === detailKey ? detailState.value : null;
+  const [detailState, setDetailState] = useState<{
+    key: string;
+    value: {
+      analysis: Parameters<typeof getAnalysisPresentation>[0] & {
+        errorType?: string;
+      };
+      snapshot?: WorkSnapshot & { diagnosisMissingFiles?: string[] };
+    };
+  } | null>(null);
+  const detail =
+    detailState && detailState.key === detailKey ? detailState.value : null;
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    const query = new URLSearchParams({seatId, sessionId});
-    fetch(`/api/dashboard/diagnosis-history?${query}`, {signal: dashboardReadSignal(controller.signal), cache: "no-store"}).then(response => {if (!response.ok) throw Error(); return response.json();}) .then((history: typeof items) => {
-      if (controller.signal.aborted) return;
-      const orderedHistory = [...history].sort((first, second) =>
-        Date.parse(second.analyzedAt) - Date.parse(first.analyzedAt),
-      );
-      const newestId = orderedHistory[0]?.id ?? "";
-      // 신규 진단이 추가된 경우 최신 결과를 자동 선택한다.
-      if (latestId.current !== newestId) {
-        latestId.current = newestId;
-        setSelected(newestId);
-      }
-      setItems(orderedHistory);
-      setError("");
-    }).catch(() => {if (!controller.signal.aborted) setError("진단 이력을 조회할 수 없습니다.");});
+    const query = new URLSearchParams({ seatId, sessionId });
+    fetch(`/api/dashboard/diagnosis-history?${query}`, {
+      signal: dashboardReadSignal(controller.signal),
+      cache: "no-store",
+    })
+      .then((response) => {
+        if (!response.ok) throw Error();
+        return response.json();
+      })
+      .then((history: typeof items) => {
+        if (controller.signal.aborted) return;
+        const orderedHistory = [...history].sort(
+          (first, second) =>
+            Date.parse(second.analyzedAt) - Date.parse(first.analyzedAt),
+        );
+        const newestId = orderedHistory[0]?.id ?? "";
+        // 신규 진단이 추가된 경우 최신 결과를 자동 선택한다.
+        if (latestId.current !== newestId) {
+          latestId.current = newestId;
+          setSelected(newestId);
+        }
+        setItems(orderedHistory);
+        setError("");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setError("진단 이력을 조회할 수 없습니다.");
+      });
     return () => controller.abort();
   }, [seatId, sessionId, revision]);
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
-    const query = new URLSearchParams({seatId, sessionId, analysisId: selected});
-    fetch(`/api/dashboard/diagnosis-history?${query}`, {signal: dashboardReadSignal(controller.signal), cache: "no-store"})
-      .then(response => {if (!response.ok) throw Error(); return response.json();})
-      .then(result => {if (!controller.signal.aborted) { setDetailState({key: detailKey, value: result}); setError(""); }})
-      .catch(() => {if (!controller.signal.aborted) setError("진단 상세를 조회할 수 없습니다.");});
+    const query = new URLSearchParams({
+      seatId,
+      sessionId,
+      analysisId: selected,
+    });
+    fetch(`/api/dashboard/diagnosis-history?${query}`, {
+      signal: dashboardReadSignal(controller.signal),
+      cache: "no-store",
+    })
+      .then((response) => {
+        if (!response.ok) throw Error();
+        return response.json();
+      })
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setDetailState({ key: detailKey, value: result });
+          setError("");
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setError("진단 상세를 조회할 수 없습니다.");
+      });
     return () => controller.abort();
   }, [seatId, sessionId, selected, detailKey]);
   const presentation = detail && getAnalysisPresentation(detail.analysis);
   const errorLabels = ERROR_TYPE_LABELS;
-  const selectedItem = items.find(item => item.id === selected);
+  const selectedItem = items.find((item) => item.id === selected);
   return (
-    <section className="lct-work-card lct-diagnosis-history" aria-label="AI 오류 진단 이력">
+    <section
+      className="lct-work-card lct-diagnosis-history"
+      aria-label="AI 오류 진단 이력"
+    >
       <div className="lct-work-card-heading">
-        <h4><History size={17} /> AI 오류 진단 이력</h4>
+        <h4>
+          <History size={17} /> AI 오류 진단 이력
+        </h4>
         <span>{items.length}건</span>
       </div>
       <div className="lct-ai-content">
-        <div className="lct-diagnosis-toolbar" onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setHistoryMenuOpen(false);
-        }} onKeyDown={event => {
-          if (event.key === "Escape" && historyMenuOpen) {
-            event.stopPropagation();
-            setHistoryMenuOpen(false);
-            historyTrigger.current?.focus();
-          }
-        }}>
-          <button ref={historyTrigger} type="button" disabled={!items.length}
-            className="lct-diagnosis-select" aria-label="진단 이력 선택" aria-expanded={historyMenuOpen && !!items.length}
-            onClick={() => setHistoryMenuOpen(open => !open)}>
+        <div
+          className="lct-diagnosis-toolbar"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              setHistoryMenuOpen(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && historyMenuOpen) {
+              event.stopPropagation();
+              setHistoryMenuOpen(false);
+              historyTrigger.current?.focus();
+            }
+          }}
+        >
+          <button
+            ref={historyTrigger}
+            type="button"
+            disabled={!items.length}
+            className="lct-diagnosis-select"
+            aria-label="진단 이력 선택"
+            aria-expanded={historyMenuOpen && !!items.length}
+            onClick={() => setHistoryMenuOpen((open) => !open)}
+          >
             <Clock size={16} aria-hidden="true" />
-            <span>{selectedItem ? `${selectedItem.id === items[0]?.id ? "최신 · " : ""}${new Date(selectedItem.analyzedAt).toLocaleString("ko-KR")} · ${errorLabels[selectedItem.errorType ?? ""] ?? selectedItem.errorType ?? "오류 진단"}` : "저장된 진단 이력 없음"}</span>
+            <span>
+              {selectedItem
+                ? `${selectedItem.id === items[0]?.id ? "최신 · " : ""}${new Date(selectedItem.analyzedAt).toLocaleString("ko-KR")} · ${errorLabels[selectedItem.errorType ?? ""] ?? selectedItem.errorType ?? "오류 진단"}`
+                : "저장된 진단 이력 없음"}
+            </span>
             <ChevronDown size={16} aria-hidden="true" />
           </button>
           {historyMenuOpen && !!items.length && (
-            <div className="lct-diagnosis-menu" role="group" aria-label="진단 이력 목록">
+            <div
+              className="lct-diagnosis-menu"
+              role="group"
+              aria-label="진단 이력 목록"
+            >
               {items.map((item, index) => (
-                <button key={item.id} type="button" className="lct-diagnosis-option" aria-pressed={item.id === selected}
-                  onClick={() => {setError(""); setSelected(item.id); setHistoryMenuOpen(false); historyTrigger.current?.focus();}}>
+                <button
+                  key={item.id}
+                  type="button"
+                  className="lct-diagnosis-option"
+                  aria-pressed={item.id === selected}
+                  onClick={() => {
+                    setError("");
+                    setSelected(item.id);
+                    setHistoryMenuOpen(false);
+                    historyTrigger.current?.focus();
+                  }}
+                >
                   <span className="lct-diagnosis-option-label">
-                    <span>{index === 0 ? "최신 · " : ""}{new Date(item.analyzedAt).toLocaleString("ko-KR")}</span>
-                    <small>{errorLabels[item.errorType ?? ""] ?? item.errorType ?? "오류 진단"}</small>
+                    <span>
+                      {index === 0 ? "최신 · " : ""}
+                      {new Date(item.analyzedAt).toLocaleString("ko-KR")}
+                    </span>
+                    <small>
+                      {errorLabels[item.errorType ?? ""] ??
+                        item.errorType ??
+                        "오류 진단"}
+                    </small>
                   </span>
-                  {item.id === selected && <Check size={16} aria-hidden="true" />}
+                  {item.id === selected && (
+                    <Check size={16} aria-hidden="true" />
+                  )}
                 </button>
               ))}
             </div>
           )}
         </div>
-        {error && <div className="lct-ai-notice lct-ai-notice-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
+        {error && (
+          <div className="lct-ai-notice lct-ai-notice-error" role="alert">
+            <AlertCircle size={16} />
+            <span>{error}</span>
+          </div>
+        )}
         {detail && presentation && (
           <>
-            <div className={`lct-ai-result lct-ai-result--${presentation.kind}`}>
+            <div
+              className={`lct-ai-result lct-ai-result--${presentation.kind}`}
+            >
               <div className="lct-ai-result-header">
-                <span className="lct-ai-result-type"><AlertCircle size={15} />{presentation.kind === "estimated" ? errorLabels[detail.analysis.errorType ?? ""] ?? detail.analysis.errorType ?? "미분류" : "원인 추정 불가"}</span>
-                {selectedItem && <time dateTime={selectedItem.analyzedAt}><Clock size={14} />{new Date(selectedItem.analyzedAt).toLocaleString("ko-KR")}</time>}
+                <span className="lct-ai-result-type">
+                  <AlertCircle size={15} />
+                  {presentation.kind === "estimated"
+                    ? (errorLabels[detail.analysis.errorType ?? ""] ??
+                      detail.analysis.errorType ??
+                      "미분류")
+                    : "원인 추정 불가"}
+                </span>
+                {selectedItem && (
+                  <time dateTime={selectedItem.analyzedAt}>
+                    <Clock size={14} />
+                    {new Date(selectedItem.analyzedAt).toLocaleString("ko-KR")}
+                  </time>
+                )}
               </div>
               {presentation.kind === "estimated" ? (
                 <>
                   <dl className="lct-ai-summary">
-                    <div className="lct-ai-cause"><dt><Search size={16} /> 추정 오류 원인</dt><dd>{presentation.cause}</dd></div>
-                    <div className="lct-ai-detail"><dt><Wrench size={16} /> 해결 방법</dt><dd>{presentation.solution}</dd></div>
+                    <div className="lct-ai-cause">
+                      <dt>
+                        <Search size={16} /> 추정 오류 원인
+                      </dt>
+                      <dd>{presentation.cause}</dd>
+                    </div>
+                    <div className="lct-ai-detail">
+                      <dt>
+                        <Wrench size={16} /> 해결 방법
+                      </dt>
+                      <dd>{presentation.solution}</dd>
+                    </div>
                   </dl>
-                  {presentation.warning && <div className="lct-ai-notice lct-ai-notice-error"><AlertCircle size={16} /><span>{presentation.warning}</span></div>}
+                  {presentation.warning && (
+                    <div className="lct-ai-notice lct-ai-notice-error">
+                      <AlertCircle size={16} />
+                      <span>{presentation.warning}</span>
+                    </div>
+                  )}
                 </>
-              ) : <div className="lct-ai-notice"><Info size={16} /><span>{presentation.message}</span></div>}
+              ) : (
+                <div className="lct-ai-notice">
+                  <Info size={16} />
+                  <span>{presentation.message}</span>
+                </div>
+              )}
             </div>
             <div className="lct-diagnosis-snapshot">
-              <h4><Monitor size={16} /> 진단 당시 실습 상황</h4>
+              <h4>
+                <Monitor size={16} /> 진단 당시 실습 상황
+              </h4>
               {detail.snapshot ? (
                 <>
-                  {(detail.snapshot.projectTruncated || Boolean(detail.snapshot.diagnosisMissingFiles?.length)) && <div className="lct-ai-notice"><Info size={16} /><span>일부 파일을 수집하지 못했습니다: {detail.snapshot.diagnosisMissingFiles?.join(", ")}</span></div>}
-                  <SnapshotView key={selected} snapshot={detail.snapshot} explorerWidth={explorerWidth} onExplorerWidthChange={onExplorerWidthChange} />
+                  {(detail.snapshot.projectTruncated ||
+                    Boolean(detail.snapshot.diagnosisMissingFiles?.length)) && (
+                    <div className="lct-ai-notice">
+                      <Info size={16} />
+                      <span>
+                        일부 파일을 수집하지 못했습니다:{" "}
+                        {detail.snapshot.diagnosisMissingFiles?.join(", ")}
+                      </span>
+                    </div>
+                  )}
+                  <SnapshotView
+                    key={selected}
+                    snapshot={detail.snapshot}
+                    explorerWidth={explorerWidth}
+                    onExplorerWidthChange={onExplorerWidthChange}
+                  />
                 </>
-              ) : <div className="lct-ai-notice"><Info size={16} /><span>저장된 실습 상황이 없습니다.</span></div>}
+              ) : (
+                <div className="lct-ai-notice">
+                  <Info size={16} />
+                  <span>저장된 실습 상황이 없습니다.</span>
+                </div>
+              )}
             </div>
           </>
         )}

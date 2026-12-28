@@ -436,7 +436,7 @@
   .lct-question-card {
     padding: 12px;
   }
-  
+
   .lct-question-status {
     margin-left: 0;
   }
@@ -472,7 +472,6 @@
   }
 }
 @media (max-width: 360px) {
-  
   .brand-name {
     font-size: 12px;
   }

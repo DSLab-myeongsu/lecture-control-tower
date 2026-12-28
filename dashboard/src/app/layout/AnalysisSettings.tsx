@@ -27,7 +27,10 @@ export default function AnalysisSettings() {
     try {
       const response = await fetch(endpoint, {
         cache: "no-store",
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(10_000),
+        ]),
       });
       if (!response.ok) throw new Error("AI 진단 설정을 불러올 수 없습니다.");
       const data = await response.json();
@@ -48,7 +51,10 @@ export default function AnalysisSettings() {
     /^\d+$/.test(value) &&
     Number.isSafeInteger(Number(value)) &&
     Number(value) > 0;
-  const valid = validLimit(limit) && validLimit(totalLimit) && Number(limit) <= Number(totalLimit);
+  const valid =
+    validLimit(limit) &&
+    validLimit(totalLimit) &&
+    Number(limit) <= Number(totalLimit);
   async function saveSettings() {
     if (!valid || busy) return;
     abortPending();
@@ -64,7 +70,10 @@ export default function AnalysisSettings() {
           maxInputTokens: Number(limit),
           maxTotalInputTokens: Number(totalLimit),
         }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(10_000),
+        ]),
       });
       const data = await response.json();
       if (controller.signal.aborted) return;

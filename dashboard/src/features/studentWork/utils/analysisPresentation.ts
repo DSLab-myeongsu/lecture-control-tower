@@ -27,7 +27,9 @@ export const ERROR_TYPE_LABELS: Record<string, string> = {
 };
 
 // 의미적 거부와 검증 요청 실패를 구분하여 표시한다.
-export function getAnalysisPresentation(result: AnalysisResponse): AnalysisPresentation {
+export function getAnalysisPresentation(
+  result: AnalysisResponse,
+): AnalysisPresentation {
   const cause = result.estimatedCause?.trim();
   if (cause && result.validationStatus !== "verification_failed") {
     return {
@@ -41,10 +43,11 @@ export function getAnalysisPresentation(result: AnalysisResponse): AnalysisPrese
   }
   return {
     kind: "unavailable",
-    message: result.validationStatus === "verification_failed"
-      ? "검증 모델의 검증을 완료하지 못했습니다. 다시 분석해 주세요."
-      : result.truncated
-        ? "AI 응답이 완료되지 않았습니다. 다시 분석해 주세요."
-        : "오류 원인을 찾을 수 없습니다. 수강생의 최근 실습 상황을 확인해 주세요.",
+    message:
+      result.validationStatus === "verification_failed"
+        ? "검증 모델의 검증을 완료하지 못했습니다. 다시 분석해 주세요."
+        : result.truncated
+          ? "AI 응답이 완료되지 않았습니다. 다시 분석해 주세요."
+          : "오류 원인을 찾을 수 없습니다. 수강생의 최근 실습 상황을 확인해 주세요.",
   };
 }

@@ -156,10 +156,7 @@ export function createHandoutsHandler({
       }
       if (!answer.ok) throw new Error("Handout failed");
       const declaredLength = Number(answer.headers.get("content-length"));
-      if (
-        Number.isFinite(declaredLength) &&
-        declaredLength > maxTotalBytes
-      ) {
+      if (Number.isFinite(declaredLength) && declaredLength > maxTotalBytes) {
         await answer.body?.cancel();
         throw new Error("Handout PDF exceeds cache limit");
       }

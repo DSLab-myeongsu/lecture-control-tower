@@ -33,7 +33,8 @@ function getWorkSnapshotIndex(filePath) {
   if (!index) {
     index = new Set();
     for (const record of readJsonRecords(filePath)) {
-      if (record.type === "work_snapshot") addBoundedKey(index, workSnapshotKey(record));
+      if (record.type === "work_snapshot")
+        addBoundedKey(index, workSnapshotKey(record));
     }
     if (workSnapshotIndexByFile.size >= 16) {
       workSnapshotIndexByFile.delete(
@@ -56,7 +57,8 @@ function getHelpLinkIndex(filePath) {
   if (!index) {
     index = new Set();
     for (const record of readJsonRecords(filePath)) {
-      if (record.type === "help_link") addBoundedKey(index, helpLinkKey(record));
+      if (record.type === "help_link")
+        addBoundedKey(index, helpLinkKey(record));
     }
     if (helpLinkIndexByFile.size >= 16) {
       helpLinkIndexByFile.delete(helpLinkIndexByFile.keys().next().value);

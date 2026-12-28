@@ -52,8 +52,10 @@ test("retention plans old telemetry runs only, respects capacity and preserves n
 test("planTelemetryPrune discovers and plans pruning for two-level unified lecture run directories", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "lct-prune-unified-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const oldRun = "2026-01-01T00-00-00-000Z_11111111-1111-4111-8111-111111111111";
-  const newRun = "2026-01-20T00-00-00-000Z_22222222-2222-4222-8222-222222222222";
+  const oldRun =
+    "2026-01-01T00-00-00-000Z_11111111-1111-4111-8111-111111111111";
+  const newRun =
+    "2026-01-20T00-00-00-000Z_22222222-2222-4222-8222-222222222222";
   for (const [runId, startedAt] of [
     [oldRun, "2026-01-01T00:00:00.000Z"],
     [newRun, "2026-01-20T00:00:00.000Z"],
@@ -80,8 +82,10 @@ test("planTelemetryPrune discovers and plans pruning for two-level unified lectu
 test("planTelemetryPrune includes rotated runtime logs when includeRuntimeLogs is enabled", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "lct-prune-runtime-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const oldRun = "2026-01-01T00-00-00-000Z_11111111-1111-4111-8111-111111111111";
-  const newRun = "2026-01-20T00-00-00-000Z_22222222-2222-4222-8222-222222222222";
+  const oldRun =
+    "2026-01-01T00-00-00-000Z_11111111-1111-4111-8111-111111111111";
+  const newRun =
+    "2026-01-20T00-00-00-000Z_22222222-2222-4222-8222-222222222222";
   for (const [runId, startedAt] of [
     [oldRun, "2026-01-01T00:00:00.000Z"],
     [newRun, "2026-01-20T00:00:00.000Z"],
@@ -104,7 +108,13 @@ test("planTelemetryPrune includes rotated runtime logs when includeRuntimeLogs i
     now: Date.parse("2026-01-21T00:00:00.000Z"),
   });
   assert.equal(plan.remove.length, 1);
-  assert.equal(plan.remove[0].bytes, 500 + Buffer.byteLength(JSON.stringify({ id: oldRun, startedAt: '2026-01-01T00:00:00.000Z' })));
+  assert.equal(
+    plan.remove[0].bytes,
+    500 +
+      Buffer.byteLength(
+        JSON.stringify({ id: oldRun, startedAt: "2026-01-01T00:00:00.000Z" }),
+      ),
+  );
   assert.deepEqual(plan.remove[0].runtimeLogs.sort(), [
     "runtime.000001.jsonl",
     "runtime.jsonl",

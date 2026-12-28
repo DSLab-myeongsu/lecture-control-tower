@@ -376,7 +376,8 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       (["complete", "requeue"].includes(action) &&
         request.status !== "in_progress") ||
       (action === "record" && request.status !== "completed") ||
-      (action === "label" && (!request.attached || request.status === "cancelled"))
+      (action === "label" &&
+        (!request.attached || request.status === "cancelled"))
     ) {
       return { status: 409, error: "올바르지 않은 지원 상태입니다." };
     }
@@ -509,7 +510,10 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
                 LINK_BACKOFF_STEPS_MS[
                   Math.min(failures - 1, LINK_BACKOFF_STEPS_MS.length - 1)
                 ];
-              linkBackoff.set(itemKey, { failures, nextAt: Date.now() + delay });
+              linkBackoff.set(itemKey, {
+                failures,
+                nextAt: Date.now() + delay,
+              });
               onError(error);
             }
           }
@@ -535,7 +539,9 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       ...request,
       revision: revisionOf(request),
       labelRevision: labelRevisionOf(request),
-      seatNumber: request.seatNumber ?? Number(String(request.seatId ?? "").match(/(\d+)$/)?.[1]),
+      seatNumber:
+        request.seatNumber ??
+        Number(String(request.seatId ?? "").match(/(\d+)$/)?.[1]),
       cancelledAt: request.cancelledAt ?? null,
       recordUpdatedAt: request.recordUpdatedAt ?? null,
     };

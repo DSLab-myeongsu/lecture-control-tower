@@ -123,28 +123,20 @@ export function loadConfig(
     env.LOG_MAX_BYTES === undefined || env.LOG_MAX_BYTES === ""
       ? 10 * 1024 * 1024
       : Number(env.LOG_MAX_BYTES);
-  if (
-    !Number.isSafeInteger(runtimeLogMaxBytes) ||
-    runtimeLogMaxBytes < 1024
-  )
+  if (!Number.isSafeInteger(runtimeLogMaxBytes) || runtimeLogMaxBytes < 1024)
     throw new Error("LOG_MAX_BYTES must be an integer >= 1024");
   const runtimeLogMaxArchives =
     env.LOG_MAX_ARCHIVES === undefined || env.LOG_MAX_ARCHIVES === ""
       ? 10
       : Number(env.LOG_MAX_ARCHIVES);
-  if (
-    !Number.isSafeInteger(runtimeLogMaxArchives) ||
-    runtimeLogMaxArchives < 0
-  )
+  if (!Number.isSafeInteger(runtimeLogMaxArchives) || runtimeLogMaxArchives < 0)
     throw new Error("LOG_MAX_ARCHIVES must be a non-negative integer");
   const runLogRetentionDays =
-    env.RUN_LOG_RETENTION_DAYS === undefined || env.RUN_LOG_RETENTION_DAYS === ""
+    env.RUN_LOG_RETENTION_DAYS === undefined ||
+    env.RUN_LOG_RETENTION_DAYS === ""
       ? 14
       : Number(env.RUN_LOG_RETENTION_DAYS);
-  if (
-    !Number.isSafeInteger(runLogRetentionDays) ||
-    runLogRetentionDays < 1
-  )
+  if (!Number.isSafeInteger(runLogRetentionDays) || runLogRetentionDays < 1)
     throw new Error("RUN_LOG_RETENTION_DAYS must be an integer >= 1");
   const reportPort = parseReportPort(env);
   const handoutCacheMaxBytes = parseHandoutCacheMaxBytes(env);

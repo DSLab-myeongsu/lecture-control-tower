@@ -182,7 +182,9 @@ export default function ScreenSharePanel({
               updateRelayFrame(URL.createObjectURL(decoded.frameBlob), true);
             } else {
               updateRelayFrame(
-                decoded.frame ? `data:image/jpeg;base64,${decoded.frame}` : null,
+                decoded.frame
+                  ? `data:image/jpeg;base64,${decoded.frame}`
+                  : null,
               );
             }
           } else if (response.status === 204) {
@@ -265,7 +267,10 @@ export default function ScreenSharePanel({
             ? localCandidates.slice(sentCandidates)
             : [];
         const outgoingComplete =
-          trickle && Boolean(shareId && offer) && localIceComplete && !sentIceComplete;
+          trickle &&
+          Boolean(shareId && offer) &&
+          localIceComplete &&
+          !sentIceComplete;
         const result = await dashboardMutation<{
           shareId: string | null;
           answer?: RTCSessionDescriptionInit;
@@ -523,7 +528,12 @@ export default function ScreenSharePanel({
           timer = setTimeout(
             poll,
             signalingFailures
-              ? retryInterval(1000, Math.min(signalingFailures, 4), Math.random, 10000)
+              ? retryInterval(
+                  1000,
+                  Math.min(signalingFailures, 4),
+                  Math.random,
+                  10000,
+                )
               : exhausted
                 ? 10000
                 : idleSignaling

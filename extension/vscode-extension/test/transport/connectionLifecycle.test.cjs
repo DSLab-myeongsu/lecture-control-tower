@@ -568,10 +568,7 @@ test("production URI on server VS Code window opens a new window and auto-connec
     workspaceOverrides: overrides,
   });
   await new Promise(setImmediate);
-  assert.equal(
-    reopened.requests[0].url,
-    SERVER + "/api/student/editor/resume",
-  );
+  assert.equal(reopened.requests[0].url, SERVER + "/api/student/editor/resume");
   assert.equal(reopened.confirmations.length, 0);
   await reopened.deactivate();
   await serverWindow.deactivate();
@@ -691,7 +688,10 @@ test("external terminal npm run start auto-connects eligible window and auto-res
   });
   await new Promise(setImmediate);
   await firstWindow.pair({ runId });
-  assert.equal(firstWindow.requests[0].url, SERVER + "/api/student/editor/pair");
+  assert.equal(
+    firstWindow.requests[0].url,
+    SERVER + "/api/student/editor/pair",
+  );
   assert.equal(firstWindow.confirmations.length, 0);
 
   // 서버 프로젝트 창은 저장된 운영 세션을 복원하지 않는다.
@@ -706,7 +706,10 @@ test("external terminal npm run start auto-connects eligible window and auto-res
 
   // 연동된 창 종료 시 preserveSession으로 suspend 전송
   await firstWindow.deactivate();
-  assert.equal(firstWindow.requests.at(-1).url, SERVER + "/api/student/suspend");
+  assert.equal(
+    firstWindow.requests.at(-1).url,
+    SERVER + "/api/student/suspend",
+  );
   assert.equal(firstWindow.requests.at(-1).packet.body.preserveSession, true);
 
   // 종료 후 빈 새 VS Code 창을 열어도 자동 재연동

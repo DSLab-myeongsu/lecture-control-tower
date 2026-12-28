@@ -25,11 +25,7 @@ export const realtimeActions = {
     "screen-share/signal",
   ]),
   // 대시보드는 실시간 제어·화면 공유 시그널링만 WS RPC로 전송하고 일반 CRUD는 HTTP를 사용한다.
-  dashboard: new Set([
-    "screen-share/request",
-    "screen-share/signal",
-    "ping",
-  ]),
+  dashboard: new Set(["screen-share/request", "screen-share/signal", "ping"]),
 };
 
 function sanitizeUpgradeHeaders(rawHeaders = {}) {

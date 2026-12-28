@@ -35,15 +35,32 @@ test("report receivers are listed by name", () => {
 });
 
 test("report change events filter refreshes by scope and lecture id", () => {
-  assert.equal(matchesReportEvent({ scope: "reports", reason: "completed" }, "reports"), true);
-  assert.equal(matchesReportEvent({ scope: "reports", reason: "completed" }, "lectures"), false);
   assert.equal(
-    matchesReportEvent({ scope: "lectures", reason: "progress", lectureId: "lec-1" }, "lectures", "lec-1"),
+    matchesReportEvent({ scope: "reports", reason: "completed" }, "reports"),
     true,
   );
   assert.equal(
-    matchesReportEvent({ scope: "lectures", reason: "progress", lectureId: "lec-2" }, "lectures", "lec-1"),
+    matchesReportEvent({ scope: "reports", reason: "completed" }, "lectures"),
     false,
   );
-  assert.equal(matchesReportEvent({ scope: "all", available: true }, "lectures", "lec-1"), true);
+  assert.equal(
+    matchesReportEvent(
+      { scope: "lectures", reason: "progress", lectureId: "lec-1" },
+      "lectures",
+      "lec-1",
+    ),
+    true,
+  );
+  assert.equal(
+    matchesReportEvent(
+      { scope: "lectures", reason: "progress", lectureId: "lec-2" },
+      "lectures",
+      "lec-1",
+    ),
+    false,
+  );
+  assert.equal(
+    matchesReportEvent({ scope: "all", available: true }, "lectures", "lec-1"),
+    true,
+  );
 });

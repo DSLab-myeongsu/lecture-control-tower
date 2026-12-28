@@ -19,7 +19,12 @@
   --brand-soft: #f0ebfa;
   --brand-line: #dcd1f0;
   --brand-accent-sky: #4f86f7;
-  --brand-gradient: linear-gradient(135deg, #5940a4 0%, #6c5ce7 60%, #4f86f7 100%);
+  --brand-gradient: linear-gradient(
+    135deg,
+    #5940a4 0%,
+    #6c5ce7 60%,
+    #4f86f7 100%
+  );
   /* 좌석 배치와 지원 현황의 공통 상태 색상 */
   --support-text: #1d4ed8;
   --support-background: #eff6ff;

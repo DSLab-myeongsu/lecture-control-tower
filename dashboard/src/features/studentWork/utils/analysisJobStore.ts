@@ -63,7 +63,8 @@ function pruneIdleEntries() {
   if (entries.size <= MAX_ANALYSIS_JOB_ENTRIES) return;
   for (const [key, entry] of entries) {
     if (entries.size <= MAX_ANALYSIS_JOB_ENTRIES) break;
-    if (entry.controller || entry.pendingToken || listeners.get(key)?.size) continue;
+    if (entry.controller || entry.pendingToken || listeners.get(key)?.size)
+      continue;
     entries.delete(key);
     snapshotCache.delete(key);
   }

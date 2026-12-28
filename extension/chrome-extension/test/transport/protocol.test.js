@@ -140,8 +140,14 @@ test("Chrome realtime RPC reuses a scoped socket and sends no credentials in the
 
   const signalId = crypto.randomUUID();
   assert.equal(
-    (await realtimePost(session, "chrome/signal", { signal: "green" }, signalId))
-      .ok,
+    (
+      await realtimePost(
+        session,
+        "chrome/signal",
+        { signal: "green" },
+        signalId,
+      )
+    ).ok,
     true,
   );
   assert.equal((await realtimePost(session, "chrome/state")).ok, true);
@@ -415,13 +421,21 @@ test("ensureRealtime uses wss on https, dispatches survey:completed, and tracks 
   sockets[0].onmessage({
     data: JSON.stringify({
       event: "survey:completed",
-      payload: { kind: "survey", course: "ai-agents", submissionId: "s".repeat(32) },
+      payload: {
+        kind: "survey",
+        course: "ai-agents",
+        submissionId: "s".repeat(32),
+      },
     }),
   });
   assert.deepEqual(events, [
     {
       event: "survey:completed",
-      payload: { kind: "survey", course: "ai-agents", submissionId: "s".repeat(32) },
+      payload: {
+        kind: "survey",
+        course: "ai-agents",
+        submissionId: "s".repeat(32),
+      },
     },
   ]);
   closeRealtime();
@@ -457,7 +471,14 @@ test("idempotent student mutations fall back to HTTP with the same request ID wh
   const questionId = crypto.randomUUID();
   const helpId = crypto.randomUUID();
   assert.equal(
-    (await realtimePost(session, "questions/send", { text: "질문" }, questionId)).ok,
+    (
+      await realtimePost(
+        session,
+        "questions/send",
+        { text: "질문" },
+        questionId,
+      )
+    ).ok,
     true,
   );
   assert.equal(

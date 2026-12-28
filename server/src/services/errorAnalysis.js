@@ -453,7 +453,8 @@ export function createErrorAnalyzer({
   ),
   forceInitialToolCall = process.env.ANALYSIS_FORCE_INITIAL_TOOL_CALL,
   reasoningEffort = process.env.ANALYSIS_REASONING_EFFORT,
-  verificationReasoningEffort = process.env.ANALYSIS_VERIFICATION_REASONING_EFFORT,
+  verificationReasoningEffort = process.env
+    .ANALYSIS_VERIFICATION_REASONING_EFFORT,
   fetchImpl = globalThis.fetch,
   modelPreflight = checkAnalysisModels,
   countTokens = countInputTokens,
@@ -775,11 +776,9 @@ ${eventEvidence ? JSON.stringify(eventEvidence) : "수집 근거 없음"}
         const activeReasoningEffort = verifying
           ? verificationReasoningEffort
           : reasoningEffort;
-        const configuredReasoningEffort = [
-          "low",
-          "medium",
-          "high",
-        ].includes(activeReasoningEffort)
+        const configuredReasoningEffort = ["low", "medium", "high"].includes(
+          activeReasoningEffort,
+        )
           ? activeReasoningEffort
           : !verifying && isGpt6Luna
             ? "low"
@@ -1106,7 +1105,8 @@ ${eventEvidence ? JSON.stringify(eventEvidence) : "수집 근거 없음"}
                         errorType: pendingVerification.candidate.errorType,
                         estimatedCause:
                           pendingVerification.candidate.estimatedCause,
-                        reasoning: "검증 모델이 해당 분석 결과를 승인하지 않았습니다.",
+                        reasoning:
+                          "검증 모델이 해당 분석 결과를 승인하지 않았습니다.",
                         solution: pendingVerification.candidate.solution,
                       }
                     : {}),

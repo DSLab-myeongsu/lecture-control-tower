@@ -109,8 +109,14 @@ test("initial recovery retains the complete tree across partial events and remov
 });
 
 test("structure-free partial event retains project references and updates live data", () => {
-  const previous = mergeProjectSnapshot(undefined, snapshot(1, { projectFiles: ["a.py"], projectFolders: ["src"] }));
-  const next = mergeProjectSnapshot(previous, snapshot(2, { projectTruncated: true }));
+  const previous = mergeProjectSnapshot(
+    undefined,
+    snapshot(1, { projectFiles: ["a.py"], projectFolders: ["src"] }),
+  );
+  const next = mergeProjectSnapshot(
+    previous,
+    snapshot(2, { projectTruncated: true }),
+  );
   assert.equal(next.id, "2");
   assert.equal(next.projectFiles, previous.projectFiles);
   assert.equal(next.projectFileOrigins, previous.projectFileOrigins);
@@ -118,10 +124,17 @@ test("structure-free partial event retains project references and updates live d
 });
 
 test("acknowledged unchanged project retains paths and their origins", () => {
-  const first = mergeProjectSnapshot(undefined, snapshot(1, {
-    projectFiles: ["a.py"], projectFolders: ["folder"],
-  }));
-  const next = mergeProjectSnapshot(first, snapshot(2, { projectUnchanged: true }));
+  const first = mergeProjectSnapshot(
+    undefined,
+    snapshot(1, {
+      projectFiles: ["a.py"],
+      projectFolders: ["folder"],
+    }),
+  );
+  const next = mergeProjectSnapshot(
+    first,
+    snapshot(2, { projectUnchanged: true }),
+  );
   assert.deepEqual(next.projectFiles, ["a.py"]);
   assert.deepEqual(next.projectFolders, ["folder"]);
   assert.equal(next.projectFileOrigins["a.py"], "1");

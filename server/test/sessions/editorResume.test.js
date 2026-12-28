@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ticketFor, pair, resumeEditor, detachEditor, editorBound, editorMatches } from "../../src/services/editorSession.js";
+import {
+  ticketFor,
+  pair,
+  resumeEditor,
+  detachEditor,
+  editorBound,
+  editorMatches,
+} from "../../src/services/editorSession.js";
 
 test("expired editor can resume while Chrome seat remains registered", () => {
   const student = { floating: true, floatingShare: true };

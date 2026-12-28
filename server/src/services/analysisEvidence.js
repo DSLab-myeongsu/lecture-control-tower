@@ -310,9 +310,7 @@ export function buildEventEvidence(snapshot, expectedEventAt = null) {
             diagnostic.line >= firstLine &&
             diagnostic.line < firstLine + lines.length,
         )?.line ?? terminalFocusLines.get(item.file);
-      const offset = focusLine
-        ? Math.max(0, focusLine - firstLine - 12)
-        : 0;
+      const offset = focusLine ? Math.max(0, focusLine - firstLine - 12) : 0;
       const selectedContent = lines.slice(offset, offset + 30).join("\n");
       return {
         file: item.file,
@@ -1261,4 +1259,3 @@ export function buildVerificationSupplement(
       observations.some((observation) => observation.criticalItemsLimited > 0),
   };
 }
-

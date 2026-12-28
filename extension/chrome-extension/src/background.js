@@ -168,8 +168,7 @@ export function initializeBackground({ clock = Date.now } = {}) {
       ? realtimeRefreshIntervalMs
       : refreshIntervalMs;
     return (
-      cache?.token === session.sessionToken &&
-      clock() - cache.checkedAt < ttl
+      cache?.token === session.sessionToken && clock() - cache.checkedAt < ttl
     );
   }
   function derivePostSurveyPath(surveyPath) {

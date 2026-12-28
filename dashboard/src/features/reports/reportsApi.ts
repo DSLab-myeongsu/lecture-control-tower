@@ -175,7 +175,9 @@ export async function sendReport(
 ): Promise<Notice> {
   const file = body instanceof File ? body : null;
   const timeoutSignal = AbortSignal.timeout(
-    file || path.includes("approve") || path.includes("lecture/save") ? 120_000 : 30_000,
+    file || path.includes("approve") || path.includes("lecture/save")
+      ? 120_000
+      : 30_000,
   );
   const response = await fetch(reportUrl(path, params), {
     method: "POST",

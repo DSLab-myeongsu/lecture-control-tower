@@ -54,7 +54,12 @@ test("analysis job survives the original HTTP response and retries do not duplic
   const handler = createRequestHandler({
     students: new Map([[student.seatId, student]]),
     telemetryStore: { loadDashboardWork: async () => Buffer.from("{}") },
-    activityLogs: { run: { id: "run" }, recordAnalysis() { recorded++; } },
+    activityLogs: {
+      run: { id: "run" },
+      recordAnalysis() {
+        recorded++;
+      },
+    },
     errorAnalyzer: {
       configured: true,
       async analyze() {
@@ -124,21 +129,40 @@ test("abandoned jobs abort and cancellation invalidates approval tokens", () => 
   jobs.close();
 });
 
-
 test("only automatic help analysis records the error result", async () => {
-  const snapshot = { id: "snapshot", capturedAt: "2026-12-19T00:00:00Z", aiAllowedAtCapture: true, hasError: true };
-  const student = { seatId: "seat-1", telemetrySessionId: "session", aiAllowed: true, workSnapshots: [snapshot], telemetry: { diagnostics: { counts: { errors: 1 } } } };
+  const snapshot = {
+    id: "snapshot",
+    capturedAt: "2026-12-19T00:00:00Z",
+    aiAllowedAtCapture: true,
+    hasError: true,
+  };
+  const student = {
+    seatId: "seat-1",
+    telemetrySessionId: "session",
+    aiAllowed: true,
+    workSnapshots: [snapshot],
+    telemetry: { diagnostics: { counts: { errors: 1 } } },
+  };
   const records = [];
-  const result = { analysisId: "auto", errorType: "type", estimatedCause: "None", solution: "Check input" };
+  const result = {
+    analysisId: "auto",
+    errorType: "type",
+    estimatedCause: "None",
+    solution: "Check input",
+  };
   const handler = createRequestHandler({
     students: new Map([[student.seatId, student]]),
-    activityLogs: { run: { id: "run" }, recordAnalysis: (_student, analysis) => records.push(analysis) },
+    activityLogs: {
+      run: { id: "run" },
+      recordAnalysis: (_student, analysis) => records.push(analysis),
+    },
     errorAnalyzer: { configured: true, analyze: async () => result },
     log() {},
   });
   await handler.analyzeHelp(student, { id: "help-1" });
   assert.equal(records.length, 1);
-  for (const field of ["errorType", "estimatedCause", "solution"]) assert.equal(records[0][field], result[field]);
+  for (const field of ["errorType", "estimatedCause", "solution"])
+    assert.equal(records[0][field], result[field]);
   assert.equal(records[0].trigger, "help_requested");
   assert.equal(records[0].helpRequestId, "help-1");
   student.telemetry.diagnostics.counts.errors = 0;

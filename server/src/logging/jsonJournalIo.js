@@ -252,4 +252,3 @@ export function appendLargeJsonRecord(filePath, entry) {
     rmSync(temporaryPath, { force: true });
   }
 }
-

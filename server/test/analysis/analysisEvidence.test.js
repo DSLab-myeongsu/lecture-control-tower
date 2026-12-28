@@ -1,4 +1,7 @@
-import { verifyEvidence, buildVerificationEvidence } from "../../test-support/evidenceAssertions.js";
+import {
+  verifyEvidence,
+  buildVerificationEvidence,
+} from "../../test-support/evidenceAssertions.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -292,7 +295,13 @@ test("the trigger file takes precedence over other captured errors", async () =>
     ],
   });
   const registry = Object.create(null);
-  registerEvidence(registry, "S1", "snapshot", event, createEvidenceContext(event));
+  registerEvidence(
+    registry,
+    "S1",
+    "snapshot",
+    event,
+    createEvidenceContext(event),
+  );
   assert.equal(
     verifyEvidence([{ id: "S1", quote: "Unrelated SyntaxError" }], registry),
     null,
@@ -304,7 +313,13 @@ test("source text alone cannot anchor an error, but can support a cited diagnost
     await import("../../src/services/analysisEvidence.js");
   const event = buildEventEvidence(snapshot);
   const registry = Object.create(null);
-  registerEvidence(registry, "S1", "snapshot", event, createEvidenceContext(event));
+  registerEvidence(
+    registry,
+    "S1",
+    "snapshot",
+    event,
+    createEvidenceContext(event),
+  );
   assert.equal(
     verifyEvidence([{ id: "S1", quote: "print(missing)" }], registry),
     null,
@@ -1153,10 +1168,8 @@ test("Agent accepts editor settings and rejects legacy interpreter settings", as
 });
 
 test("normalization and event projection preserve reported diagnostic, notebook and terminal collection limits", async () => {
-  const {
-    createEvidenceContext,
-    registerEvidence,
-  } = await import("../../src/services/analysisEvidence.js");
+  const { createEvidenceContext, registerEvidence } =
+    await import("../../src/services/analysisEvidence.js");
   const normalizedDiagnostic = normalizeWorkSnapshot({
     ...snapshot,
     id: randomUUID(),
@@ -1399,10 +1412,8 @@ test("Node.js coded errors and linker failures anchor only the matching failed e
 });
 
 test("event normalization and projection retain early and middle terminal failures with marked gaps", async () => {
-  const {
-    createEvidenceContext,
-    registerEvidence,
-  } = await import("../../src/services/analysisEvidence.js");
+  const { createEvidenceContext, registerEvidence } =
+    await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
   const early = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'express'";
   const middle = "main.o: undefined reference to 'foo'";
@@ -1667,7 +1678,6 @@ test("multiline credentials are masked before transmission", () => {
   );
 });
 
-
 test("snapshot anchor supports verification without live tools", async () => {
   const agent = createErrorAnalyzer({
     modelPreflight: async ({ analysisModel, verificationModel }) => ({
@@ -1695,7 +1705,6 @@ test("snapshot anchor supports verification without live tools", async () => {
   });
   assert.equal(result.estimatedCause, cause.estimatedCause);
 });
-
 
 test("additional signing and webhook credentials are masked", () => {
   for (const secret of [

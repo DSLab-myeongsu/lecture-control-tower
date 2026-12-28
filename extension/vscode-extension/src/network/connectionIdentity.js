@@ -41,4 +41,9 @@ function parseConnectionIdentity(query) {
   }
 }
 
-module.exports = { LOCAL_SERVER, PRODUCTION_SERVER, UUID, parseConnectionIdentity };
+module.exports = {
+  LOCAL_SERVER,
+  PRODUCTION_SERVER,
+  UUID,
+  parseConnectionIdentity,
+};

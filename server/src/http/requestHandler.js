@@ -409,7 +409,10 @@ export function createRequestHandler({
               error: "파일을 조회할 수 없습니다.",
             });
           if (!result?.ok) {
-            if (result?.permanent === true && result.code === "UNSUPPORTED_FILE")
+            if (
+              result?.permanent === true &&
+              result.code === "UNSUPPORTED_FILE"
+            )
               return sendJson(response, 422, {
                 error: "읽을 수 없는 파일입니다.",
                 code: result.code,
@@ -493,9 +496,17 @@ export function createRequestHandler({
             })
           : sendJson(response, 200, { runId, items });
       }
-      if (request.method === "GET" && path === "/api/dashboard/diagnosis-history") {
+      if (
+        request.method === "GET" &&
+        path === "/api/dashboard/diagnosis-history"
+      ) {
         const student = students.get(url.searchParams.get("seatId"));
-        if (!student || student.telemetrySessionId !== url.searchParams.get("sessionId") || student.aiAllowed !== true || student.workSharingAllowed !== true)
+        if (
+          !student ||
+          student.telemetrySessionId !== url.searchParams.get("sessionId") ||
+          student.aiAllowed !== true ||
+          student.workSharingAllowed !== true
+        )
           return sendJson(response, 403, { error: "공유 동의가 필요합니다." });
         const id = url.searchParams.get("analysisId");
         const history = student.diagnosisHistory ?? new Map();
@@ -507,7 +518,15 @@ export function createRequestHandler({
             entry ?? { error: "진단 이력이 없습니다." },
           );
         }
-        return sendJson(response, 200, [...history].reverse().map(([id, entry]) => ({id, analyzedAt: entry.analysis.analyzedAt, errorType: entry.analysis.errorType})));
+        return sendJson(
+          response,
+          200,
+          [...history].reverse().map(([id, entry]) => ({
+            id,
+            analyzedAt: entry.analysis.analyzedAt,
+            errorType: entry.analysis.errorType,
+          })),
+        );
       }
       if (
         request.method === "GET" &&
@@ -556,7 +575,8 @@ export function createRequestHandler({
             maxTotalInputTokens ?? analysisSettings.get().maxTotalInputTokens;
           if (maxInputTokens > effectiveTotal)
             return sendJson(response, 400, {
-              error: "요청별 최대 입력 토큰 수는 누적 최대 입력 토큰 수 이하이어야 합니다.",
+              error:
+                "요청별 최대 입력 토큰 수는 누적 최대 입력 토큰 수 이하이어야 합니다.",
             });
           return sendJson(
             response,
@@ -765,7 +785,8 @@ export function createRequestHandler({
                 (error) => ({ error }),
               );
             } else {
-              const pendingEntry = student.pendingDiagnosisSnapshots.get(confirmationToken);
+              const pendingEntry =
+                student.pendingDiagnosisSnapshots.get(confirmationToken);
               diagnosisSnapshot = pendingEntry?.snapshot ?? pendingEntry;
               capturePromise = Promise.resolve({ snapshot: diagnosisSnapshot });
               student.pendingDiagnosisSnapshots.delete(confirmationToken);
@@ -871,15 +892,15 @@ export function createRequestHandler({
                 .then((capturedForHistory) => {
                   if (!isScopeValid() || captureController.signal.aborted)
                     return;
-                if (capturedForHistory.error) {
-                  log("warn", "ai_diagnosis_snapshot_capture_failed", {
-                    seatId,
-                    snapshotId,
-                    stage: "completed",
-                    code: capturedForHistory.error.code ?? "unknown",
-                  });
-                  return;
-                }
+                  if (capturedForHistory.error) {
+                    log("warn", "ai_diagnosis_snapshot_capture_failed", {
+                      seatId,
+                      snapshotId,
+                      stage: "completed",
+                      code: capturedForHistory.error.code ?? "unknown",
+                    });
+                    return;
+                  }
                   if (capturedForHistory.snapshot) {
                     saveDiagnosis(
                       student,
@@ -970,7 +991,9 @@ export function createRequestHandler({
     if (!snapshotId || !errorAnalyzer.configured) return;
     student.aiInFlight ??= new Set();
     if (student.aiInFlight.size || activeAnalyses >= 2) return;
-    const snapshot = student.workSnapshots.find((item) => item.id === snapshotId);
+    const snapshot = student.workSnapshots.find(
+      (item) => item.id === snapshotId,
+    );
     const sessionId = student.telemetrySessionId;
     const analysisController = new AbortController();
     const canSend = () =>
@@ -1013,14 +1036,24 @@ export function createRequestHandler({
         : Promise.resolve({ snapshot: null });
       const result = await errorAnalyzer.analyze(snapshot, {
         eventSnapshot,
-        seatId: student.seatId, sessionId, runId: activityLogs.run.id,
-        canSend, isScopeValid: canSend,
+        seatId: student.seatId,
+        sessionId,
+        runId: activityLogs.run.id,
+        canSend,
+        isScopeValid: canSend,
         signal: analysisController.signal,
         getMaxInputTokens: () => analysisSettings.get().maxInputTokens,
-        getMaxTotalInputTokens: () => analysisSettings.get().maxTotalInputTokens,
-        invokeTool: (name, args, options) => agentTools.invoke(student, name, args, canSend, options),
+        getMaxTotalInputTokens: () =>
+          analysisSettings.get().maxTotalInputTokens,
+        invokeTool: (name, args, options) =>
+          agentTools.invoke(student, name, args, canSend, options),
       });
-      if (!canSend() || result.budgetWarning || result.verificationFailureReason === "model_preflight_failed") return;
+      if (
+        !canSend() ||
+        result.budgetWarning ||
+        result.verificationFailureReason === "model_preflight_failed"
+      )
+        return;
       const capturedOutcome = await capturePromise;
       if (capturedOutcome.error) {
         log("warn", "ai_diagnosis_snapshot_capture_failed", {
@@ -1044,7 +1077,10 @@ export function createRequestHandler({
       notify("activity-logs-changed", {});
       notify("work:changed", { seatId: student.seatId });
     } catch (error) {
-      log("warn", "automatic_analysis_failed", { seatId: student.seatId, code: error.code ?? "unknown" });
+      log("warn", "automatic_analysis_failed", {
+        seatId: student.seatId,
+        code: error.code ?? "unknown",
+      });
     } finally {
       clearInterval(scopeMonitor);
       analysisController.abort();

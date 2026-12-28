@@ -173,11 +173,7 @@ export function createAttachments({
       validatedCache = { image, buffer: decoded };
       return null;
     },
-    save(
-      id,
-      image,
-      { retain = false, category = null, persist = false } = {},
-    ) {
+    save(id, image, { retain = false, category = null, persist = false } = {}) {
       if (!image) return null;
       let item = images.get(id);
       if (!item) {

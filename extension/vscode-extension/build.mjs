@@ -62,7 +62,8 @@ try {
       ).sort((left, right) => left.name.localeCompare(right.name))) {
         const path = resolve(directory, entry.name);
         if (entry.isDirectory()) await hashFiles(path);
-        else digest.update(relative(staging, path)).update(await readFile(path));
+        else
+          digest.update(relative(staging, path)).update(await readFile(path));
       }
     }
     await hashFiles(staging);

@@ -156,7 +156,10 @@ export function createRuntimeJournal(
         for (const line of batch) {
           if (generation !== syncGeneration) return;
           const lineBytes = Buffer.byteLength(line, "utf8");
-          if (currentBytes + chunkBytes > 0 && currentBytes + chunkBytes + lineBytes > maxBytes) {
+          if (
+            currentBytes + chunkBytes > 0 &&
+            currentBytes + chunkBytes + lineBytes > maxBytes
+          ) {
             await commitChunk();
             if (generation !== syncGeneration) return;
             await rotateAsync();

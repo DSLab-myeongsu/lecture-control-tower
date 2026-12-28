@@ -480,7 +480,8 @@
                   await connection.setRemoteDescription(viewer.offer);
                   if (finished) {
                     connection.close();
-                    if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
+                    if (peers.get(viewer.viewerId) === peer)
+                      peers.delete(viewer.viewerId);
                     return;
                   }
                   for (const track of captureStream.getTracks())
@@ -488,20 +489,23 @@
                   const answer = await connection.createAnswer();
                   if (finished) {
                     connection.close();
-                    if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
+                    if (peers.get(viewer.viewerId) === peer)
+                      peers.delete(viewer.viewerId);
                     return;
                   }
                   await connection.setLocalDescription(answer);
                   if (!peer.trickle) await gather(connection);
                   if (finished) {
                     connection.close();
-                    if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
+                    if (peers.get(viewer.viewerId) === peer)
+                      peers.delete(viewer.viewerId);
                     return;
                   }
                   peer.answer = connection.localDescription?.toJSON();
                 } catch (error) {
                   connection.close();
-                  if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
+                  if (peers.get(viewer.viewerId) === peer)
+                    peers.delete(viewer.viewerId);
                   return;
                 }
               }

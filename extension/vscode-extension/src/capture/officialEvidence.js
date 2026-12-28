@@ -406,7 +406,11 @@ function createOfficialEvidence({
       } finally {
         record.output = dashboardTerminalOutput(record);
         reader.done = true;
-        if (!disposed && terminals.has(event.terminal) && vscode.workspace.isTrusted)
+        if (
+          !disposed &&
+          terminals.has(event.terminal) &&
+          vscode.workspace.isTrusted
+        )
           onTerminalChanged();
       }
     })();
@@ -487,7 +491,8 @@ function createOfficialEvidence({
     terminals.delete(terminal);
     terminalHistory.delete(terminal);
     unavailableTerminals.delete(terminal);
-    for (const [key, target] of terminalTargets.get(terminal)?.entries() ?? []) {
+    for (const [key, target] of terminalTargets.get(terminal)?.entries() ??
+      []) {
       if (!unfingerprintedTerminalTargetKeys.delete(key))
         closedTerminalTargets.set(key, target);
     }

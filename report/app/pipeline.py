@@ -107,7 +107,9 @@ def is_current(report: StoredReport, context: LectureContext) -> bool:
     return all(revisions.get(i) == revision for i, revision in report.items.items())
 
 
-def find_report(persona: Persona, store: Store, context: LectureContext) -> StoredReport | None:
+def find_report(
+    persona: Persona, store: Store, context: LectureContext
+) -> StoredReport | None:
     """이후에 바뀐 강의 항목을 사용한 리포트는 제외한다."""
     report = store.load_report(persona.group_id)
     return report if report and is_current(report, context) else None
@@ -115,7 +117,9 @@ def find_report(persona: Persona, store: Store, context: LectureContext) -> Stor
 
 def is_stale(saved: SavedResearch) -> bool:
     """새 자료를 다시 확인할 시점인지 판단한다."""
-    return now() - saved.checked_at > timedelta(days=min(number_setting("CHECK_DAYS", CHECK_DAYS), 36500))
+    return now() - saved.checked_at > timedelta(
+        days=min(number_setting("CHECK_DAYS", CHECK_DAYS), 36500)
+    )
 
 
 def research_key(persona: Persona) -> str:
@@ -131,7 +135,9 @@ def is_settled(report: StoredReport, store: Store) -> bool:
     return not is_outdated(report, saved.brief, store.load_evidence(key))
 
 
-def is_outdated(report: StoredReport, brief: ResearchBrief, bank: list[Evidence]) -> bool:
+def is_outdated(
+    report: StoredReport, brief: ResearchBrief, bank: list[Evidence]
+) -> bool:
     return is_expired(report.basis, brief, bank) or has_news(report.basis, brief, bank)
 
 
@@ -143,7 +149,9 @@ def only_one(key: str, tools: Tools) -> Iterator[None]:
         if waited == 0:
             tools.log("  산업과 직무가 같은 조사가 진행 중이라 끝나기를 기다립니다.")
         if waited >= RESEARCH_WAIT:
-            raise ReportError("같은 산업과 직무의 조사가 끝나지 않았습니다. 잠시 뒤 다시 실행하세요.")
+            raise ReportError(
+                "같은 산업과 직무의 조사가 끝나지 않았습니다. 잠시 뒤 다시 실행하세요."
+            )
         with tools.timed("같은 조사 기다림"):
             time.sleep(WAIT_STEP)
         waited += WAIT_STEP
@@ -153,26 +161,43 @@ def only_one(key: str, tools: Tools) -> Iterator[None]:
         yield
 
 
-def get_research(persona: Persona, context: LectureContext, tools: Tools) -> tuple[ResearchBrief, list[Evidence]]:
+def get_research(
+    persona: Persona, context: LectureContext, tools: Tools
+) -> tuple[ResearchBrief, list[Evidence]]:
     """요구사항과 근거를 반환한다. 산업과 직무가 같은 조사는 재사용하고, 확인한 지 오래되면 새 자료를 추가한다."""
     key = research_key(persona)
     store = tools.store
     with only_one(key, tools):
         saved = store.load_research(key)
         if saved:
-            used = {saved.brief.practice_id, *(i for s in saved.brief.steps for i in s.concept_ids)}
+            used = {
+                saved.brief.practice_id,
+                *(i for s in saved.brief.steps for i in s.concept_ids),
+            }
             if not used <= context.items().keys():
                 saved = None
         if saved is None:
             with tools.timed("업무 정리"):
-                store.start_research(make_brief(infer_tasks(persona, tools.llm), context, tools.llm))
+                store.start_research(
+                    make_brief(infer_tasks(persona, tools.llm), context, tools.llm)
+                )
             saved = store.load_research(key)
         brief = saved.brief
-        tools.log(f"  업무: {brief.theme} ({' → '.join(s.name for s in brief.steps)}), 실습 {brief.practice_id}")
+        tools.log(
+            f"  업무: {brief.theme} ({' → '.join(s.name for s in brief.steps)}), 실습 {brief.practice_id}"
+        )
 
         def search(**options) -> tuple[ResearchBrief, list[Slot]]:
             with tools.timed("조사"):
-                return research(brief, store, tools.llm, tools.search, tools.reader, tools.log, **options)
+                return research(
+                    brief,
+                    store,
+                    tools.llm,
+                    tools.search,
+                    tools.reader,
+                    tools.log,
+                    **options,
+                )
 
         missing = missing_slots(brief, store.load_evidence(key))
         if missing:
@@ -181,23 +206,31 @@ def get_research(persona: Persona, context: LectureContext, tools: Tools) -> tup
             may_search = is_stale(saved) or saved.tries < MAX_TRIES
             tried = saved.tries > 0 and not is_stale(saved)
             if not may_search:
-                tools.log(f"  이미 {saved.tries}번 조사해, 그 뒤에 쌓인 직무 자료만 살펴봅니다.")
+                tools.log(
+                    f"  이미 {saved.tries}번 조사해, 그 뒤에 쌓인 직무 자료만 살펴봅니다."
+                )
             brief, missing = search(may_search=may_search, tried=tried)
         elif is_stale(saved):
-            tools.log(f"  {saved.checked_at:%Y.%m.%d}에 확인한 조사에 새로 나온 자료를 더합니다.")
+            tools.log(
+                f"  {saved.checked_at:%Y.%m.%d}에 확인한 조사에 새로 나온 자료를 더합니다."
+            )
             try:
                 brief, missing = search(checked=saved.checked_at)
             except (LLMStop, SearchKeyError):
                 raise
             except (LLMError, SearchError) as e:
-                tools.log(f"  새 자료를 다 찾지 못했습니다. 다음 요청 때 다시 찾습니다. {e}")
+                tools.log(
+                    f"  새 자료를 다 찾지 못했습니다. 다음 요청 때 다시 찾습니다. {e}"
+                )
         else:
             tools.log("  산업과 직무가 같은 조사가 있어 근거를 다시 씁니다.")
         bank = store.load_evidence(key)
     if empty_slots(brief, bank):
         raise NotEnoughEvidence(shortage(brief, bank, missing))
     if missing:
-        tools.log("  다시 찾아도 출처가 1곳뿐인 칸이 있어, 표시를 붙여 만들고 승인을 기다립니다.")
+        tools.log(
+            "  다시 찾아도 출처가 1곳뿐인 칸이 있어, 표시를 붙여 만들고 승인을 기다립니다."
+        )
     return brief, bank
 
 
@@ -215,9 +248,13 @@ def write_and_verify(
     다시 작성한 칸의 문제가 더 많으면 이전 글을 유지한다.
     작성과 검증을 마칠 때마다 keep으로 저장하여 중단되더라도 이어서 진행할 수 있다.
     """
-    done: dict[Slot, StrictModel] = {s: getattr(content, s) for s in SCHEMAS} if content else {}
+    done: dict[Slot, StrictModel] = (
+        {s: getattr(content, s) for s in SCHEMAS} if content else {}
+    )
     issues, unchecked = list(issues or []), list(unchecked or [])
-    todo: list[Slot] = [s for s in SCHEMAS if s not in done or any(i.slot == s for i in issues)]
+    todo: list[Slot] = [
+        s for s in SCHEMAS if s not in done or any(i.slot == s for i in issues)
+    ]
     # 칸별로 문제가 가장 적었던 글
     best: dict[Slot, tuple[StrictModel, list[Issue]]] = {}
     for slot in done:
@@ -233,11 +270,15 @@ def write_and_verify(
 
             checks = {s: check(s) for s in unchecked if s not in todo}
             for slot in todo:
-                done[slot] = writer.write(slot, done, [i.problem for i in issues if i.slot == slot])
+                done[slot] = writer.write(
+                    slot, done, [i.problem for i in issues if i.slot == slot]
+                )
                 checks[slot] = check(slot)
             unchecked = [s for s in SCHEMAS if s in checks]
             issues = [i for i in issues if i.slot not in unchecked]
-            content = ReportContent.model_validate({k: v.model_dump() for k, v in done.items()})
+            content = ReportContent.model_validate(
+                {k: v.model_dump() for k, v in done.items()}
+            )
             keep(content, issues, unchecked)
         worse = []
         for slot in unchecked:
@@ -248,10 +289,16 @@ def write_and_verify(
                 best[slot] = (done[slot], found)
             done[slot], found = best[slot]
             issues += found
-        content = ReportContent.model_validate({k: v.model_dump() for k, v in done.items()})
-        tools.log(f"  작성 {attempt + 1}회: {', '.join(todo) or '이어서 검증'} → 고칠 점 {len(issues)}개")
+        content = ReportContent.model_validate(
+            {k: v.model_dump() for k, v in done.items()}
+        )
+        tools.log(
+            f"  작성 {attempt + 1}회: {', '.join(todo) or '이어서 검증'} → 고칠 점 {len(issues)}개"
+        )
         if worse:
-            tools.log(f"    다시 쓴 글에 고칠 점이 더 많아 앞의 글을 씁니다: {', '.join(worse)}")
+            tools.log(
+                f"    다시 쓴 글에 고칠 점이 더 많아 앞의 글을 씁니다: {', '.join(worse)}"
+            )
         unchecked = []
         keep(content, issues, unchecked)
         todo = [slot for slot in SCHEMAS if any(i.slot == slot for i in issues)]
@@ -279,22 +326,34 @@ def create_report(
 ) -> StoredReport:
     """spent는 이 리포트의 조사를 시작하기 전까지 사용한 비용이다."""
     draft = tools.store.load_draft(persona.group_id)
-    if draft and (not is_current(draft.report, context) or is_outdated(draft.report, brief, bank)):
+    if draft and (
+        not is_current(draft.report, context) or is_outdated(draft.report, brief, bank)
+    ):
         draft = None
-    if draft and [o.slot for o in draft.report.one_source] != [o.slot for o in one_source(brief, bank)]:
+    if draft and [o.slot for o in draft.report.one_source] != [
+        o.slot for o in one_source(brief, bank)
+    ]:
         # 중단된 이후 다른 출처를 찾았으면 새 근거로 처음부터 작성한다.
         draft = None
     before = draft.report.cost_usd if draft else 0.0
 
     def make(content: ReportContent, issues: list[Issue]) -> StoredReport:
         report = build(persona, brief, bank, context, content, issues)
-        return report.model_copy(update={"cost_usd": before + tools.llm.cost_usd - spent})
+        return report.model_copy(
+            update={"cost_usd": before + tools.llm.cost_usd - spent}
+        )
 
-    def keep(content: ReportContent, issues: list[Issue], unchecked: list[Slot]) -> None:
-        tools.store.save_draft(brief.key, Draft(report=make(content, issues), unchecked=unchecked))
+    def keep(
+        content: ReportContent, issues: list[Issue], unchecked: list[Slot]
+    ) -> None:
+        tools.store.save_draft(
+            brief.key, Draft(report=make(content, issues), unchecked=unchecked)
+        )
 
     spec = make_spec(persona, brief, bank)
-    writer = Writer(persona, brief, spec, bank, context, load_text(persona.lecture_id), tools.writer)
+    writer = Writer(
+        persona, brief, spec, bank, context, load_text(persona.lecture_id), tools.writer
+    )
 
     def write(*args) -> tuple[ReportContent, list[Issue]]:
         with tools.timed("작성·검증"):
@@ -316,13 +375,18 @@ def create_report(
         tools.log(f"  정해진 쪽을 넘어 줄여 씁니다: {', '.join(long)}")
         others = [i for i in issues if i.slot not in long]
         content, issues = write(
-            lambda content, issues, unchecked: keep(content, others + issues, unchecked),
+            lambda content, issues, unchecked: keep(
+                content, others + issues, unchecked
+            ),
             content,
             [Issue(slot=s, problem=TOO_LONG) for s in long],
         )
         issues = others + issues
         if still := too_long(content, issues):
-            issues += [Issue(slot=s, problem="줄여 쓴 뒤에도 분량이 정해진 쪽을 넘는다.") for s in still]
+            issues += [
+                Issue(slot=s, problem="줄여 쓴 뒤에도 분량이 정해진 쪽을 넘는다.")
+                for s in still
+            ]
     return make(content, issues)
 
 
@@ -346,7 +410,11 @@ def build(
         practice_id=brief.practice_id,
         content=content,
         evidence=[e for e in bank if e.evidence_id in cited],
-        basis=list(dict.fromkeys(e.key for slot in REQUIRED for e in evidence_for(slot, brief, bank))),
+        basis=list(
+            dict.fromkeys(
+                e.key for slot in REQUIRED for e in evidence_for(slot, brief, bank)
+            )
+        ),
         issues=issues,
         one_source=one_source(brief, bank),
         method_scope=max((e.scope for e in method), key=SCOPES.index, default="same"),
@@ -364,11 +432,15 @@ def get_report(persona: Persona, tools: Tools) -> tuple[StoredReport, bool]:
         return find_report(persona, store, context)
 
     if not persona.answered:
-        raise ReportError("산업과 직무를 모두 답하지 않아 리포트를 만들지 않습니다. 강의 요약본을 줍니다.")
+        raise ReportError(
+            "산업과 직무를 모두 답하지 않아 리포트를 만들지 않습니다. 강의 요약본을 줍니다."
+        )
     if (report := stored()) and is_settled(report, store):
         return report, True
     if not store.claim(persona.group_id):
-        raise ReportError("같은 그룹의 리포트를 만드는 중입니다. 잠시 뒤 다시 실행하면 완성된 리포트를 씁니다.")
+        raise ReportError(
+            "같은 그룹의 리포트를 만드는 중입니다. 잠시 뒤 다시 실행하면 완성된 리포트를 씁니다."
+        )
     with store.working(persona.group_id):
         # 확인하는 동안 다른 작업에서 완성했을 수 있으므로 다시 조회한다.
         if (old := stored()) and is_settled(old, store):
@@ -380,7 +452,9 @@ def get_report(persona: Persona, tools: Tools) -> tuple[StoredReport, bool]:
                 tools.log("  리포트에 더할 새 자료가 없습니다.")
                 return old, True
             if old:
-                tools.log("  새 자료가 있거나 기간이 지난 자료가 있어 리포트를 다시 씁니다.")
+                tools.log(
+                    "  새 자료가 있거나 기간이 지난 자료가 있어 리포트를 다시 씁니다."
+                )
             report = create_report(persona, context, tools, brief, bank, spent)
         except NotEnoughEvidence as e:
             store.block(persona.group_id, str(e))
@@ -389,7 +463,9 @@ def get_report(persona: Persona, tools: Tools) -> tuple[StoredReport, bool]:
             # 갱신에 실패해도 유효한 기존 리포트가 있으면 유지한다.
             if old is None or not is_usable(old, store):
                 raise
-            tools.log(f"  리포트를 갱신하지 못해 저장된 것을 씁니다. 다음 요청 때 다시 합니다. {e}")
+            tools.log(
+                f"  리포트를 갱신하지 못해 저장된 것을 씁니다. 다음 요청 때 다시 합니다. {e}"
+            )
             return old, True
         report = report.model_copy(update={"must_review": tools.review_all})
         store.save_report(report)
@@ -400,16 +476,22 @@ def is_usable(report: StoredReport, store: Store) -> bool:
     """기간이 지난 근거를 사용하지 않은 리포트인지 확인한다."""
     key = research_key(report.persona)
     saved = store.load_research(key)
-    return bool(saved) and not is_expired(report.basis, saved.brief, store.load_evidence(key))
+    return bool(saved) and not is_expired(
+        report.basis, saved.brief, store.load_evidence(key)
+    )
 
 
-def approve(persona: Persona, store: Store, seen: datetime | None = None) -> StoredReport:
+def approve(
+    persona: Persona, store: Store, seen: datetime | None = None
+) -> StoredReport:
     """승인 대기 중인 리포트를 배포할 수 있도록 한다. seen은 담당자가 읽은 리포트의 작성 시각이다."""
     report = find_report(persona, store, load_context(persona.lecture_id))
     if report is None:
         raise ReportError("승인할 리포트가 없습니다. 먼저 리포트를 만드세요.")
     if seen and report.created_at != seen:
-        raise ReportError("읽는 사이에 리포트가 새로 쓰였습니다. 새 내용을 확인한 뒤 승인하세요.")
+        raise ReportError(
+            "읽는 사이에 리포트가 새로 쓰였습니다. 새 내용을 확인한 뒤 승인하세요."
+        )
     if report.held:
         report = report.model_copy(update={"approved_at": now()})
         store.save_report(report)

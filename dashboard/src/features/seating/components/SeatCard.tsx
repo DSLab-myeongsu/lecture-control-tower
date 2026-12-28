@@ -45,7 +45,9 @@ function SeatCard({
   const hasError = !!studentStatus?.hasError;
   const isConnected = !!studentStatus?.isConnected;
   const hasScreenShareRequest =
-    statusKnown && !isEditing && isConnected &&
+    statusKnown &&
+    !isEditing &&
+    isConnected &&
     studentStatus?.screenShareRequestState === "student_pending";
 
   const isRecovering = Boolean(studentStatus?.isRecovering);

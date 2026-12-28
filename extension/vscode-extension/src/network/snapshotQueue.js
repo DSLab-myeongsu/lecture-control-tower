@@ -35,7 +35,11 @@ function snapshotQueueScope(session, workspaceScope) {
 // 스냅샷별 파일로 저장하고 거부 기록은 별도로 유지한다.
 async function loadSnapshotQueue(
   directory,
-  { maxBytes = MAX_QUEUE_BYTES, priorityCache = new Map(), shouldPruneRejected = true } = {},
+  {
+    maxBytes = MAX_QUEUE_BYTES,
+    priorityCache = new Map(),
+    shouldPruneRejected = true,
+  } = {},
 ) {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const rejectedDirectory = join(directory, "rejected");
@@ -196,12 +200,14 @@ async function loadSnapshotQueue(
     while (entries.size) {
       let selected;
       const now = Date.now();
-      const effectivePriority = (entry) => entry.priority || now - entry.time >= 60000;
+      const effectivePriority = (entry) =>
+        entry.priority || now - entry.time >= 60000;
       // 전체 정렬 없이 우선순위와 FIFO 순서에 맞는 항목을 선택한다.
       for (const candidate of entries) {
         if (
           !selected ||
-          Number(effectivePriority(candidate[1])) > Number(effectivePriority(selected[1])) ||
+          Number(effectivePriority(candidate[1])) >
+            Number(effectivePriority(selected[1])) ||
           (effectivePriority(candidate[1]) === effectivePriority(selected[1]) &&
             candidate[1].time < selected[1].time)
         )
@@ -244,10 +250,16 @@ async function loadSnapshotQueue(
     await pruneRejected();
   }
   return {
-    enqueue, pending, acknowledge, reject, size: () => entries.size,
+    enqueue,
+    pending,
+    acknowledge,
+    reject,
+    size: () => entries.size,
     // 일반 스냅샷을 저장할 여유가 생긴 뒤 복구 수집을 허용한다.
-    canRecover: () => writes < MAX_PENDING_WRITES &&
-      usedBytes < maxBytes - Math.min(Math.floor(maxBytes / 2), 256 * 1024 * 1024),
+    canRecover: () =>
+      writes < MAX_PENDING_WRITES &&
+      usedBytes <
+        maxBytes - Math.min(Math.floor(maxBytes / 2), 256 * 1024 * 1024),
   };
 }
 function isProcessAlive(pid) {
@@ -269,7 +281,8 @@ async function tryBreakStaleLock(lockPath) {
   const trimmed = content.trim();
   const pid = /^[0-9]+$/.test(trimmed) ? Number(trimmed) : NaN;
   const staleByPid = Number.isSafeInteger(pid) && !isProcessAlive(pid);
-  const staleByAge = !Number.isSafeInteger(pid) && Date.now() - before.mtimeMs > 60000;
+  const staleByAge =
+    !Number.isSafeInteger(pid) && Date.now() - before.mtimeMs > 60000;
   if (!staleByPid && !staleByAge) return false;
   const after = await fs.stat(lockPath).catch(() => null);
   if (!after || after.ino !== before.ino) return false;
@@ -288,7 +301,10 @@ async function createSnapshotQueue(directory, options = {}) {
   async function transaction(operation, { shouldPruneRejected = false } = {}) {
     const deadline = Date.now() + 30000;
     const ownerPath = join(directory, `${randomUUID()}.owner`);
-    await fs.writeFile(ownerPath, String(process.pid), { flag: "wx", mode: 0o600 });
+    await fs.writeFile(ownerPath, String(process.pid), {
+      flag: "wx",
+      mode: 0o600,
+    });
     try {
       while (true) {
         try {
@@ -303,7 +319,11 @@ async function createSnapshotQueue(directory, options = {}) {
         }
       }
       try {
-        queue = await loadSnapshotQueue(directory, { ...options, priorityCache, shouldPruneRejected });
+        queue = await loadSnapshotQueue(directory, {
+          ...options,
+          priorityCache,
+          shouldPruneRejected,
+        });
         return await operation(queue);
       } finally {
         if (queue) {
@@ -379,8 +399,7 @@ async function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
       // 이전 작업 공간은 다시 선택될 때만 전송한다.
       const scope = scopeKey();
       const items = await (await open(scope)).pending(options);
-      for (const item of items)
-        if (item?.id) idToScope.set(item.id, scope);
+      for (const item of items) if (item?.id) idToScope.set(item.id, scope);
       return scope === scopeKey() ? items : [];
     },
     async acknowledge(ids) {

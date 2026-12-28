@@ -132,4 +132,3 @@ test("HTTP analysis caches the result and retains only business logs, not raw AI
   assert.ok(!JSON.stringify(requests).includes("print(1)"));
   assert.ok(!JSON.stringify(requests).includes("print(2)"));
 });
-

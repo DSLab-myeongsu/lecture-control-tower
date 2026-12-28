@@ -107,7 +107,10 @@ test("lecture names are exact folder names and log filters include legacy named 
       runId: first.run.id,
     });
     assert.equal(third.query(params).summary.connected, 1);
-    assert.equal([...third.exportJsonlChunks(params)].join("").trim().split("\n").length, 1);
+    assert.equal(
+      [...third.exportJsonlChunks(params)].join("").trim().split("\n").length,
+      1,
+    );
     assert.equal(
       second.query(
         new URLSearchParams({ lectureName: "AI_Agent", runId: "legacy-run" }),

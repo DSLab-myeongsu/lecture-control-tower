@@ -232,18 +232,47 @@ test("failed link does not block unrelated calls or prematurely acknowledge rest
 test("capture labels remain independent of support completion", () => {
   const run = { id: "run" };
   const store = createHelpRequestStore(null, run);
-  const student = { seatId: "seat-1", clientId: "student", telemetrySessionId: "session" };
+  const student = {
+    seatId: "seat-1",
+    clientId: "student",
+    telemetrySessionId: "session",
+  };
   const call = store.create(student, null, 1, null, true);
   // 라벨은 호출 상태와 별도의 revision을 사용한다.
-  const label = store.transition(call.id, "label", { errorType: "TypeError", captureNote: "비고" }, run.id, 0);
+  const label = store.transition(
+    call.id,
+    "label",
+    { errorType: "TypeError", captureNote: "비고" },
+    run.id,
+    0,
+  );
   assert.equal(label.status, 200);
   assert.equal(label.request.labelRevision, 1);
   assert.equal(label.request.revision, call.revision);
-  const started = store.transition(call.id, "start", {}, run.id, call.revision, () => true);
-  const completed = store.transition(call.id, "complete", {}, run.id, started.request.revision);
+  const started = store.transition(
+    call.id,
+    "start",
+    {},
+    run.id,
+    call.revision,
+    () => true,
+  );
+  const completed = store.transition(
+    call.id,
+    "complete",
+    {},
+    run.id,
+    started.request.revision,
+  );
   assert.equal(completed.request.errorType, "TypeError");
   assert.equal(completed.request.captureNote, "비고");
-  const edited = store.transition(call.id, "label", { errorType: "", captureNote: "수정" }, run.id, completed.request.labelRevision);
+  const edited = store.transition(
+    call.id,
+    "label",
+    { errorType: "", captureNote: "수정" },
+    run.id,
+    completed.request.labelRevision,
+  );
   assert.equal(edited.status, 200);
   assert.equal(edited.request.status, "completed");
   assert.equal(edited.request.revision, completed.request.revision);

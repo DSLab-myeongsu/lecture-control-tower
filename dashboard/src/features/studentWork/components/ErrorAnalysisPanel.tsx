@@ -405,8 +405,9 @@ export default function ErrorAnalysisPanel({
                   <span className="lct-ai-result-type">
                     <AlertCircle size={15} aria-hidden="true" />
                     {presentation.kind === "estimated"
-                      ? (ERROR_TYPE_LABELS[activeResult?.errorType ?? "unknown"] ??
-                        "미분류")
+                      ? (ERROR_TYPE_LABELS[
+                          activeResult?.errorType ?? "unknown"
+                        ] ?? "미분류")
                       : "원인 추정 불가"}
                   </span>
                   {activeResult?.analyzedAt &&

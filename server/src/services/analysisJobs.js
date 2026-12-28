@@ -9,7 +9,10 @@ export function validAnalysisJobId(jobId) {
 }
 
 // 작업과 HTTP 응답의 수명을 분리하고, 조회가 중단된 작업은 자동 취소한다.
-export function createAnalysisJobs({ now = Date.now, leaseMs = LEASE_MS } = {}) {
+export function createAnalysisJobs({
+  now = Date.now,
+  leaseMs = LEASE_MS,
+} = {}) {
   const jobs = new Map();
   function prune() {
     for (const [id, job] of jobs) {

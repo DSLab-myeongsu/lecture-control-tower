@@ -1,6 +1,7 @@
 // 진단 요청 시점의 전체 워크스페이스 파일 목록을 조회하고 각 파일의 전체 본문을 별도 수집한다.
 async function listWorkspaceFiles(student, agentTools, canSend, signal) {
-  if (!agentTools?.invoke) return { listed: false, files: [], searchLimited: false };
+  if (!agentTools?.invoke)
+    return { listed: false, files: [], searchLimited: false };
   const files = [];
   let searchLimited = false;
   let listed = false;
@@ -76,7 +77,10 @@ export async function captureDiagnosisSnapshot(
   const captured = structuredClone(snapshot);
   const existingSources = new Map(
     (snapshot.sources ?? [])
-      .filter((item) => item?.file && typeof item.content === "string" && !item.truncated)
+      .filter(
+        (item) =>
+          item?.file && typeof item.content === "string" && !item.truncated,
+      )
       .map((item) => [item.file, item]),
   );
   const existingNotebooks = new Map(
@@ -85,8 +89,11 @@ export async function captureDiagnosisSnapshot(
       .map((item) => [item.file, item]),
   );
 
-  const { listed, files: discoveredFiles, searchLimited } =
-    await listWorkspaceFiles(student, agentTools, canSend, signal);
+  const {
+    listed,
+    files: discoveredFiles,
+    searchLimited,
+  } = await listWorkspaceFiles(student, agentTools, canSend, signal);
 
   const allFiles = [
     ...new Set(listed ? discoveredFiles : fallbackSnapshotFiles(snapshot)),
@@ -252,11 +259,7 @@ export function saveDiagnosis(
   }
 }
 
-export async function loadDiagnosisEntry(
-  student,
-  id,
-  telemetryStore = null,
-) {
+export async function loadDiagnosisEntry(student, id, telemetryStore = null) {
   const entry = student?.diagnosisHistory?.get(id);
   if (!entry) return null;
   if (entry.snapshot !== null && !entry.snapshotOffloaded) {

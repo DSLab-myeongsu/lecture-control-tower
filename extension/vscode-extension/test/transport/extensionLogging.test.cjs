@@ -152,7 +152,11 @@ test("production mode filters debug logs and redacts sensitive fields in details
   extension.activate(context);
   await extension.deactivate();
   // 운영 모드(extensionMode=1)에서는 info 이상이 기록되고 민감 패턴은 노출되지 않아야 한다.
-  assert.ok(channelLines.some((line) => JSON.parse(line).event === "extension_activated"));
+  assert.ok(
+    channelLines.some(
+      (line) => JSON.parse(line).event === "extension_activated",
+    ),
+  );
   assert.ok(!channelLines.some((line) => JSON.parse(line).level === "debug"));
 });
 

@@ -269,7 +269,8 @@ async function transmit(iceServers) {
             peer.answer = connection.localDescription?.toJSON();
           } catch {
             connection.close();
-            if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
+            if (peers.get(viewer.viewerId) === peer)
+              peers.delete(viewer.viewerId);
             return;
           }
         }
@@ -322,7 +323,10 @@ async function transmit(iceServers) {
           viewers.slice(index, index + 4).map(connectViewer),
         );
       }
-      if (!finished && (pendingAnswers.length > 0 || pendingCandidateUpdates.length > 0)) {
+      if (
+        !finished &&
+        (pendingAnswers.length > 0 || pendingCandidateUpdates.length > 0)
+      ) {
         const signalPayload = {};
         if (pendingAnswers.length > 0) signalPayload.answers = pendingAnswers;
         if (pendingCandidateUpdates.length > 0) {

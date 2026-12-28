@@ -187,9 +187,15 @@
   cursor: not-allowed;
 }
 @container (max-width: 380px) {
-  .capture-label-fields { grid-template-columns: minmax(0, 1fr); }
-  .capture-label-actions { flex-wrap: wrap; }
-  .capture-label-actions small { flex-basis: 100%; }
+  .capture-label-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .capture-label-actions {
+    flex-wrap: wrap;
+  }
+  .capture-label-actions small {
+    flex-basis: 100%;
+  }
 }
 /* 좌석 상세 정보와 조교 호출 카드에서 동일한 라벨 레이아웃을 사용한다. */
 .capture-label-summary,

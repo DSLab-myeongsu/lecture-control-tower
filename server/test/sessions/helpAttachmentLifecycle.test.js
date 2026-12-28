@@ -75,7 +75,16 @@ function createHelpHarness(t, { runId = "run-test", root = null } = {}) {
     screenFrame: () => {},
   });
 
-  return { root: ownedRoot, run, runDirectory, attachments, helpRequests, seatId, clientId, handleAction };
+  return {
+    root: ownedRoot,
+    run,
+    runDirectory,
+    attachments,
+    helpRequests,
+    seatId,
+    clientId,
+    handleAction,
+  };
 }
 
 test("unlabeled help attachment is persisted and released from volatileBytes on complete", async (t) => {
@@ -92,7 +101,10 @@ test("unlabeled help attachment is persisted and released from volatileBytes on 
   assert.equal(createRes.status, 200);
   const reqId = createRes.data.request.id;
   assert.equal(attachments.stats().volatileBytes, JPEG.length);
-  assert.equal(existsSync(join(runDirectory, `attachments/help/${reqId}.jpg`)), false);
+  assert.equal(
+    existsSync(join(runDirectory, `attachments/help/${reqId}.jpg`)),
+    false,
+  );
 
   const startRes = await handleAction({
     role: "dashboard",
@@ -108,7 +120,10 @@ test("unlabeled help attachment is persisted and released from volatileBytes on 
   });
   assert.equal(completeRes.status, 200);
   assert.equal(attachments.stats().volatileBytes, 0);
-  assert.equal(existsSync(join(runDirectory, `attachments/help/${reqId}.jpg`)), true);
+  assert.equal(
+    existsSync(join(runDirectory, `attachments/help/${reqId}.jpg`)),
+    true,
+  );
   assert.equal(attachments.get(reqId), JPEG);
 
   // 두 번째 호출 완료 시 LRU 상한을 초과해도 volatileBytes는 0으로 유지되고 두 파일 모두 조회 가능

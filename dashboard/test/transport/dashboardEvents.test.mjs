@@ -102,7 +102,9 @@ test("socket failure falls back to HTTP polling and recovery stops polling with 
   const mutation = await dashboardMutation("ping", { seatId: "seat-1" });
   assert.equal(mutation.status, 200);
   assert.equal(
-    requests.some((r) => r.path === "/api/dashboard/ping" && r.method === "POST"),
+    requests.some(
+      (r) => r.path === "/api/dashboard/ping" && r.method === "POST",
+    ),
     true,
   );
 
@@ -490,7 +492,9 @@ test("general CRUD mutations use HTTP while realtime actions fall back to HTTP w
       this.close();
     }
   }
-  globalThis.window = { location: { href: "http://localhost:5173/dashboard/" } };
+  globalThis.window = {
+    location: { href: "http://localhost:5173/dashboard/" },
+  };
   globalThis.WebSocket = FakeSocket;
   globalThis.fetch = async (path, options) => {
     if (String(path).startsWith("/api/dashboard/snapshot")) {
@@ -523,9 +527,18 @@ test("general CRUD mutations use HTTP while realtime actions fall back to HTTP w
   });
 
   // 일반 등록·수정·삭제 요청은 WebSocket 연결 중에도 HTTP를 사용한다.
-  assert.equal((await dashboardMutation("seat-layout", { seats: [] })).status, 200);
-  assert.equal((await dashboardMutation("help-requests/start", { id: "h1" })).status, 200);
-  assert.equal((await dashboardMutation("questions/tags", { id: "q1", tags: [] })).status, 200);
+  assert.equal(
+    (await dashboardMutation("seat-layout", { seats: [] })).status,
+    200,
+  );
+  assert.equal(
+    (await dashboardMutation("help-requests/start", { id: "h1" })).status,
+    200,
+  );
+  assert.equal(
+    (await dashboardMutation("questions/tags", { id: "q1", tags: [] })).status,
+    200,
+  );
   assert.deepEqual(
     calls.map(({ transport, action }) => [transport, action]),
     [

@@ -67,8 +67,8 @@ uv가 미설치된 비대화형 환경에서는 [uv 공식 설치 안내](https:
 | `REPORT_SURVEY_DAYS`      | 1      | 며칠 전 설문까지 사용할지                                                                     |
 | `REPORT_DOWNLOAD_DAYS`    | 1      | 강의 후 설문을 낸 날부터 며칠 동안 추가 자료를 내려받을 수 있는지. 1이면 그날 자정까지입니다. |
 | `REPORT_SCREEN_PORT`      | 3939   | 팀 서버와 연결하는 포트                                                                       |
-| `REPORT_WRITE_MODEL`      | 자동   | 리포트 본문 작성에만 별도로 사용할 모델(비우면 `REPORT_LLM_MODEL` 사용)                        |
-| `REPORT_RETENTION_DAYS`   | 14     | 차단 이력·미완성 초안·조사 캐시 및 배포 PDF를 보존하는 기간(일)                                |
+| `REPORT_WRITE_MODEL`      | 자동   | 리포트 본문 작성에만 별도로 사용할 모델(비우면 `REPORT_LLM_MODEL` 사용)                       |
+| `REPORT_RETENTION_DAYS`   | 14     | 차단 이력·미완성 초안·조사 캐시 및 배포 PDF를 보존하는 기간(일)                               |
 | `REPORT_BROWSER_PATH`     | 자동   | PDF를 만드는 Chrome 또는 Edge의 위치                                                          |
 
 ## 폴더

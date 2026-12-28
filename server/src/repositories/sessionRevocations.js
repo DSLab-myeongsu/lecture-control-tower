@@ -10,7 +10,10 @@ function trimRevocationList(list) {
 }
 
 function syncRevocationSet(set, nextList, addedItems = []) {
-  if (nextList.length >= MAX_REVOCATION_ENTRIES || set.size + addedItems.length > MAX_REVOCATION_ENTRIES) {
+  if (
+    nextList.length >= MAX_REVOCATION_ENTRIES ||
+    set.size + addedItems.length > MAX_REVOCATION_ENTRIES
+  ) {
     set.clear();
     for (const item of nextList) set.add(item);
     return;
@@ -60,7 +63,10 @@ export function createSessionRevocationStore(
       ) {
         throw new Error("Invalid session revocation state");
       }
-      if (saved.lectureId === lectureId && saved.layoutGeneration === layoutGeneration) {
+      if (
+        saved.lectureId === lectureId &&
+        saved.layoutGeneration === layoutGeneration
+      ) {
         state.revokedClientHashes = [...new Set(saved.revokedClientHashes)];
         state.closedRegistrationHashes = [
           ...new Set(saved.closedRegistrationHashes ?? []),

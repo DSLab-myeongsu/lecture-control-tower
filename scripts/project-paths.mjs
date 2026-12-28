@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const projectRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -11,11 +12,12 @@ export const nodeComponents = [
 
 // npm의 JavaScript 진입점을 직접 실행하기 위한 경로 확인
 export function resolveReportVenvPython(reportDirectory) {
-  const candidates = process.platform === "win32"
-    ? ["Scripts/python.exe", "bin/python"]
-    : ["bin/python", "Scripts/python.exe"];
+  const candidates =
+    process.platform === "win32"
+      ? ["Scripts/python.exe", "bin/python"]
+      : ["bin/python", "Scripts/python.exe"];
   for (const relative of candidates) {
-    const full = `${reportDirectory}/.venv/${relative}`;
+    const full = join(reportDirectory, ".venv", relative);
     if (existsSync(full)) return full;
   }
   return null;

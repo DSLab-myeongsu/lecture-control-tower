@@ -105,8 +105,8 @@ export function setRealtimeHandlers(handlers = {}) {
 export function isRealtimeConnected(session) {
   return Boolean(
     session &&
-      socketKey === realtimeKey(session) &&
-      socket?.readyState === WebSocket.OPEN,
+    socketKey === realtimeKey(session) &&
+    socket?.readyState === WebSocket.OPEN,
   );
 }
 function resetRetry(key) {

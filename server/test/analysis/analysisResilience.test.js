@@ -28,11 +28,20 @@ const eventSnapshot = {
   ],
 };
 
-function mockResponse(model, content, { status = 200, finishReason = "stop" } = {}) {
+function mockResponse(
+  model,
+  content,
+  { status = 200, finishReason = "stop" } = {},
+) {
   return new Response(
     JSON.stringify({
       model,
-      choices: [{ finish_reason: finishReason, message: { role: "assistant", content } }],
+      choices: [
+        {
+          finish_reason: finishReason,
+          message: { role: "assistant", content },
+        },
+      ],
       usage: { prompt_tokens: 100 },
     }),
     { status, headers: { "Content-Type": "application/json" } },
@@ -91,18 +100,31 @@ test("semantic_rejected 결과는 재분석 후 2차 검증 실패 시에도 보
   });
 
   const result = await analyzer.analyze(
-    { id: "snap-1", trigger: "diagnostic_error", capturedAt: eventSnapshot.capturedAt },
+    {
+      id: "snap-1",
+      trigger: "diagnostic_error",
+      capturedAt: eventSnapshot.capturedAt,
+    },
     {
       eventSnapshot,
-      invokeTool: async () => ({ ok: true, data: { file: "app.py", content: "return x" } }),
+      invokeTool: async () => ({
+        ok: true,
+        data: { file: "app.py", content: "return x" },
+      }),
     },
   );
 
   assert.equal(result.validationStatus, "semantic_rejected");
   assert.equal(result.errorType, "reference");
-  assert.equal(result.estimatedCause, "변수 x가 선언되지 않은 상태에서 참조되었습니다.");
+  assert.equal(
+    result.estimatedCause,
+    "변수 x가 선언되지 않은 상태에서 참조되었습니다.",
+  );
   assert.equal(result.solution, "변수 x를 먼저 정의하세요.");
-  assert.equal(result.reasoning, "검증 모델이 해당 분석 결과를 승인하지 않았습니다.");
+  assert.equal(
+    result.reasoning,
+    "검증 모델이 해당 분석 결과를 승인하지 않았습니다.",
+  );
 });
 
 test("검증 모델 요청에는 분석용 reasoningEffort가 전파되지 않고 trigger 맥락이 포함된다", async () => {
@@ -126,12 +148,19 @@ test("검증 모델 요청에는 분석용 reasoningEffort가 전파되지 않�
           }),
         );
       }
-      return mockResponse("anthropic/claude-4-sonnet", JSON.stringify({ supported: true }));
+      return mockResponse(
+        "anthropic/claude-4-sonnet",
+        JSON.stringify({ supported: true }),
+      );
     },
   });
 
   const result = await analyzer.analyze(
-    { id: "snap-2", trigger: "diagnostic_error", capturedAt: eventSnapshot.capturedAt },
+    {
+      id: "snap-2",
+      trigger: "diagnostic_error",
+      capturedAt: eventSnapshot.capturedAt,
+    },
     {
       eventSnapshot,
       invokeTool: async () => ({ ok: true, data: {} }),
@@ -188,14 +217,24 @@ test("재분석 후 모델이 명시적으로 estimatedCause: null을 반환하�
   });
 
   const result = await analyzer.analyze(
-    { id: "snap-3", trigger: "diagnostic_error", capturedAt: eventSnapshot.capturedAt },
+    {
+      id: "snap-3",
+      trigger: "diagnostic_error",
+      capturedAt: eventSnapshot.capturedAt,
+    },
     {
       eventSnapshot,
-      invokeTool: async () => ({ ok: true, data: { file: "app.py", content: "return x" } }),
+      invokeTool: async () => ({
+        ok: true,
+        data: { file: "app.py", content: "return x" },
+      }),
     },
   );
 
   assert.equal(result.validationStatus, "insufficient");
   assert.equal(result.estimatedCause, null);
-  assert.equal(result.reasoning, "현재 수강생의 실습 상황을 다시 확인해 주세요.");
+  assert.equal(
+    result.reasoning,
+    "현재 수강생의 실습 상황을 다시 확인해 주세요.",
+  );
 });

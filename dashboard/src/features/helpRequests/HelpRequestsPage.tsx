@@ -1,4 +1,7 @@
-import { CaptureLabelSummary, StudentAttachment } from "../../shared/components/StudentAttachment";
+import {
+  CaptureLabelSummary,
+  StudentAttachment,
+} from "../../shared/components/StudentAttachment";
 import { HelpCaptureStatus } from "../../shared/components/HelpCaptureStatus";
 import {
   Bell,
@@ -77,7 +80,9 @@ export default function HelpRequestsPage({
   useEffect(() => {
     if (connectionStatus !== "connected" || !serverRunId) return;
     const controller = new AbortController();
-    fetch("/api/dashboard/help-requests/runs", { signal: dashboardReadSignal(controller.signal) })
+    fetch("/api/dashboard/help-requests/runs", {
+      signal: dashboardReadSignal(controller.signal),
+    })
       .then(async (response) => {
         if (!response.ok) throw new Error("실행 목록을 불러올 수 없습니다.");
         return response.json();
@@ -351,7 +356,6 @@ export default function HelpRequestsPage({
                       />
                     )}
                   </div>
-
                 </div>
               </div>
               <span className={`lct-request-status ${request.status}`}>
@@ -442,8 +446,14 @@ export default function HelpRequestsPage({
                 </div>
               )}
             </dl>
-            {!isArchive && request.attached && request.status !== "cancelled" ? (
-              <StudentAttachment id={request.id} request={request} runId={serverRun?.id} />
+            {!isArchive &&
+            request.attached &&
+            request.status !== "cancelled" ? (
+              <StudentAttachment
+                id={request.id}
+                request={request}
+                runId={serverRun?.id}
+              />
             ) : (
               <CaptureLabelSummary request={request} />
             )}

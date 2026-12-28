@@ -150,7 +150,13 @@ export default function SeatDetailPanel({
           </dd>
         </div>
       </dl>
-      {helpRequest?.attached && <StudentAttachment id={helpRequest.id} request={helpRequest} runId={serverRunId} />}
+      {helpRequest?.attached && (
+        <StudentAttachment
+          id={helpRequest.id}
+          request={helpRequest}
+          runId={serverRunId}
+        />
+      )}
       {!isOnline && helpRequest && (
         <HelpRequestActions
           key={helpRequest.id}

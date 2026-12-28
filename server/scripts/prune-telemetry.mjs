@@ -10,12 +10,12 @@ const runtimeLogFile = /^runtime(?:\.\d{6})?\.jsonl$/i;
 const reportRuntimeArchiveFile = /^report-runtime\.\d{6}\.jsonl$/i;
 
 async function runtimeLogFiles(runRootDirectory) {
-  const entries = await readdir(runRootDirectory, { withFileTypes: true }).catch(
-    (error) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    },
-  );
+  const entries = await readdir(runRootDirectory, {
+    withFileTypes: true,
+  }).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
   const files = [];
   for (const entry of entries) {
     if (!entry.isFile() || !runtimeLogFile.test(entry.name)) continue;
@@ -140,9 +140,7 @@ export async function planTelemetryPrune(
         )?.isDirectory(),
       );
     const extraLogs =
-      nested && includeRuntimeLogs
-        ? await runtimeLogFiles(join(root, id))
-        : [];
+      nested && includeRuntimeLogs ? await runtimeLogFiles(join(root, id)) : [];
     const attachmentsDirectory = join(root, id, "attachments");
     const hasAttachments =
       nested &&
@@ -173,7 +171,9 @@ export async function planTelemetryPrune(
           /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z_/,
         );
         startedAt = isoMatch
-          ? Date.parse(`${isoMatch[1]}:${isoMatch[2]}:${isoMatch[3]}.${isoMatch[4]}Z`)
+          ? Date.parse(
+              `${isoMatch[1]}:${isoMatch[2]}:${isoMatch[3]}.${isoMatch[4]}Z`,
+            )
           : NaN;
         if (!Number.isFinite(startedAt))
           throw Error("Invalid runtime-log-only run metadata");
@@ -307,9 +307,9 @@ if (
         effectiveRetentionDays !== undefined
           ? Date.now() - effectiveRetentionDays * 24 * 60 * 60 * 1000
           : null;
-      const entries = await readdir(reportLogDir, { withFileTypes: true }).catch(
-        () => [],
-      );
+      const entries = await readdir(reportLogDir, {
+        withFileTypes: true,
+      }).catch(() => []);
       const archives = [];
       for (const entry of entries) {
         if (!entry.isFile() || !reportRuntimeArchiveFile.test(entry.name))
@@ -327,10 +327,12 @@ if (
       }
       archives.sort(
         (first, second) =>
-          first.mtimeMs - second.mtimeMs || first.name.localeCompare(second.name),
+          first.mtimeMs - second.mtimeMs ||
+          first.name.localeCompare(second.name),
       );
       let combinedRemaining =
-        plan.remainingBytes + archives.reduce((sum, item) => sum + item.bytes, 0);
+        plan.remainingBytes +
+        archives.reduce((sum, item) => sum + item.bytes, 0);
       for (const archive of archives) {
         const expired = cutoffMs !== null && archive.mtimeMs < cutoffMs;
         const overQuota =
@@ -353,9 +355,7 @@ if (
       for (const run of plan.remove) {
         if (run.hasTelemetry !== false) {
           await rm(
-            nested
-              ? join(root, run.id, "telemetry")
-              : join(root, run.id),
+            nested ? join(root, run.id, "telemetry") : join(root, run.id),
             { recursive: true, force: true },
           );
         }

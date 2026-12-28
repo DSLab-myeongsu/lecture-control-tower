@@ -57,7 +57,10 @@ function sanitizeFields(fields) {
     const type = typeof value;
     if (type !== "string" && type !== "number" && type !== "boolean") continue;
     if (type === "string" && value.length === 0) continue;
-    result[key] = type === "string" ? redactMessageSecrets(value).slice(0, MAX_STRING_LENGTH) : value;
+    result[key] =
+      type === "string"
+        ? redactMessageSecrets(value).slice(0, MAX_STRING_LENGTH)
+        : value;
   }
   return result;
 }
@@ -296,7 +299,6 @@ export function createConsoleLogSink({
   };
 }
 
-
 const FILE_REPEATABLE_HTTP_STATUS = new Set([401, 403, 404]);
 const MAX_FILE_REPEAT_KEYS = 256;
 
@@ -397,13 +399,13 @@ export function createRuntimeLogger({
         try {
           write(fileEntry);
         } catch (error) {
-        emit({
-          timestamp: new Date().toISOString(),
-          level: "error",
-          event: "runtime_log_write_failed",
-          runId,
-          code: error.code ?? "unknown",
-        });
+          emit({
+            timestamp: new Date().toISOString(),
+            level: "error",
+            event: "runtime_log_write_failed",
+            runId,
+            code: error.code ?? "unknown",
+          });
         }
       }
     }
@@ -422,7 +424,9 @@ export function createRuntimeLogger({
       const diagnosticFields = {
         method: request.method,
         ...(endpoint &&
-        (/^\/(?:api|surveys|survey-admin|dashboard|dashboard-login|handouts)(?:\/|$)/.test(endpoint) ||
+        (/^\/(?:api|surveys|survey-admin|dashboard|dashboard-login|handouts)(?:\/|$)/.test(
+          endpoint,
+        ) ||
           endpoint === "/")
           ? { endpoint }
           : {}),

@@ -93,7 +93,8 @@ export function mergeWorkFiles(
   if (scope !== previousScope) next = { ...next, [workspaceScope]: scope };
   const oldMembership = cache[projectMembership];
   // 구조 정보가 없는 이벤트에서는 기존 경로 인덱스를 재사용한다.
-  let members: ReadonlyMap<string, string> = oldMembership?.files ?? new Map<string, string>();
+  let members: ReadonlyMap<string, string> =
+    oldMembership?.files ?? new Map<string, string>();
   let mutableMembers: Map<string, string> | undefined;
   function editMembers() {
     if (!mutableMembers) members = mutableMembers = new Map(members);
@@ -186,14 +187,11 @@ export function mergeWorkFiles(
   // 삭제 또는 이름 변경된 폴더의 하위 파일만 제거하고 나머지 조회 내용은 유지한다.
   if (removals.length) {
     for (const [file, entry] of Object.entries(next)) {
-    if (
-      latestPathRemovalAt(removalIndex, file) >= entry.observedAt
-    ) {
-      if (next === cache) next = { ...cache };
-      delete next[file];
+      if (latestPathRemovalAt(removalIndex, file) >= entry.observedAt) {
+        if (next === cache) next = { ...cache };
+        delete next[file];
+      }
     }
-  }
-
   }
 
   // 한 스냅샷의 파일 변경은 하나의 복사본에 반영한다.
@@ -214,8 +212,7 @@ export function mergeWorkFiles(
     const removedAt = latestRemovalAt(next, file);
     if (
       removedAt > snapshot.capturedAt ||
-      (removedAt === snapshot.capturedAt &&
-        !listedProjectFiles.has(file))
+      (removedAt === snapshot.capturedAt && !listedProjectFiles.has(file))
     )
       return;
     const previous = findEntry(next, file);
@@ -398,7 +395,14 @@ function prepareWorkFile(
     return undefined;
   if (previous?.full && !previous.refresh && !previous.stale) return undefined;
   // 이미 완전한 미리보기는 최초 전체 조회에 포함하되 다시 전송하지 않는다.
-  if (previous?.source && !previous.source.truncated && previous.source.startLine === 1 && !previous.stale && !previous.refresh && !/\.ipynb$/i.test(file))
+  if (
+    previous?.source &&
+    !previous.source.truncated &&
+    previous.source.startLine === 1 &&
+    !previous.stale &&
+    !previous.refresh &&
+    !/\.ipynb$/i.test(file)
+  )
     return { ...previous, requested: true, full: true, refresh: false };
   const origin = snapshot.projectFileOrigins;
   const authorizationSnapshotId = listedInCurrentEvidence
@@ -428,8 +432,11 @@ export function requestWorkFile(
   file: string,
   snapshot: WorkSnapshot,
 ): WorkFileCache {
-  const entry = prepareWorkFile(cache, file, snapshot, (path) =>
-    snapshot.projectFiles?.includes(path) ?? false,
+  const entry = prepareWorkFile(
+    cache,
+    file,
+    snapshot,
+    (path) => snapshot.projectFiles?.includes(path) ?? false,
   );
   return entry ? { ...cache, [file]: entry } : cache;
 }
@@ -443,7 +450,9 @@ export function requestProjectFiles(
   let next = cache;
   for (const file of projectFiles) {
     if (findEntry(next, file)?.requested) continue;
-    const entry = prepareWorkFile(next, file, snapshot, (path) => projectFiles.has(path));
+    const entry = prepareWorkFile(next, file, snapshot, (path) =>
+      projectFiles.has(path),
+    );
     if (!entry) continue;
     if (next === cache) next = { ...cache };
     Object.defineProperty(next, file, {
@@ -470,16 +479,28 @@ export function completeWorkFiles(
   for (const { request, result } of completions) {
     const current = findEntry(next, request.file);
     // 이전 버전의 응답은 현재 파일을 덮어쓰지 않는다.
-    if (!current?.refresh || current.snapshotId !== request.snapshotId ||
-        current.previewVersion !== request.previewVersion) continue;
+    if (
+      !current?.refresh ||
+      current.snapshotId !== request.snapshotId ||
+      current.previewVersion !== request.previewVersion
+    )
+      continue;
     if (next === cache) next = { ...cache };
     Object.defineProperty(next, request.file, {
       value: {
-        ...current, ...result, full: true, stale: false, refresh: false,
-        previewVersion: result.source?.contentVersion ??
-          result.notebook?.contentVersion ?? request.previewVersion,
+        ...current,
+        ...result,
+        full: true,
+        stale: false,
+        refresh: false,
+        previewVersion:
+          result.source?.contentVersion ??
+          result.notebook?.contentVersion ??
+          request.previewVersion,
       },
-      enumerable: true, configurable: true, writable: true,
+      enumerable: true,
+      configurable: true,
+      writable: true,
     });
   }
   return next;

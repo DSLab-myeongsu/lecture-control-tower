@@ -337,7 +337,8 @@ export function createRealtimeSockets({
             });
           } catch (error) {
             log("error", "realtime_action_failed", {
-              action: typeof message.action === "string" ? message.action : "unknown",
+              action:
+                typeof message.action === "string" ? message.action : "unknown",
               errorType: error?.name ?? "Error",
               code: error?.code ?? "unknown",
             });

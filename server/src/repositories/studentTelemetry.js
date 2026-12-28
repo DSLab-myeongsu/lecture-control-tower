@@ -260,7 +260,9 @@ export function createTelemetryStore(root, run, { nested = false } = {}) {
   }
   async function loadDiagnosisSnapshot(student, id) {
     try {
-      return JSON.parse(await readFile(diagnosisSnapshotPath(student, id), "utf8"));
+      return JSON.parse(
+        await readFile(diagnosisSnapshotPath(student, id), "utf8"),
+      );
     } catch (error) {
       if (error.code === "ENOENT") return null;
       throw error;
@@ -693,13 +695,15 @@ function normalizeDashboardSnapshot(input) {
     removedPaths: paths(input.removedPaths, Infinity, safePath),
     ...(Array.isArray(input.pathRemovals)
       ? {
-          pathRemovals: limited(input.pathRemovals, Infinity).flatMap((item) => {
-            const path = safePath(item.path),
-              removedAt = time(item.removedAt);
-            return path && removedAt && removedAt <= time(input.capturedAt)
-              ? [{ path, removedAt }]
-              : [];
-          }),
+          pathRemovals: limited(input.pathRemovals, Infinity).flatMap(
+            (item) => {
+              const path = safePath(item.path),
+                removedAt = time(item.removedAt);
+              return path && removedAt && removedAt <= time(input.capturedAt)
+                ? [{ path, removedAt }]
+                : [];
+            },
+          ),
         }
       : {}),
     ...(occurrenceId(input.collectorGenerationId)

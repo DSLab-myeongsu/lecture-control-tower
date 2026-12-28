@@ -118,9 +118,15 @@ test("empty folders remain independent tree nodes even with no files", async () 
 });
 
 test("large trees preserve unique files, empty folders and sorted siblings", () => {
-  const files = Array.from({ length: 3000 }, (_, index) => `src/file-${index}.js`);
+  const files = Array.from(
+    { length: 3000 },
+    (_, index) => `src/file-${index}.js`,
+  );
   const tree = buildFileTree([...files, files[0]], ["empty", "src"]);
-  assert.deepEqual(tree.map((node) => node.name), ["empty", "src"]);
+  assert.deepEqual(
+    tree.map((node) => node.name),
+    ["empty", "src"],
+  );
   assert.equal(tree[0].children.length, 0);
   assert.equal(tree[1].children.length, files.length);
   assert.equal(tree[1].children[0].path, "src/file-0.js");

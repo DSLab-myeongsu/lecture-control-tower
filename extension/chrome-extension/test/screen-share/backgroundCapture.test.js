@@ -104,8 +104,14 @@ for (const seatId of ["online-1", "seat-1"]) {
         assert.equal(listener(message, sender, resolve), true);
       });
     assert.equal((await dispatch({ type: "capture" })).result.image, image);
-    assert.equal((await dispatch({ type: "read-capture" })).result.image, image);
-    assert.equal((await dispatch({ type: "read-capture" })).result.image, image);
+    assert.equal(
+      (await dispatch({ type: "read-capture" })).result.image,
+      image,
+    );
+    assert.equal(
+      (await dispatch({ type: "read-capture" })).result.image,
+      image,
+    );
     const question = { type: "question", kind: "question", text: "", image };
     assert.equal((await dispatch(question)).ok, false);
     assert.equal(values.capture, image);

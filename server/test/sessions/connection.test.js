@@ -694,7 +694,9 @@ test(
     assert.equal(first.items.length, 15);
     assert.equal(first.totalPages, 2);
     // 제거된 검색 조건은 현재 실행의 조회 결과에 영향을 주지 않는다.
-    const ignoredSearch = await getLogs("page=1&pageSize=15&search=nonexistent");
+    const ignoredSearch = await getLogs(
+      "page=1&pageSize=15&search=nonexistent",
+    );
     assert.deepEqual(ignoredSearch.items, first.items);
     assert.deepEqual(ignoredSearch.summary, first.summary);
     assert.equal((await getLogs("page=2&pageSize=15")).items.length, 6);

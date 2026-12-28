@@ -44,10 +44,12 @@ test("onsite and online questions are separate from help and scoped to the origi
   });
   assert.equal(onsiteQuestion.status, 200);
   assert.equal(
-    (await post("dashboard/questions/answer", {
-      id: onsiteQuestion.data.question.id,
-      text: "현장 답변",
-    })).status,
+    (
+      await post("dashboard/questions/answer", {
+        id: onsiteQuestion.data.question.id,
+        text: "현장 답변",
+      })
+    ).status,
     200,
   );
   assert.equal(

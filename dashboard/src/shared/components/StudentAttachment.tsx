@@ -7,8 +7,18 @@ export function CaptureLabelSummary({ request }: { request: HelpRequest }) {
   if (!request.errorType && !request.captureNote) return null;
   return (
     <dl className="capture-label-summary">
-      {request.errorType && <div><dt>오류 유형</dt><dd>{request.errorType}</dd></div>}
-      {request.captureNote && <div><dt>비고</dt><dd>{request.captureNote}</dd></div>}
+      {request.errorType && (
+        <div>
+          <dt>오류 유형</dt>
+          <dd>{request.errorType}</dd>
+        </div>
+      )}
+      {request.captureNote && (
+        <div>
+          <dt>비고</dt>
+          <dd>{request.captureNote}</dd>
+        </div>
+      )}
     </dl>
   );
 }
@@ -28,10 +38,13 @@ export function StudentAttachment({
 }) {
   const box = useRef<HTMLDialogElement>(null);
   const openController = useRef<AbortController | null>(null);
-  useEffect(() => () => {
-    openController.current?.abort();
-    openController.current = null;
-  }, []);
+  useEffect(
+    () => () => {
+      openController.current?.abort();
+      openController.current = null;
+    },
+    [],
+  );
   const [image, setImage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -44,13 +57,21 @@ export function StudentAttachment({
     setSaving(true);
     setLabelError("");
     try {
-      const result = await dashboardMutation<{ request: HelpRequest }>("help-requests/label", { id, runId, expectedRevision: revision, errorType, captureNote });
-      if (result.status !== 200) throw Error(result.data.error || "라벨을 저장할 수 없습니다.");
+      const result = await dashboardMutation<{ request: HelpRequest }>(
+        "help-requests/label",
+        { id, runId, expectedRevision: revision, errorType, captureNote },
+      );
+      if (result.status !== 200)
+        throw Error(result.data.error || "라벨을 저장할 수 없습니다.");
       setRevision(result.data.request.labelRevision ?? 0);
       box.current?.close();
     } catch (error) {
-      setLabelError(error instanceof Error ? error.message : "라벨을 저장할 수 없습니다.");
-    } finally { setSaving(false); }
+      setLabelError(
+        error instanceof Error ? error.message : "라벨을 저장할 수 없습니다.",
+      );
+    } finally {
+      setSaving(false);
+    }
   }
   async function open() {
     openController.current?.abort();
@@ -103,23 +124,42 @@ export function StudentAttachment({
             닫기
           </button>
         </header>
-        <div className={`capture-preview-layout${request ? " has-label-form" : ""}`}>
+        <div
+          className={`capture-preview-layout${request ? " has-label-form" : ""}`}
+        >
           {image && <img src={image} alt="수강생이 보낸 화면" />}
           {request && (
-            <form className="capture-label-form" onSubmit={(event) => { event.preventDefault(); void saveLabel(); }}>
+            <form
+              className="capture-label-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveLabel();
+              }}
+            >
               <div className="capture-label-fields">
                 <label>
                   <span>오류 유형</span>
-                  <input value={errorType} maxLength={300} onChange={(event) => setErrorType(event.target.value)} />
+                  <input
+                    value={errorType}
+                    maxLength={300}
+                    onChange={(event) => setErrorType(event.target.value)}
+                  />
                 </label>
                 <label>
                   <span>비고</span>
-                  <textarea rows={2} value={captureNote} maxLength={1000} onChange={(event) => setCaptureNote(event.target.value)} />
+                  <textarea
+                    rows={2}
+                    value={captureNote}
+                    maxLength={1000}
+                    onChange={(event) => setCaptureNote(event.target.value)}
+                  />
                 </label>
               </div>
               <div className="capture-label-actions">
                 {labelError && <small role="alert">{labelError}</small>}
-                <button type="submit" disabled={saving}>{saving ? "저장 중" : "라벨 저장"}</button>
+                <button type="submit" disabled={saving}>
+                  {saving ? "저장 중" : "라벨 저장"}
+                </button>
               </div>
             </form>
           )}

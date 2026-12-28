@@ -122,7 +122,8 @@ function pruneLogFilesSync(
     );
     for (const name of remaining) {
       try {
-        if (statSync(join(directory, name)).mtimeMs < cutoff) toRemove.add(name);
+        if (statSync(join(directory, name)).mtimeMs < cutoff)
+          toRemove.add(name);
       } catch {
         /* 개별 파일 stat 실패는 무시한다. */
       }
@@ -201,7 +202,10 @@ function resolveExtensionLogLevel(isDevelopmentHost) {
 
 function log(level, event, error, details = {}) {
   const normalizedLevel = Object.hasOwn(LOG_LEVELS, level) ? level : "info";
-  if (LOG_LEVELS[normalizedLevel] < (LOG_LEVELS[activeLogLevel] ?? LOG_LEVELS.info))
+  if (
+    LOG_LEVELS[normalizedLevel] <
+    (LOG_LEVELS[activeLogLevel] ?? LOG_LEVELS.info)
+  )
     return;
   const safeDetails =
     details && typeof details === "object" && !Array.isArray(details)
@@ -252,7 +256,9 @@ function flushLog() {
   // 디스크 쓰기와 로테이션이 저장과 커널 이벤트를 동기적으로 막지 않도록 JSONL로 배치 추가한다.
   logWriteQueue = logWriteQueue.then(async () => {
     const fs = require("node:fs/promises");
-    const serialized = batch.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+    const serialized = batch
+      .map((entry) => `${JSON.stringify(entry)}\n`)
+      .join("");
     const byteLength = Buffer.byteLength(serialized, "utf8");
     try {
       if (
@@ -1766,7 +1772,9 @@ function activate(context) {
 const PENDING_LAUNCH_IDLE_POLL_MS = 750;
 const PENDING_LAUNCH_CONNECTED_POLL_MS = 5_000;
 
-function takePendingLaunch(projectRoot = readLocalServerRuntime?.()?.projectRoot) {
+function takePendingLaunch(
+  projectRoot = readLocalServerRuntime?.()?.projectRoot,
+) {
   const folders = vscode.workspace.workspaceFolders;
   return (
     takeDevelopmentLaunch(folders) ??

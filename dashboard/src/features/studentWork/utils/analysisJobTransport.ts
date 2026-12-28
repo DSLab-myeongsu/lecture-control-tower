@@ -95,7 +95,10 @@ export async function runAnalysisJob(payload: object, signal: AbortSignal) {
         failures ? RECOVERY_WINDOW_MS - (Date.now() - lastContact) : Infinity,
       );
       const delay = failures
-        ? Math.max(retryAfter, retryInterval(1000, Math.min(failures, 3), Math.random, 8000))
+        ? Math.max(
+            retryAfter,
+            retryInterval(1000, Math.min(failures, 3), Math.random, 8000),
+          )
         : 1000;
       // 서버의 조회 lease보다 먼저 복구 또는 취소를 결정한다.
       if (remaining <= 0 || (failures && delay >= remaining))
