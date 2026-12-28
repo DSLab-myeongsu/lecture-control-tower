@@ -4,12 +4,13 @@
   },
   "scripts": {
     "setup": "node scripts/setup.mjs",
-    "dev": "node scripts/start.mjs --dev",
-    "start": "node scripts/start.mjs",
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev.mjs",
+    "start": "node --use-system-ca scripts/start.mjs",
     "format": "node scripts/format.mjs",
     "test": "node scripts/run-tests.mjs"
   },
-  "version": "0.0.1",
+  "version": "1.0.0",
   "dependencies": {
     "cross-spawn": "^7.1.2"
   }

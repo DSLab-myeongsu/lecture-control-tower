@@ -13,7 +13,7 @@ export interface AnalysisResult {
   validationStatus?: string;
 }
 
-export interface BudgetWarning {
+interface BudgetWarning {
   code: "AI_INPUT_TOKEN_LIMIT_EXCEEDED";
   inputTokens: number;
   maxInputTokens: number;
@@ -34,7 +34,7 @@ export interface BudgetWarning {
   confirmationToken: string;
 }
 
-export interface AnalysisJobState {
+interface AnalysisJobState {
   result: AnalysisResult | null;
   action: "run" | "read" | null;
   error: string;
@@ -55,8 +55,19 @@ const EMPTY_STATE: AnalysisJobState = Object.freeze({
   warning: null,
 });
 
+const MAX_ANALYSIS_JOB_ENTRIES = 100;
 const entries = new Map<string, AnalysisJobEntry>();
 const listeners = new Map<string, Set<() => void>>();
+
+function pruneIdleEntries() {
+  if (entries.size <= MAX_ANALYSIS_JOB_ENTRIES) return;
+  for (const [key, entry] of entries) {
+    if (entries.size <= MAX_ANALYSIS_JOB_ENTRIES) break;
+    if (entry.controller || entry.pendingToken || listeners.get(key)?.size) continue;
+    entries.delete(key);
+    snapshotCache.delete(key);
+  }
+}
 
 function jobKey(seatId: string, snapshotId: string) {
   return `${seatId}\0${snapshotId}`;
@@ -75,6 +86,7 @@ function getOrCreateEntry(key: string): AnalysisJobEntry {
       pendingToken: null,
     };
     entries.set(key, entry);
+    pruneIdleEntries();
   }
   return entry;
 }
@@ -138,6 +150,7 @@ function discardPendingApproval(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ seatId, snapshotId, confirmationToken }),
+    redirect: "error",
     keepalive: true,
   }).catch(() => {});
 }
@@ -193,7 +206,7 @@ export function clearAnalysisJobOnRevokedConsent(
   emit(key);
 }
 
-export interface StartAnalysisOptions {
+interface StartAnalysisOptions {
   seatId: string;
   snapshotId: string;
   action: "run" | "read";
@@ -230,6 +243,7 @@ export async function startAnalysisJob({
             `${endpoint}?${new URLSearchParams({ seatId, snapshotId })}`,
             {
               cache: "no-store",
+              redirect: "error",
               signal: AbortSignal.any([
                 controller.signal,
                 AbortSignal.timeout(10_000),
@@ -237,7 +251,7 @@ export async function startAnalysisJob({
             },
           ).then(async (response) => ({
             response,
-            data: await response.json(),
+            data: await response.json().catch(() => null),
           }))
         : await runAnalysisJob(
             { seatId, snapshotId, confirmationToken, refresh },
@@ -248,14 +262,14 @@ export async function startAnalysisJob({
 
     if (
       response.status === 409 &&
-      data.code === "AI_INPUT_TOKEN_LIMIT_EXCEEDED"
+      data?.code === "AI_INPUT_TOKEN_LIMIT_EXCEEDED"
     ) {
       entry.pendingToken = data.confirmationToken;
       entry.warning = data;
       return;
     }
-    if (!response.ok) throw new Error(data.error || "AI 분석 실패");
-    if (data.snapshotId !== snapshotId)
+    if (!response.ok) throw new Error(data?.error || "AI 분석 실패");
+    if (!data || data.snapshotId !== snapshotId)
       throw new Error("분석 대상이 변경되었습니다.");
     entry.result = data;
   } catch (error) {

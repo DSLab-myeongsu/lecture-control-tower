@@ -4,7 +4,6 @@ import {
   compactVacatedSeatLines,
   getAreaExpansionPositions,
   maintainOnlineAisle,
-  getAddedLinePositions,
   getExpandedGridSize,
   getSeatGridView,
   numberSeats,
@@ -50,11 +49,10 @@ test("deleting a column retains the expansion cell and allows adding it back", (
     plan.seatPositions.map((seat) => seat.column),
     [1, 0, 1],
   );
-  const newPositions = getAddedLinePositions(
-    "column",
-    plan.gridRows,
-    plan.gridColumns,
-  );
+  const newPositions = Array.from({ length: plan.gridRows - 1 }, (_, row) => ({
+    row,
+    column: plan.gridColumns - 1,
+  }));
   assert.ok(newPositions.every((seat) => seat.column === 2));
   assert.deepEqual(
     getExpandedGridSize(newPositions, plan.gridRows, plan.gridColumns),

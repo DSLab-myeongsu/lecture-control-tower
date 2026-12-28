@@ -1,4 +1,5 @@
 import { dashboardEvents } from "../../../shared/dashboardEvents";
+import { dashboardReadSignal } from "../../../shared/dashboardReadTimeout";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CSSProperties,
@@ -50,7 +51,10 @@ import {
 } from "lucide-react";
 import { parseSavedNotebook } from "../utils/savedNotebook";
 import MarkdownContent from "./MarkdownContent";
-import { getAnalysisPresentation } from "../utils/analysisPresentation";
+import {
+  ERROR_TYPE_LABELS,
+  getAnalysisPresentation,
+} from "../utils/analysisPresentation";
 import ErrorAnalysisPanel from "./ErrorAnalysisPanel";
 import type {
   WorkSnapshot,
@@ -761,15 +765,17 @@ function ProjectPanel({
 
 function NotebookOutput({ item }: { item: NotebookOutputItem }) {
   // 노트북에서 반환된 HTML·JavaScript·SVG는 실행하지 않는다.
+  const normalizedBase64 =
+    item.encoding === "base64" ? item.data.replace(/\s+/g, "") : "";
   if (
-    item.encoding === "base64" &&
+    normalizedBase64 &&
     /^image\/(png|jpeg|gif|webp)$/.test(item.mime) &&
-    /^[A-Za-z0-9+/=]+$/.test(item.data)
+    /^[A-Za-z0-9+/=]+$/.test(normalizedBase64)
   )
     return (
       <img
         className="lct-notebook-image"
-        src={`data:${item.mime};base64,${item.data}`}
+        src={`data:${item.mime};base64,${normalizedBase64}`}
         alt="셀 실행 결과"
       />
     );
@@ -1146,6 +1152,8 @@ export default function StudentWorkPanel({
   const observedSession = useRef<string | null>(null);
   const observedWorkspaceRevision = useRef<number | undefined>(undefined);
   const observedSyncCursor = useRef<number | null>(null);
+  const refreshWorkRef = useRef<(() => void) | null>(null);
+  const editorStateRef = useRef({ seatId, awaitingEditor, awaitingWork });
 
   const [aiAccess, setAiAccess] = useState({
     loaded: false,
@@ -1162,6 +1170,7 @@ export default function StudentWorkPanel({
   useEffect(() => {
     if (!connected) return;
     let disposed = false;
+    let accessDenied = false;
     let refreshing = false;
     let refreshAgain = false;
     const controller = new AbortController();
@@ -1171,7 +1180,7 @@ export default function StudentWorkPanel({
     let hasSnapshots = false;
 
     async function refresh() {
-      if (disposed) return;
+      if (disposed || accessDenied) return;
       if (refreshing) {
         refreshAgain = true;
         return;
@@ -1183,10 +1192,7 @@ export default function StudentWorkPanel({
         const query = new URLSearchParams({ seatId, view: "list" });
         const response = await fetch(`/api/dashboard/work-snapshots?${query}`, {
           cache: "no-store",
-          signal: AbortSignal.any([
-            controller.signal,
-            AbortSignal.timeout(90000),
-          ]),
+          signal: dashboardReadSignal(controller.signal, 90000),
           headers: snapshotEtag ? { "If-None-Match": snapshotEtag } : {},
         });
         if (disposed) return;
@@ -1199,7 +1205,10 @@ export default function StudentWorkPanel({
           );
           return;
         }
-        if (response.status === 403) {
+        if ([401, 403].includes(response.status)) {
+          // 권한 거부 상태에서는 이벤트·주기 조회를 중단하고 재연결 시 다시 확인한다.
+          accessDenied = true;
+          refreshAgain = false;
           snapshotEtag = null;
           hasSnapshots = false;
           setSessionId(null);
@@ -1208,7 +1217,11 @@ export default function StudentWorkPanel({
           observedSyncCursor.current = null;
           observedSession.current = null;
           observedWorkspaceRevision.current = undefined;
-          setStatus("서버 PC의 로컬 대시보드에서만 열람할 수 있습니다.");
+          setStatus(
+            response.status === 401
+              ? "대시보드 인증을 다시 진행해 주세요."
+              : "실습 상태 조회 권한이 없습니다.",
+          );
           return;
         }
         if (!response.ok)
@@ -1275,10 +1288,7 @@ export default function StudentWorkPanel({
               `/api/dashboard/work-snapshots?${detailQuery}`,
               {
                 cache: "no-store",
-                signal: AbortSignal.any([
-                  controller.signal,
-                  AbortSignal.timeout(90000),
-                ]),
+                signal: dashboardReadSignal(controller.signal, 90000),
               },
             );
             if (detailResponse.ok) return detailResponse.json();
@@ -1355,10 +1365,7 @@ export default function StudentWorkPanel({
               `/api/dashboard/work-snapshots?${syncQuery}`,
               {
                 cache: "no-store",
-                signal: AbortSignal.any([
-                  controller.signal,
-                  AbortSignal.timeout(90000),
-                ]),
+                signal: dashboardReadSignal(controller.signal, 90000),
               },
             );
             if (!syncResponse.ok)
@@ -1465,19 +1472,27 @@ export default function StudentWorkPanel({
       if (event.seatId === seatId) void refresh();
     };
     const onConnect = () => {
+      accessDenied = false;
       snapshotEtag = null;
       void refresh();
     };
     dashboardEvents.on("work:changed", onChanged);
     dashboardEvents.on("connect", onConnect);
+    refreshWorkRef.current = () => void refresh();
     void refresh();
-    // 연결 중에도 누락된 이벤트를 ETag로 저비용 확인한다.
+    // WebSocket 연결 실패/해제 상태에서만 ETag 기반 보조 폴링을 수행한다.
     const refreshInterval = setInterval(() => {
-      if (!refreshing && !retryTimer)
+      if (
+        !dashboardEvents.socketConnected &&
+        !accessDenied &&
+        !refreshing &&
+        !retryTimer
+      )
         void refresh();
     }, 10000);
     return () => {
       disposed = true;
+      refreshWorkRef.current = null;
       clearInterval(refreshInterval);
       clearTimeout(retryTimer);
       controller.abort();
@@ -1485,6 +1500,18 @@ export default function StudentWorkPanel({
       dashboardEvents.off("connect", onConnect);
     };
   }, [seatId, connected]);
+
+  useEffect(() => {
+    const previous = editorStateRef.current;
+    editorStateRef.current = { seatId, awaitingEditor, awaitingWork };
+    // 좌석 전환 시에는 상위 effect가 이미 refresh()를 호출하므로 동일 좌석 내 상태 전환만 재조회한다.
+    if (
+      previous.seatId === seatId &&
+      (previous.awaitingEditor !== awaitingEditor ||
+        previous.awaitingWork !== awaitingWork)
+    )
+      refreshWorkRef.current?.();
+  }, [seatId, awaitingEditor, awaitingWork]);
 
   const latestSnapshot =
     !awaitingWork &&
@@ -1511,7 +1538,7 @@ export default function StudentWorkPanel({
             <div className="lct-work-placeholder">
               {status === "수강생이 아직 VS Code를 연동하지 않았습니다." &&
               awaitingWork && !awaitingEditor
-                ? "신뢰한 실습 폴더를 열면 자료가 자동으로 표시됩니다."
+                ? "VS Code 실습 자료를 기다리는 중입니다. 실습 폴더가 열려 있고 신뢰 상태인지 확인해 주세요."
                 : status}
             </div>
           )}
@@ -1554,16 +1581,26 @@ export default function StudentWorkPanel({
                 )}
                 resultVersion={aiAccess.resultVersions[snapshot.id]}
                 onResultAvailable={(snapshotId, version) =>
-                  setAiAccess((previous) => ({
-                    ...previous,
-                    resultVersions: {
-                      ...previous.resultVersions,
-                      [snapshotId]: version,
-                    },
-                    resultSnapshotIds: [
-                      ...new Set([...previous.resultSnapshotIds, snapshotId]),
-                    ],
-                  }))
+                  setAiAccess((previous) => {
+                    const hasSnapshot =
+                      previous.resultSnapshotIds.includes(snapshotId);
+                    if (
+                      hasSnapshot &&
+                      previous.resultVersions[snapshotId] === version
+                    ) {
+                      return previous;
+                    }
+                    return {
+                      ...previous,
+                      resultVersions: {
+                        ...previous.resultVersions,
+                        [snapshotId]: version,
+                      },
+                      resultSnapshotIds: hasSnapshot
+                        ? previous.resultSnapshotIds
+                        : [...previous.resultSnapshotIds, snapshotId],
+                    };
+                  })
                 }
               />
             )}
@@ -1590,7 +1627,7 @@ function DiagnosisHistory({seatId, sessionId, revision, explorerWidth, onExplore
   useEffect(() => {
     const controller = new AbortController();
     const query = new URLSearchParams({seatId, sessionId});
-    fetch(`/api/dashboard/diagnosis-history?${query}`, {signal: controller.signal, cache: "no-store"}).then(response => {if (!response.ok) throw Error(); return response.json();}) .then((history: typeof items) => {
+    fetch(`/api/dashboard/diagnosis-history?${query}`, {signal: dashboardReadSignal(controller.signal), cache: "no-store"}).then(response => {if (!response.ok) throw Error(); return response.json();}) .then((history: typeof items) => {
       if (controller.signal.aborted) return;
       const orderedHistory = [...history].sort((first, second) =>
         Date.parse(second.analyzedAt) - Date.parse(first.analyzedAt),
@@ -1610,19 +1647,14 @@ function DiagnosisHistory({seatId, sessionId, revision, explorerWidth, onExplore
     if (!selected) return;
     const controller = new AbortController();
     const query = new URLSearchParams({seatId, sessionId, analysisId: selected});
-    fetch(`/api/dashboard/diagnosis-history?${query}`, {signal: controller.signal, cache: "no-store"})
+    fetch(`/api/dashboard/diagnosis-history?${query}`, {signal: dashboardReadSignal(controller.signal), cache: "no-store"})
       .then(response => {if (!response.ok) throw Error(); return response.json();})
-      .then(result => {if (!controller.signal.aborted) setDetailState({key: detailKey, value: result});})
+      .then(result => {if (!controller.signal.aborted) { setDetailState({key: detailKey, value: result}); setError(""); }})
       .catch(() => {if (!controller.signal.aborted) setError("진단 상세를 조회할 수 없습니다.");});
     return () => controller.abort();
   }, [seatId, sessionId, selected, detailKey]);
   const presentation = detail && getAnalysisPresentation(detail.analysis);
-  const errorLabels: Record<string, string> = {
-    syntax: "문법 오류", type: "타입 오류", reference: "참조 오류",
-    dependency: "의존성 오류", configuration: "설정 오류", io: "입출력 오류",
-    permission: "권한 오류", network: "네트워크 오류", resource: "자원 오류",
-    logic: "논리 오류", runtime: "실행 오류", unknown: "미분류",
-  };
+  const errorLabels = ERROR_TYPE_LABELS;
   const selectedItem = items.find(item => item.id === selected);
   return (
     <section className="lct-work-card lct-diagnosis-history" aria-label="AI 오류 진단 이력">
@@ -1747,8 +1779,8 @@ function SnapshotView({
   }
   function selectPanel(nextPanel: "problems" | "terminal") {
     setPanel(nextPanel);
-    // 탭 전환은 공통 패널 높이를 유지하고, 활성 탭 재클릭은 기존처럼 접는다.
-    if (panel === nextPanel) resizePanel(0);
+    // 탭 전환은 공통 패널 높이를 유지하고, 활성 탭 재클릭은 접기/펼치기를 전환한다.
+    if (panel === nextPanel) resizePanel(panelHeight === 0 ? 190 : 0);
   }
   return (
     <div

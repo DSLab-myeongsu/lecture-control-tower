@@ -1980,6 +1980,7 @@ function createOfficialEvidence({
       closedTerminalTargets.clear();
       unfingerprintedTerminalTargetKeys.clear();
       preexistingTerminals.clear();
+      clearClosedSources();
     },
   };
 }

@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { setup } = require("../../test-support/vscodeHarness.cjs");
+const { setup, waitFor } = require("../../test-support/vscodeHarness.cjs");
 test("tool reads live unsaved source, rejects symlinks and sensitive/unknown paths", async () => {
   const state = setup(),
     collector = state.load("officialEvidence.js").createOfficialEvidence();
@@ -317,7 +317,6 @@ test("dashboard projects diagnostic and source fields; no consent blocks Agent a
       },
     },
   });
-  const { waitFor } = require("../../test-support/vscodeHarness.cjs");
   await waitFor(() => collector.pending().length);
   const snapshot = collector.pending()[0];
   assert.equal(snapshot.trigger, "debug_error");
@@ -380,7 +379,6 @@ test("AI consent permits bounded stopped-event detail and task failure identity 
       text: "missing variable",
     },
   });
-  const { waitFor } = require("../../test-support/vscodeHarness.cjs");
   await waitFor(() => collector.pendingSummary()?.runtimeError === true);
   const debug = await collector.invokeTool("get_debug_execution", {});
   assert.equal(debug.exceptionObserved, true);
@@ -407,7 +405,6 @@ test("terminal failure and next execution update current runtime error status wi
   const collector = state
     .load("workSnapshots.js")
     .createWorkSnapshots({ aiAnalysisAllowed: true });
-  const { waitFor } = require("../../test-support/vscodeHarness.cjs");
   const terminal = {
     name: "shell",
     shellIntegration: { cwd: state.vscode.workspace.workspaceFolders[0].uri },
@@ -441,7 +438,6 @@ test("terminal failure and next execution update current runtime error status wi
 test("repeated identical failures preserve distinct terminal transcripts", async () => {
   const state = setup();
   const collector = state.load("workSnapshots.js").createWorkSnapshots();
-  const { waitFor } = require("../../test-support/vscodeHarness.cjs");
   const terminal = {
     name: "shell",
     shellIntegration: { cwd: state.vscode.workspace.workspaceFolders[0].uri },
@@ -681,7 +677,6 @@ test("task failure correlates only a unique matching shell execution; no match o
 
 test("task snapshot includes only its correlated failed execution when AI sharing is allowed", async () => {
   const state = setup();
-  const { waitFor } = require("../../test-support/vscodeHarness.cjs");
   state.vscode.tasks.onDidStartTaskProcess = (callback) => {
     state.events.taskStart = callback;
     return { dispose() {} };

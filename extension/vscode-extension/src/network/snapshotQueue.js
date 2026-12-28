@@ -349,6 +349,23 @@ async function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
   }
   await open(scopeKey());
   const allQueues = async () => Promise.all(queues.values());
+  async function finishByScope(action, ids) {
+    if (!ids?.length) return;
+    const byScope = new Map();
+    const unknown = [];
+    for (const id of ids) {
+      const scope = idToScope.get(id);
+      if (scope && queues.has(scope)) {
+        if (!byScope.has(scope)) byScope.set(scope, []);
+        byScope.get(scope).push(id);
+      } else unknown.push(id);
+    }
+    for (const [scope, scopedIds] of byScope)
+      await (await open(scope))[action](scopedIds);
+    if (unknown.length)
+      for (const queue of await allQueues()) await queue[action](unknown);
+    for (const id of ids) idToScope.delete(id);
+  }
   return {
     // 이벤트 발생 당시 작업 공간에 스냅샷을 귀속한다.
     bindCapture() {
@@ -367,38 +384,10 @@ async function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
       return scope === scopeKey() ? items : [];
     },
     async acknowledge(ids) {
-      if (!ids?.length) return;
-      const byScope = new Map();
-      const unknown = [];
-      for (const id of ids) {
-        const scope = idToScope.get(id);
-        if (scope && queues.has(scope)) {
-          if (!byScope.has(scope)) byScope.set(scope, []);
-          byScope.get(scope).push(id);
-        } else unknown.push(id);
-      }
-      for (const [scope, scopedIds] of byScope)
-        await (await open(scope)).acknowledge(scopedIds);
-      if (unknown.length)
-        for (const queue of await allQueues()) await queue.acknowledge(unknown);
-      for (const id of ids) idToScope.delete(id);
+      await finishByScope("acknowledge", ids);
     },
     async reject(ids) {
-      if (!ids?.length) return;
-      const byScope = new Map();
-      const unknown = [];
-      for (const id of ids) {
-        const scope = idToScope.get(id);
-        if (scope && queues.has(scope)) {
-          if (!byScope.has(scope)) byScope.set(scope, []);
-          byScope.get(scope).push(id);
-        } else unknown.push(id);
-      }
-      for (const [scope, scopedIds] of byScope)
-        await (await open(scope)).reject(scopedIds);
-      if (unknown.length)
-        for (const queue of await allQueues()) await queue.reject(unknown);
-      for (const id of ids) idToScope.delete(id);
+      await finishByScope("reject", ids);
     },
     canRecover: () => openedQueues.get(scopeKey())?.canRecover() ?? true,
     size: () => openedQueues.get(scopeKey())?.size() ?? 0,

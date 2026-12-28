@@ -30,6 +30,8 @@ function harness(responses, options = {}) {
     clearTimeout() {},
     require(name) {
       if (name === "vscode") return vscode;
+      if (name === "./network/developmentWorkspace")
+        return require("../../src/network/developmentWorkspace");
       if (name === "./network/connectionIdentity")
         return require("../../src/network/connectionIdentity");
       if (name === "./network/realtimeRpc")

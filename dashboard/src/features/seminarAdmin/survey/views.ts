@@ -1,24 +1,20 @@
+import {
+  surveySegments,
+  donutCircles,
+  emptyColor,
+} from "../../../../../shared/survey-chart.mjs";
+import type { SurveyResultModel } from "../../../../../server/src/survey/summary.js";
 import type {
   Course,
   Question,
 } from "../../../../../server/src/survey/questions.js";
-import type {
-  Answers,
-  ResponseRow,
-  SeatGroup,
-} from "../../../../../server/src/survey/results.js";
+import type { Answers } from "../../../../../server/src/survey/results.js";
 import {
-  COURSES,
   SEAT,
   SEAT_LIMIT,
   evaluationQuestions,
 } from "../../../../../server/src/survey/questions.js";
-import {
-  TEXT_LIMIT,
-  answerText,
-  ratingAverage,
-  surveyResultQuestions,
-} from "../../../../../server/src/survey/results.js";
+import { TEXT_LIMIT } from "../../../../../server/src/survey/results.js";
 
 // 모든 응답과 화면에 표시되는 사용자 입력을 HTML 텍스트로 이스케이프한다.
 const esc = (value: unknown) =>
@@ -35,6 +31,7 @@ const esc = (value: unknown) =>
         }) as Record<string, string>
       )[character],
   );
+
 const join = (values: string[]) => values.join("");
 const current = (selected: boolean) => (selected ? ' aria-current="page"' : "");
 const ratingLabels: Record<string, string> = {
@@ -61,12 +58,17 @@ ${admin ? `<header class="site-header"><div class="shell header-inner"><a class=
 </body></html>`;
 }
 
+function seatAreaField(area = "") {
+  return `<label class="seat-area-label">참여 유형<select name="seat_area" required aria-label="참여 유형"><option value="" disabled${area ? "" : " selected"}>선택해 주세요</option><option value="onsite"${area === "onsite" ? " selected" : ""}>현장</option><option value="online"${area === "online" ? " selected" : ""}>온라인</option></select></label>`;
+}
+
 function questionBlock(
   question: Question,
   position: number | null,
   selected: string | undefined,
   error: boolean,
   otherDetail = "",
+  seatArea = "",
 ) {
   const key = esc(question.key);
   const extra = question.required
@@ -80,9 +82,9 @@ function questionBlock(
       ? `좌석 번호를 ${SEAT_LIMIT}자리 이내의 숫자로 입력해 주세요.`
       : question.otherLabel && selected === question.otherLabel
         ? `기타 항목을 1~${TEXT_LIMIT}자로 입력해 주세요.`
-      : question.options.length
-        ? "응답을 선택해 주세요."
-        : `응답을 ${TEXT_LIMIT}자 이내로 적어주세요.`;
+        : question.options.length
+          ? "응답을 선택해 주세요."
+          : `응답을 ${TEXT_LIMIT}자 이내로 적어주세요.`;
   const warning = error
     ? `<p class="field-error" id="${key}-error">${errorText}</p>`
     : "";
@@ -97,7 +99,7 @@ function questionBlock(
       : `<span class="question-number">${String(position).padStart(2, "0")}</span>`;
   const legend = `<legend>${number}${esc(question.title)} ${extra}</legend>`;
   if (question.key === SEAT.key)
-    return `<fieldset class="question seat-question">${legend}${hint}${warning}<input type="text" name="${key}" inputmode="numeric" pattern="[0-9]+" maxlength="${SEAT_LIMIT}" value="${esc(selected)}" autocomplete="off" aria-label="${esc(question.title)}"${describedBy} required></fieldset>`;
+    return `<fieldset class="question seat-question">${legend}${hint}${warning}<input type="text" name="${key}" inputmode="numeric" pattern="[0-9]+" maxlength="${SEAT_LIMIT}" value="${esc(selected)}" autocomplete="off" aria-label="${esc(question.title)}"${describedBy} required>${seatAreaField(seatArea)}</fieldset>`;
   if (!question.options.length)
     return `<fieldset class="question text-question"${describedBy}>${legend}${hint}${warning}<textarea name="${key}" rows="4" maxlength="${TEXT_LIMIT}"${describedBy}${required} aria-label="${esc(question.title)}">${esc(selected)}</textarea><p class="text-limit">최대 ${TEXT_LIMIT}자</p></fieldset>`;
   if (question.otherLabel) {
@@ -124,10 +126,17 @@ function questionBlock(
   return `<fieldset class="question"${describedBy}>${legend}${hint}${warning}<div class="choices">${join(options)}</div></fieldset>`;
 }
 
-export function evaluationEntry(course: Course, seat = "", error = false, submissionId = "") {
+export function evaluationEntry(
+  course: Course,
+  seat = "",
+  error = false,
+  submissionId = "",
+  runId: string | null = null,
+  seatArea = "",
+) {
   return page(
     "강의 후 설문 시작",
-    `<section class="message-panel narrow-panel seat-panel"><p class="tag">${esc(course.title)}</p><h1>강의 후 설문 시작</h1><p>본인의 좌석 번호를 입력하면 평가 문항이 열립니다.</p><form action="/evaluation/start" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}">${questionBlock(SEAT, null, seat, error)}<button class="button primary" type="submit">평가 문항 열기</button></form></section>`,
+    `<section class="message-panel narrow-panel seat-panel"><p class="tag">${esc(course.title)}</p><h1>강의 후 설문 시작</h1><p>본인의 좌석 번호를 입력하면 평가 문항이 열립니다.</p><form action="/evaluation/start" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}"><input type="hidden" name="run_id" value="${esc(runId)}">${questionBlock(SEAT, null, seat, error, "", seatArea)}<button class="button primary" type="submit">평가 문항 열기</button></form></section>`,
   );
 }
 
@@ -139,20 +148,22 @@ export function surveyPage(
   {
     evaluation = false,
     surveyRound = 1n,
-  }: { evaluation?: boolean; surveyRound?: bigint } = {},
+    runId = null,
+  }: { evaluation?: boolean; surveyRound?: bigint; runId?: string | null } = {},
 ) {
   const questions = evaluation ? evaluationQuestions(course) : course.questions;
   const formName = evaluation ? "강의 후 설문" : "강의 전 설문";
   const formPath = evaluation ? "/evaluation" : "/survey";
   const seat = esc(answers.seat);
+  const seatArea = answers.seat_area ?? "";
   const seatNote = evaluation
-    ? `<p class="seat-note">좌석 번호 <strong>${seat}</strong> <a href="/evaluation">좌석 다시 입력</a></p>`
+    ? `<p class="seat-note">${seatArea === "online" ? "온라인 " : seatArea === "onsite" ? "현장 " : ""}좌석 번호 <strong>${seat}</strong> <a href="/evaluation?submission_id=${encodeURIComponent(submissionId)}">좌석 다시 입력</a></p>`
     : "";
   const hiddenField = evaluation
-    ? `<input type="hidden" name="seat" value="${seat}">`
+    ? `<input type="hidden" name="seat" value="${seat}"><input type="hidden" name="seat_area" value="${esc(seatArea)}">`
     : `<input type="hidden" name="survey_round" value="${esc(surveyRound)}">`;
   const purpose = evaluation
-    ? "답변은 강의 개선과 강사에게 전달할 결과 보고서에 활용합니다."
+    ? "답변은 강의 개선과 설문 결과 분석에 활용합니다."
     : course.description;
   const privacy = evaluation
     ? "이름과 연락처 없이 응답합니다. 주관식에는 개인을 알아볼 수 있는 정보를 적지 말아주세요."
@@ -163,12 +174,14 @@ export function surveyPage(
   return page(
     `${course.title} ${formName}`,
     `<div class="survey-layout"><section class="survey-intro"><span class="tag">${esc(course.tag)} · ${formName}</span><h1>${esc(course.title)}</h1><p>${esc(purpose)}</p>${seatNote}<div class="survey-details"><strong>${questions.length}문항 · 약 ${evaluation ? "2~3분" : "1~2분"}</strong><p>${esc(privacy)}</p></div></section>
-<form class="survey-form" action="${formPath}" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}">${hiddenField}${errorMessage}${join(questions.map((question, index) => questionBlock(question, index + 1, answers[question.key], errors.includes(question.key), answers[question.key + "_other"])))}<div class="form-actions"><button class="button primary" type="submit">${evaluation ? "평가 제출" : "응답 제출"}</button></div></form></div>`,
+<form class="survey-form" action="${formPath}" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}"><input type="hidden" name="run_id" value="${esc(runId)}">${hiddenField}${errorMessage}${join(questions.map((question, index) => questionBlock(question, index + 1, answers[question.key], errors.includes(question.key), answers[question.key + "_other"], seatArea)))}<div class="form-actions"><button class="button primary" type="submit">${evaluation ? "평가 제출" : "응답 제출"}</button></div></form></div>`,
   );
 }
 
 export function thanks(course: Course, evaluation = false) {
-  const title = evaluation ? "강의 후 설문를 제출했습니다" : "응답을 제출했습니다";
+  const title = evaluation
+    ? "강의 후 설문을 제출했습니다"
+    : "응답을 제출했습니다";
   const details = evaluation
     ? "소중한 의견을 남겨주셔서 감사합니다. 강의 개선에 활용하겠습니다."
     : "참여해 주셔서 감사합니다. 보내주신 답변을 강의 준비에 반영하겠습니다.";
@@ -178,239 +191,99 @@ export function thanks(course: Course, evaluation = false) {
   );
 }
 
-function answerCounts(question: Question, rows: ResponseRow[]) {
-  const counts = new Map<string | null, number>();
-  for (const [, answers] of rows) {
-    const answer = answers[question.key] ?? null;
-    counts.set(answer, (counts.get(answer) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function resultBreakdown(question: Question, rows: ResponseRow[]) {
-  const counts = answerCounts(question, rows);
-  const skipped = counts.get(null) ?? 0;
-  counts.delete(null);
-  const options: [string, number][] = [
-    ...new Set(
-      [...question.options, question.otherLabel, ...counts.keys()].filter(
-        (label): label is string => label != null,
-      ),
+function resultSummary(model: SurveyResultModel) {
+  const scores = model.questions.filter(
+    (question) => question.average !== null,
+  );
+  const { total, participated, rate, unmatched } = model.participation;
+  const participationDetail =
+    total === null
+      ? "좌석 배치 기록 없음"
+      : `참여 ${participated} / 전체 ${total}좌석`;
+  const unmatchedDetail = unmatched ? ` · 미확인 ${unmatched}건` : "";
+  return `<section class="result-summary" aria-label="주요 지표"><div class="summary-score participation-score"><span>${unmatched ? "확인된 설문 참여율" : "설문 참여율"}</span><strong>${rate === null ? "—" : rate + "<small>%</small>"}</strong><p class="participation-detail">${participationDetail}${unmatchedDetail}</p></div><div class="summary-score"><span>제출 응답</span><strong>${model.count}<small>건</small></strong></div>${join(
+    scores.map(
+      (question) =>
+        `<div class="summary-score"><span>${esc(ratingLabels[question.key] ?? question.title)}</span><strong>${question.average!.toFixed(2)}<small>/ 5점</small></strong></div>`,
     ),
-  ].map((label) => [label, counts.get(label) ?? 0]);
-  if (skipped) options.push(["미응답", skipped]);
-  const score = question.scored ? ratingAverage(question, counts) : null;
-  const average =
-    score === null
-      ? ""
-      : `<p class="average-score">평균 <strong>${score.toFixed(2)}</strong> / 5점</p>`;
-  // Python의 round와 동일하게 정확한 중간값은 짝수로 반올림한다.
-  const nearestEven = (value: number) =>
-    Number.isInteger(value - 0.5)
-      ? Math.floor(value) + (Math.floor(value) % 2)
-      : Math.round(value);
-  return `<section class="result-card"><h3>${esc(question.title)}</h3>${average}<ul>${join(
-    options.map(([label, count]) => {
-      const percent = nearestEven((count * 100) / rows.length);
-      return `<li><div class="result-label"><span>${esc(label)}</span><strong>${count}건 · ${percent}%</strong></div><progress value="${count}" max="${rows.length}" aria-label="${esc(label)} ${percent}%"></progress></li>`;
-    }),
-  )}</ul></section>`;
+  )}</section>`;
 }
 
-function commentsCard(question: Question, comments: string[]) {
-  return `<section class="result-card comment-card"><h3>${esc(question.title)}</h3><p>의견 ${comments.length}건</p>${comments.length ? `<ul class="comment-list">${join(comments.map((comment) => `<li>${esc(comment)}</li>`))}</ul>` : "<p>작성된 의견이 없습니다.</p>"}</section>`;
+function renderResults(model: SurveyResultModel) {
+  if (!model.count)
+    return '<div class="empty-state">선택한 서버 실행에 제출된 응답이 없습니다.</div>';
+  const cards = model.questions.map((question) => {
+    const average =
+      question.average === null
+        ? ""
+        : `<p class="average-score">평균 <strong>${question.average.toFixed(2)}</strong> / 5점</p>`;
+    const segments = surveySegments(question.options, model.count);
+    const rings = donutCircles(segments).map(
+      (attributes) =>
+        `<circle cx="60" cy="60" r="44" pathLength="100" fill="none" stroke-width="18" transform="rotate(-90 60 60)" ${Object.entries(
+          attributes,
+        )
+          .map(([name, value]) => `${name}="${value}"`)
+          .join(" ")}/>`,
+    );
+    return `<section class="result-card"><h3>${esc(question.title)}</h3><div class="question-summary"><span>응답 ${question.answered} / ${model.count}건</span>${average}</div><div class="result-distribution"><svg class="result-donut" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="44" fill="none" stroke="${emptyColor}" stroke-width="18"/>${join(rings)}<text x="60" y="57" text-anchor="middle" class="donut-count">${model.count}</text><text x="60" y="72" text-anchor="middle" class="donut-caption">전체 응답</text></svg><ul class="result-legend">${join(
+      segments.map(
+        ({ label, count, percent, color }) =>
+          `<li class="${count ? "" : "zero-response"}"><div class="result-label"><svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="${color}"/></svg><span>${esc(label)}</span><strong>${count}건 · ${percent}%</strong></div></li>`,
+      ),
+    )}</ul></div></section>`;
+  });
+  const comments = model.comments.map(
+    (comment) =>
+      `<section class="result-card comment-card"><h3>${esc(comment.title)}</h3><p>의견 ${comment.values.length}건</p>${comment.values.length ? `<ul class="comment-list">${join(comment.values.map((value) => `<li>${esc(value)}</li>`))}</ul>` : "<p>작성된 의견이 없습니다.</p>"}</section>`,
+  );
+  return `<section class="evaluation-results"><h3>문항별 응답 분포</h3><div class="result-grid">${join(cards)}</div></section>${comments.length ? `<section class="evaluation-results"><h3>주관식 및 기타 의견</h3><div class="result-grid comment-grid">${join(comments)}</div></section>` : ""}`;
 }
 
-function renderResults(
-  course: Course,
-  rows: ResponseRow[],
-  evaluation = false,
-) {
-  if (!rows.length)
-    return '<div class="empty-state">아직 제출된 응답이 없습니다.</div>';
-  if (!evaluation) {
-    const priority: Record<string, number> = { pace: 0, difficulty: 1 };
-    const questions = surveyResultQuestions(course, rows)
-      .filter((question) => question.options.length)
-      .sort(
-        (first, second) =>
-          (priority[first.key] ?? 2) - (priority[second.key] ?? 2),
-      );
-    return `<div class="result-grid">${join(questions.map((question) => resultBreakdown(question, rows)))}</div>`;
-  }
-  const questions = evaluationQuestions(course);
-  return `<section class="evaluation-results"><h3>문항별 응답 분포</h3><div class="result-grid">${join(questions.filter((question) => question.options.length).map((question) => resultBreakdown(question, rows)))}</div></section><section class="evaluation-results"><h3>주관식 의견</h3><div class="result-grid comment-grid">${join(questions.filter((question) => !question.options.length).map((question) => commentsCard(question, rows.map(([, answers]) => answers[question.key]).filter(Boolean))))}</div></section>`;
-}
+const runQuery = (model: SurveyResultModel) =>
+  `?runId=${encodeURIComponent(model.selectedRunId)}`;
 
-function dateFilter(location: string, day: string | null) {
-  return `<div class="date-filter"><form method="get" action="${location}"><label for="evaluation-date">응답 날짜 <small>한국 시간</small></label><input id="evaluation-date" name="date" type="date" value="${esc(day)}" required><button class="button primary" type="submit">조회</button></form><div class="date-shortcuts"><a class="button outline" href="${location}">오늘</a><a class="button outline" href="${location}?date=all">전체 응답</a></div></div>`;
-}
-
-function adminTypes(course: Course, selected: string) {
+function adminTypes(model: SurveyResultModel) {
   const links = [
-    ["survey", "강의 전 설문", `/admin/${course.slug}`],
-    ["evaluation", "강의 후 설문", `/admin/evaluations/${course.slug}`],
-    ["seats", "좌석별 응답", `/admin/seats/${course.slug}`],
-  ];
-  return `<nav class="admin-types" aria-label="응답 종류">${join(links.map(([key, label, href]) => `<a href="${href}"${current(key === selected)}>${label}</a>`))}</nav>`;
+    [
+      "강의 전 설문",
+      `/admin/${model.courseSlug}${runQuery(model)}`,
+      !model.evaluation,
+    ],
+    [
+      "강의 후 설문",
+      `/admin/evaluations/${model.courseSlug}${runQuery(model)}`,
+      model.evaluation,
+    ],
+  ] as const;
+  return `<nav class="admin-types" aria-label="응답 종류">${join(links.map(([label, href, selected]) => `<a href="${href}"${current(selected)}>${label}</a>`))}</nav>`;
 }
 
-export function dashboard(
-  course: Course,
-  counts: Record<string, number>,
-  rows: ResponseRow[],
-  {
-    evaluation = false,
-    day = null,
-    evaluationOpen = true,
-  }: {
-    evaluation?: boolean;
-    day?: string | null;
-    evaluationOpen?: boolean;
-  } = {},
-) {
-  const formName = evaluation ? "강의 후 설문" : "강의 전 설문";
-  const prefix = evaluation ? "/admin/evaluations" : "/admin";
-  const query = evaluation ? `?date=${day ?? "all"}` : "";
-  const location = `${prefix}/${course.slug}`;
-  const scope = evaluation
-    ? day
-      ? ` · ${esc(day)} 응답`
-      : " · 전체 기간"
-    : "";
-  const courseNav = join(
-    COURSES.map(
-      (entry) =>
-        `<a href="${prefix}/${entry.slug}${query}"${current(entry.slug === course.slug)}><span>${esc(entry.title)}</span><strong>${counts[entry.slug] ?? 0}건</strong></a>`,
+export function dashboard(model: SurveyResultModel, evaluationOpen = true) {
+  const formName = model.evaluation ? "강의 후 설문" : "강의 전 설문";
+  const prefix = model.evaluation ? "/admin/evaluations" : "/admin";
+  const location = `${prefix}/${model.courseSlug}`;
+  const query = runQuery(model);
+  const selectedRun = model.runs.find((run) => run.id === model.selectedRunId);
+  const options = join(
+    model.runs.map(
+      (run) =>
+        `<option value="${esc(run.id)}"${run.id === model.selectedRunId ? " selected" : ""}>${esc(run.label)}</option>`,
     ),
   );
-  const actions = [
-    evaluation
-      ? `<a class="button primary" href="${location}/report${query}">보고서 보기</a>`
-      : `<a class="button outline" href="${location}/reset">응답 초기화</a>`,
-  ];
-  if (rows.length)
-    actions.push(
-      `<a class="button outline" href="${location}/csv${query}">CSV 다운로드</a>`,
-    );
-  const intake = evaluation
-    ? `<div class="intake-controls"><p>이 강의의 평가 접수 <strong>${evaluationOpen ? "접수 중" : "접수 마감"}</strong></p><form action="${location}/status${query}" method="post"><button class="button outline" name="state" value="${evaluationOpen ? "close" : "open"}">${evaluationOpen ? "접수 마감하기" : "접수 시작하기"}</button></form></div>`
-    : "";
+  const courseNav = join(
+    model.courses.map(
+      (course) =>
+        `<a href="${prefix}/${course.slug}${query}"${current(course.slug === model.courseSlug)}><span>${esc(course.tag)}</span><strong>${course.count}건</strong></a>`,
+    ),
+  );
+  const intake =
+    model.evaluation && model.current
+      ? `<div class="intake-controls"><p>이 강의의 설문 접수 <strong>${evaluationOpen ? "접수 중" : "접수 마감"}</strong></p><form action="${location}/status${query}" method="post"><input type="hidden" name="run_id" value="${esc(model.selectedRunId)}"><button class="button outline" name="state" value="${evaluationOpen ? "close" : "open"}">${evaluationOpen ? "접수 마감하기" : "접수 시작하기"}</button></form></div>`
+      : "";
   return page(
     `${formName} 응답 현황`,
-    `<div class="admin-heading"><h1>${formName} 응답 현황</h1></div>${adminTypes(course, evaluation ? "evaluation" : "survey")}${evaluation ? dateFilter(location, day) : ""}<nav class="admin-courses" aria-label="강의 선택">${courseNav}</nav><section aria-labelledby="results-title"><div class="results-heading"><div><h2 id="results-title">${esc(course.title)}</h2><p>응답 ${rows.length}건${scope}</p></div><div class="results-actions">${join(actions)}</div></div>${intake}${renderResults(course, rows, evaluation)}</section>`,
-    true,
-  );
-}
-
-function seatEntries(
-  title: string,
-  rows: ResponseRow[],
-  questions: Question[],
-) {
-  const entries = join(
-    rows.map(([timestamp, answers]) => {
-      const items = join(
-        questions
-          .filter(
-            (question) => question.key !== SEAT.key && answers[question.key],
-          )
-          .map(
-            (question) =>
-              `<dt>${esc(question.title)}</dt><dd>${esc(answerText(question, answers))}</dd>`,
-          ),
-      );
-      return `<article class="seat-entry"><p class="seat-time">${esc(timestamp.slice(0, 19).replace("T", " "))}</p>${items ? `<dl>${items}</dl>` : "<p>기록된 문항 응답이 없습니다.</p>"}</article>`;
-    }),
-  );
-  return `<section class="seat-response"><h3>${title}</h3>${entries || "<p>응답 없음</p>"}</section>`;
-}
-
-export function seatDashboard(
-  course: Course,
-  groups: SeatGroup[],
-  surveyQuestions: Question[],
-  day: string | null,
-  days: string[],
-  seatSearch: string,
-) {
-  const location = `/admin/seats/${course.slug}`;
-  const query = new URLSearchParams({
-    date: day ?? "all",
-    seat: seatSearch,
-  }).toString();
-  const courseLinks = join(
-    COURSES.map(
-      (entry) =>
-        `<a href="/admin/seats/${entry.slug}"${current(entry.slug === course.slug)}>${esc(entry.title)}</a>`,
-    ),
-  );
-  const dateOptions = join(
-    [...days, "all"].map(
-      (value) =>
-        `<option value="${esc(value)}"${value === (day ?? "all") ? " selected" : ""}>${esc(value === "all" ? "전체 날짜" : value)}</option>`,
-    ),
-  );
-  const cards = join(
-    groups.map(
-      (group) =>
-        `<details class="seat-group"><summary><strong>${group.seat ? "좌석 " + esc(group.seat) : "좌석 번호 미기록"}</strong><span>강의 전 설문 ${group.survey.length}건 · 강의 후 설문 ${group.evaluation.length}건</span></summary><div class="seat-response-grid">${seatEntries("강의 전 설문", group.survey, surveyQuestions)}${seatEntries("강의 후 설문", group.evaluation, evaluationQuestions(course))}</div></details>`,
-    ),
-  );
-  const total = groups.reduce(
-    (sum, group) => sum + group.survey.length + group.evaluation.length,
-    0,
-  );
-  const exportLink = groups.length
-    ? `<a class="button outline" href="${location}/csv?${esc(query)}">좌석별 CSV 다운로드</a>`
-    : "";
-  return page(
-    "좌석별 응답",
-    `<div class="admin-heading"><h1>좌석별 응답</h1></div>${adminTypes(course, "seats")}<nav class="admin-courses" aria-label="강의 선택">${courseLinks}</nav><div class="seat-filters"><form action="${location}" method="get"><label for="seat-date"><span>평가 날짜 <small>한국 시간</small></span><select id="seat-date" name="date">${dateOptions}</select></label><label for="seat-search">좌석 번호 검색<input type="search" id="seat-search" name="seat" value="${esc(seatSearch)}" inputmode="numeric" pattern="[0-9]+" maxlength="${SEAT_LIMIT}" placeholder="예 12"></label><button class="button primary" type="submit">조회</button></form><p>같은 좌석 번호로 묶어 표시합니다. 날짜가 다르면 응답자가 다를 수 있습니다.</p></div><section aria-labelledby="seats-title"><div class="results-heading seat-results-heading"><div><h2 id="seats-title">${esc(course.title)}</h2><p>좌석 ${groups.filter((group) => group.seat).length}개 · 응답 ${total}건</p></div>${exportLink}</div>${cards || '<div class="empty-state">조건에 맞는 응답이 없습니다.</div>'}</section>`,
-    true,
-  );
-}
-
-export function surveyResetPage(
-  course: Course,
-  resetVersion: bigint,
-  count: number,
-) {
-  return page(
-    "강의 전 설문 초기화",
-    `<section class="message-panel narrow-panel"><h1>강의 전 설문 초기화</h1><p>${esc(course.title)}</p><p>현재 응답 ${count}건. 초기화하면 이 강의에 접수된 현재 강의 전 설문 응답을 삭제합니다.</p><form class="reset-actions" action="/admin/${course.slug}/reset" method="post"><input type="hidden" name="reset_version" value="${resetVersion}"><a class="button outline" href="/admin/${course.slug}">취소</a><button class="button primary" type="submit">초기화</button></form></section>`,
-    true,
-  );
-}
-
-export function evaluationReport(
-  course: Course,
-  rows: ResponseRow[],
-  day: string | null,
-) {
-  const first = rows[0]?.[0].slice(0, 10),
-    last = rows.at(-1)?.[0].slice(0, 10);
-  const period = day
-    ? `응답 날짜 ${esc(day)} (한국 시간)`
-    : rows.length
-      ? `전체 기간 · ${esc(first === last ? first : `${first} ~ ${last}`)} (한국 시간)`
-      : "전체 기간";
-  const scores = join(
-    evaluationQuestions(course)
-      .filter((question) => question.scored)
-      .map((question) => {
-        const score = ratingAverage(question, answerCounts(question, rows));
-        return score === null
-          ? ""
-          : `<div class="summary-score"><span>${ratingLabels[question.key]}</span><strong>${score.toFixed(2)}</strong> / 5점</div>`;
-      }),
-  );
-  const summary = scores
-    ? `<section class="report-summary"><h3>핵심 요약</h3><div class="summary-scores">${scores}</div></section>`
-    : "";
-  return page(
-    "강의 후 설문 결과 보고서",
-    `<div class="report-tools"><a class="back-link" href="/admin/evaluations/${course.slug}?date=${day ?? "all"}">← 강의 후 설문 응답 현황</a><p>브라우저 인쇄(Ctrl+P)에서 PDF로 저장할 수 있습니다.</p></div><article class="evaluation-report"><header class="report-heading"><h1>강의 후 설문 결과 보고서</h1><h2>${esc(course.title)}</h2><div class="report-meta"><span>응답 ${rows.length}건</span><span>${period}</span></div></header>${summary}${renderResults(course, rows, true)}</article>`,
+    `${adminTypes(model)}<form class="run-filter" method="get" action="${prefix}"><label for="server-run">서버 실행 <small>한국 시간</small></label><div class="run-controls"><select id="server-run" name="runId">${options}</select><button class="button primary" type="submit">조회</button></div></form><nav class="admin-courses" aria-label="강의 선택">${courseNav}</nav><section aria-labelledby="results-title"><div class="results-heading"><div><h2 id="results-title">${esc(model.courseTitle)}</h2><p>${esc(selectedRun?.label)} · ${formName}</p></div></div>${intake}<div id="survey-result-content">${resultSummary(model)}${renderResults(model)}</div></section>`,
     true,
   );
 }

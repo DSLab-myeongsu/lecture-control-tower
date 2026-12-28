@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -46,7 +47,6 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
   }
   let requests = [];
   let requestsById = new Map();
-  const pendingRuns = new Set();
   const pendingLinkRuns = new Map();
 
   function initializeRun(session, initialRequests) {
@@ -82,8 +82,19 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     }
   }
 
+  let cachedRunsMtimeMs = null;
+  let cachedRuns = null;
+
   function listRuns() {
     if (!runRoot) return [run];
+    let currentMtimeMs;
+    try {
+      currentMtimeMs = statSync(runRoot).mtimeMs;
+    } catch (error) {
+      if (error.code === "ENOENT") return [run];
+      throw error;
+    }
+    if (cachedRuns && cachedRunsMtimeMs === currentMtimeMs) return cachedRuns;
     let entries;
     try {
       entries = readdirSync(runRoot, { withFileTypes: true });
@@ -91,35 +102,28 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       if (error.code === "ENOENT") return [run];
       throw error;
     }
+    const sessionFileName = scope.sharedRunRoot
+      ? "help-session.json"
+      : "session.json";
     const previousRuns = entries
       .filter(
         (entry) =>
           entry.isDirectory() &&
           entry.name !== run.id &&
-          existsSync(
-            join(
-              runRoot,
-              entry.name,
-              scope.sharedRunRoot ? "help-session.json" : "session.json",
-            ),
-          ) &&
+          existsSync(join(runRoot, entry.name, sessionFileName)) &&
           (existsSync(requestPath(entry.name)) ||
             existsSync(legacyPath(entry.name))),
       )
       .map((entry) => ({
-        ...readJson(
-          join(
-            runRoot,
-            entry.name,
-            scope.sharedRunRoot ? "help-session.json" : "session.json",
-          ),
-        ),
+        ...readJson(join(runRoot, entry.name, sessionFileName)),
         id: entry.name,
       }))
       .sort((first, second) =>
         (second.startedAt ?? "").localeCompare(first.startedAt ?? ""),
       );
-    return [run, ...previousRuns];
+    cachedRunsMtimeMs = currentMtimeMs;
+    cachedRuns = [run, ...previousRuns];
+    return cachedRuns;
   }
 
   function requestsFor(runId) {
@@ -158,9 +162,6 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       // 저장 성공 이후에만 현재 실행의 ID 인덱스를 갱신한다.
       for (const item of updatedRequests) requestsById.set(item.id, item);
     }
-    if (updatedRequests.some((request) => request.pendingEvents?.length))
-      pendingRuns.add(runId);
-    else pendingRuns.delete(runId);
     indexPendingLinks(runId, updatedRequests);
   }
 
@@ -175,55 +176,8 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
   if (runRoot) {
     for (const session of listRuns().slice(1).reverse()) {
       const items = readRequests(session.id);
-      if (items.some((item) => item.pendingEvents?.length))
-        pendingRuns.add(session.id);
       indexPendingLinks(session.id, items);
     }
-  }
-
-  // 로그 저장 성공 후에만 미기록 이벤트를 제거한다. 재시작 시에도 같은 ID로 재처리한다.
-  function flushActivity(recordHelp, onError = () => {}) {
-    let changed = false;
-    for (const sourceRunId of [...pendingRuns]) {
-      try {
-        const selectedRequests = requestsFor(sourceRunId);
-        const remaining = selectedRequests.map((request) => {
-          if (!request.pendingEvents?.length) return request;
-          let acknowledged = 0;
-          for (const event of request.pendingEvents) {
-            try {
-              recordHelp(
-                event.request,
-                event.action,
-                event.sourceRunId,
-                event.id,
-                event.eventRunId,
-              );
-              acknowledged++;
-              changed = true;
-            } catch (error) {
-              onError(error);
-              break;
-            }
-          }
-          return acknowledged
-            ? {
-                ...request,
-                pendingEvents: request.pendingEvents.slice(acknowledged),
-              }
-            : request;
-        });
-        if (
-          remaining.some(
-            (request, index) => request !== selectedRequests[index],
-          )
-        )
-          save(remaining, sourceRunId);
-      } catch (error) {
-        onError(error);
-      }
-    }
-    return changed;
   }
 
   function activeFor(student) {
@@ -496,23 +450,40 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
   }
 
   let linkFlush;
+  const linkBackoff = new Map();
+  const LINK_BACKOFF_STEPS_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
   function flushLinks(writeLink, onError = () => {}) {
+    if (pendingLinkRuns.size === 0) return Promise.resolve();
     if (linkFlush) return linkFlush;
     linkFlush = Promise.resolve()
       .then(async () => {
-        // 대기 작업이 있는 실행만 조회하고 연결 실패 시 선행 관계를 보존한다.
+        const now = Date.now();
+        // 대기 작업이 있는 실행만 조회하고 연결 실패 시 선행 관계 및 지수 백오프를 보존한다.
         const readPendingRun = (runId) =>
           runId === run.id ? requests : readRequests(runId);
         for (const sourceRunId of [...pendingLinkRuns.keys()]) {
+          const runKey = `run:${sourceRunId}`;
+          const runWait = linkBackoff.get(runKey);
+          if (runWait && runWait.nextAt > now) continue;
           let selectedRequests;
           try {
             selectedRequests = readPendingRun(sourceRunId);
+            linkBackoff.delete(runKey);
           } catch (error) {
+            const failures = (runWait?.failures ?? 0) + 1;
+            const delay =
+              LINK_BACKOFF_STEPS_MS[
+                Math.min(failures - 1, LINK_BACKOFF_STEPS_MS.length - 1)
+              ];
+            linkBackoff.set(runKey, { failures, nextAt: Date.now() + delay });
             onError(error);
             continue;
           }
           for (const request of selectedRequests) {
             if (!request.pendingLink) continue;
+            const itemKey = `${sourceRunId}:${request.id}`;
+            const itemWait = linkBackoff.get(itemKey);
+            if (itemWait && itemWait.nextAt > now) continue;
             if (
               request.pendingLink.kind === "restore" &&
               pendingLinkRuns
@@ -522,6 +493,7 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
               continue;
             try {
               if ((await writeLink(sourceRunId, request)) === false) continue;
+              linkBackoff.delete(itemKey);
               const latest = readPendingRun(sourceRunId);
               save(
                 latest.map((item) =>
@@ -532,6 +504,12 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
                 sourceRunId,
               );
             } catch (error) {
+              const failures = (itemWait?.failures ?? 0) + 1;
+              const delay =
+                LINK_BACKOFF_STEPS_MS[
+                  Math.min(failures - 1, LINK_BACKOFF_STEPS_MS.length - 1)
+                ];
+              linkBackoff.set(itemKey, { failures, nextAt: Date.now() + delay });
               onError(error);
             }
           }
@@ -557,7 +535,7 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       ...request,
       revision: revisionOf(request),
       labelRevision: labelRevisionOf(request),
-      seatNumber: request.seatNumber ?? Number(request.seatId.slice(5)),
+      seatNumber: request.seatNumber ?? Number(String(request.seatId ?? "").match(/(\d+)$/)?.[1]),
       cancelledAt: request.cancelledAt ?? null,
       recordUpdatedAt: request.recordUpdatedAt ?? null,
     };
@@ -613,9 +591,12 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     cancel,
     transition,
     publicRequest,
+    getPublic(id) {
+      const found = requests.find((item) => item.id === id);
+      return found ? publicRequest(found) : null;
+    },
     snapshot,
     listRuns,
-    flushActivity,
     flushLinks,
   };
 }

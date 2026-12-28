@@ -1,6 +1,6 @@
 import type { WorkFileCache } from "./workFileCache";
 
-export interface FileRefreshFailure {
+interface FileRefreshFailure {
   snapshotId: string;
   attempts: number;
   retryAt: number;
@@ -92,14 +92,6 @@ export function resetExhaustedFileRefreshFailures(failures: FileRefreshFailures)
   return Object.fromEntries(Object.entries(failures).filter(
     ([, failure]) => failure.permanent || (failure.attempts <= 5 && Number.isFinite(failure.retryAt)),
   ));
-}
-
-export function nextFileRefresh(
-  cache: WorkFileCache,
-  failures: FileRefreshFailures,
-  now: number,
-) {
-  return nextFileRefreshBatch(cache, failures, now)[0];
 }
 
 export function nextFileRefreshTime(

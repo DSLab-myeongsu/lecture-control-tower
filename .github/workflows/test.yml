@@ -9,7 +9,12 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +23,20 @@ jobs:
         with:
           node-version: "24"
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            dashboard/package-lock.json
+            extension/chrome-extension/package-lock.json
+            extension/vscode-extension/package-lock.json
 
-      - run: npm ci
+      - uses: astral-sh/setup-uv@v7
+
       - run: npm run setup
-      - run: npm run test
+      - run: uv sync --locked --check
+        working-directory: report
+      - run: uv run --no-sync python -c "import cli"
+        working-directory: report
+      - run: npm run test -- --require-report --parallel
+      - run: npm --prefix dashboard run lint
+      - run: npm run build

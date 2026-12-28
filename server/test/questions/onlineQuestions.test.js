@@ -2,6 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createOnlineQuestions } from "../../src/repositories/onlineQuestions.js";
 import { createLectureServer } from "../../test-support/studentAuth.js";
 import { makeClient } from "../../test-support/httpClient.js";
 
@@ -127,11 +131,6 @@ test("onsite and online questions are separate from help and scoped to the origi
 });
 
 test("question history survives restart and completed questions release pending capacity", async (t) => {
-  const { createOnlineQuestions } =
-    await import("../../src/repositories/onlineQuestions.js");
-  const { mkdtempSync, rmSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
   const directory = mkdtempSync(join(tmpdir(), "lct-questions-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = join(directory, "questions.json");

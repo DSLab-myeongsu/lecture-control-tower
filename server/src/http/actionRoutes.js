@@ -26,6 +26,7 @@ import {
   ticketFor,
   pair as pairEditor,
   resumeEditor,
+  editorResumeConflict,
   editorBound,
   captureCommand,
   editorMatches,
@@ -87,6 +88,7 @@ const isUuid = (value) => typeof value === "string" && uuid.test(value);
 
 export function createActionRoutes({
   lectureSettings,
+  developmentMode = false,
   surveyPath,
   postSurveyPath,
   studentAccessCode,
@@ -107,8 +109,12 @@ export function createActionRoutes({
   log,
   maxConcurrentUploads = 4,
   maxConcurrentCommits = 2,
+  uploadProcessor,
 }) {
-  const chunkUploads = createChunkUploads({ maxConcurrentCommits });
+  const chunkUploads = createChunkUploads({
+    maxConcurrentCommits,
+    uploadProcessor,
+  });
   const accessAttempts = createAuthRateLimit({ maxFailures: 100 });
   const clientAccessAttempts = createAuthRateLimit({ maxFailures: 5 });
   const legacyAccessAttempts = createAuthRateLimit();
@@ -116,18 +122,21 @@ export function createActionRoutes({
   let activeLargeRequests = 0;
   let activeLayoutRequests = 0;
   const activeWorkSeats = new Set();
-  const studentState = (student) => ({
-    seatNumber: seatLayout.numberFor(student.seatId) ?? student.seatNumber,
-    pingId: student.pendingPing,
-    questionReplyCount: onlineQuestions.replyCount(student),
-    agentTool: agentTools?.next(student) ?? null,
-    agentToolBatch: agentTools?.nextBatch?.(student) ?? [],
-    screenShareInvite: student.chromeOwner
-      ? null
-      : (student.screenShareInvite ?? null),
-    helpRequestStatus: helpRequests.activeFor(student)?.status ?? null,
-    activeHelpRequestId: helpRequests.activeFor(student)?.id ?? null,
-  });
+  const studentState = (student) => {
+    const activeHelp = helpRequests.activeFor(student);
+    return {
+      seatNumber: seatLayout.numberFor(student.seatId) ?? student.seatNumber,
+      pingId: student.pendingPing,
+      questionReplyCount: onlineQuestions.replyCount(student),
+      agentTool: agentTools?.next(student) ?? null,
+      agentToolBatch: agentTools?.nextBatch?.(student) ?? [],
+      screenShareInvite: student.chromeOwner
+        ? null
+        : (student.screenShareInvite ?? null),
+      helpRequestStatus: activeHelp?.status ?? null,
+      activeHelpRequestId: activeHelp?.id ?? null,
+    };
+  };
   const route = async function route(request, response, mode) {
     const url = new URL(request.url, "http://localhost");
     const match = /^\/api\/(student|dashboard)\/(.+)$/.exec(url.pathname);
@@ -313,6 +322,8 @@ export function createActionRoutes({
           const editorToken = pairEditor(requestStudent, token, headerHost);
           if (!editorToken)
             return fail(403, "연동 코드가 만료되었거나 이미 사용되었습니다.");
+          // 새 편집기 세대가 시작되면 좌석 상세의 실습 자료도 함께 갱신한다.
+          events.emit("work:changed", { seatId: requestStudent.seatId });
           broadcastStudents();
           sendJson(response, 200, {
             sessionToken: editorToken,
@@ -329,9 +340,20 @@ export function createActionRoutes({
             !requestStudent.chromeOwner ||
             requestStudent.floatingShare !== true ||
             requestStudent.clientId !== headerClient ||
-            !isUuid(headerHost) ||
-            !resumeEditor(requestStudent, token, headerHost)
+            !isUuid(headerHost)
           )
+            return fail(
+              403,
+              "편집기 세션이 만료되었습니다.",
+              "SESSION_AUTH_FAILED",
+            );
+          if (editorResumeConflict(requestStudent, token, headerHost))
+            return fail(
+              409,
+              "다른 실습 창이 연결되어 있습니다.",
+              "HOST_ALREADY_ACTIVE",
+            );
+          if (!resumeEditor(requestStudent, token, headerHost))
             return fail(
               403,
               "편집기 세션이 만료되었습니다.",
@@ -356,6 +378,15 @@ export function createActionRoutes({
           requestStudent.clientId === headerClient &&
           chromeMatches(requestStudent, token);
         if (
+          requestStudent.clientId !== headerClient ||
+          !authorized(requestStudent)
+        )
+          return fail(
+            403,
+            "Invalid session credentials",
+            "SESSION_AUTH_FAILED",
+          );
+        if (
           (chrome || (requestStudent.chromeOwner && !editor)) &&
           !chromeActions.has(action) &&
           !(requestStudent.chromeOwner && action === "disconnect")
@@ -370,15 +401,6 @@ export function createActionRoutes({
             action === "chrome/ticket")
         )
           return fail(403, "Editor session action not permitted");
-        if (
-          requestStudent.clientId !== headerClient ||
-          !authorized(requestStudent)
-        )
-          return fail(
-            403,
-            "Invalid session credentials",
-            "SESSION_AUTH_FAILED",
-          );
         if (
           !editor &&
           !chrome &&
@@ -475,6 +497,7 @@ export function createActionRoutes({
                         ? 262144
                         : 16384,
           {
+            uploadProcessor,
             spool:
               (large && !withImage && action !== "work:chunk") || layoutRequest,
           },
@@ -567,12 +590,25 @@ export function createActionRoutes({
             body.floating = false;
             body.extensionHostId = null;
           }
-          const existing = [
-            ...students.values(),
-            ...[...recoverableStudents.values()]
-              .filter((entry) => entry.expiresAt > Date.now())
-              .map((entry) => entry.student),
-          ].find((student) => student.clientId === clientId);
+          let existing = null;
+          for (const student of students.values()) {
+            if (student.clientId === clientId) {
+              existing = student;
+              break;
+            }
+          }
+          if (!existing) {
+            const now = Date.now();
+            for (const entry of recoverableStudents.values()) {
+              if (
+                entry.expiresAt > now &&
+                entry.student.clientId === clientId
+              ) {
+                existing = entry.student;
+                break;
+              }
+            }
+          }
           if (existing) {
             if (
               (body.seatId && body.seatId !== existing.seatId) ||
@@ -700,6 +736,22 @@ export function createActionRoutes({
           if (action === "chrome/state") {
             if (!chrome && !student.chromeOwner)
               return fail(403, "Chrome pairing required");
+            const validSubmissionId = (value) =>
+              typeof value === "string" && /^[A-Za-z0-9_-]{32}$/.test(value);
+            if (
+              validSubmissionId(body.surveySubmissionId) ||
+              validSubmissionId(body.postSurveySubmissionId)
+            ) {
+              student.surveySubmissions = {
+                ...student.surveySubmissions,
+                ...(validSubmissionId(body.surveySubmissionId)
+                  ? { survey: body.surveySubmissionId }
+                  : {}),
+                ...(validSubmissionId(body.postSurveySubmissionId)
+                  ? { evaluation: body.postSurveySubmissionId }
+                  : {}),
+              };
+            }
             if (student.chromeOwner) {
               student.lastSeen = Date.now();
               acknowledgeSession(student);
@@ -734,7 +786,12 @@ export function createActionRoutes({
             return true;
           }
           if (editor && ["disconnect", "suspend"].includes(action)) {
-            onDetach(student);
+            const workspaceTransition =
+              action === "suspend" && body.preserveSession === true;
+            onDetach(student, {
+              preserveSession: workspaceTransition,
+              workspaceTransition,
+            });
             sendJson(response, 200, { ok: true });
             return true;
           }
@@ -911,7 +968,12 @@ export function createActionRoutes({
       if (
         role === "student" &&
         result.status === 200 &&
-        ["connect", "disconnect"].includes(action)
+        [
+          "connect",
+          "disconnect",
+          "chrome/disconnect",
+          "chrome/cancel-registration",
+        ].includes(action)
       ) {
         const seatId = result.data.seatId ?? body.seatId;
         await chunkUploads
@@ -932,7 +994,11 @@ export function createActionRoutes({
             body.seatId,
             students.get(body.seatId)?.telemetrySessionId ?? null,
           )
-          .catch(() => {});
+          .catch((error) =>
+            log("warn", "upload_cleanup_failed", {
+              code: error.code ?? "UPLOAD_CLEANUP_FAILED",
+            }),
+          );
       }
       if (role === "student" && action === "work:sync" && result.status >= 400)
         log("warn", "work_request_rejected", {
@@ -980,6 +1046,18 @@ export function createActionRoutes({
       if (layoutRequest) activeLayoutRequests--;
     }
   };
-  route.close = () => chunkUploads.close();
+  route.discardSeat = (seatId, keepSessionId = null) =>
+    chunkUploads.discardSeat(seatId, keepSessionId).catch((error) =>
+      log("warn", "upload_cleanup_failed", {
+        code: error.code ?? "UPLOAD_CLEANUP_FAILED",
+      }),
+    );
+  route.close = () => {
+    deduplication.clear();
+    accessAttempts.clear();
+    clientAccessAttempts.clear();
+    legacyAccessAttempts.clear();
+    return chunkUploads.close();
+  };
   return route;
 }

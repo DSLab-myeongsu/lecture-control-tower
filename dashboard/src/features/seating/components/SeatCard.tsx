@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   Bell,
   CircleAlert,
@@ -27,7 +28,7 @@ interface SeatCardProps {
   onSelect: () => void;
 }
 
-export default function SeatCard({
+function SeatCard({
   seat,
   studentStatus,
   helpStatus,
@@ -138,3 +139,5 @@ export default function SeatCard({
     </button>
   );
 }
+
+export default memo(SeatCard);

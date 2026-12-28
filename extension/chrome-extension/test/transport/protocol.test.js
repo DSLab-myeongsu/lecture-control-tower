@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  closeRealtime,
+  ensureRealtime,
+  isRealtimeConnected,
   normalizeServer,
   post,
   realtimePost,
+  setRealtimeHandlers,
   hostPermission,
 } from "../../src/protocol.js";
 const identity = {
@@ -112,17 +116,37 @@ test("Chrome realtime RPC reuses a scoped socket and sends no credentials in the
   t.after(() => {
     globalThis.WebSocket = original;
   });
-  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }));
+  const httpCalls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    httpCalls.push({ url: String(url), body: JSON.parse(init.body) });
+    return Response.json({ ok: true });
+  });
   const session = { ...identity, sessionToken: identity.ticket };
-  const id = crypto.randomUUID();
+  const questionId = crypto.randomUUID();
   assert.equal(
-    (await realtimePost(session, "questions/send", { text: "question" }, id))
+    (
+      await realtimePost(
+        session,
+        "questions/send",
+        { text: "question" },
+        questionId,
+      )
+    ).ok,
+    true,
+  );
+  assert.equal(httpCalls.length, 1);
+  assert.ok(httpCalls[0].url.endsWith("/api/student/questions/send"));
+  assert.equal(httpCalls[0].body.id, questionId);
+
+  const signalId = crypto.randomUUID();
+  assert.equal(
+    (await realtimePost(session, "chrome/signal", { signal: "green" }, signalId))
       .ok,
     true,
   );
   assert.equal((await realtimePost(session, "chrome/state")).ok, true);
   assert.equal(sockets.length, 1);
-  assert.equal(messages[0].packet.id, id);
+  assert.equal(messages[0].packet.id, signalId);
   assert.equal(messages[0].packet.runId, identity.runId);
   assert.equal(messages[0].packet.body.seatId, identity.seatId);
   await realtimePost(session, "disconnect");
@@ -145,7 +169,7 @@ test("changing client identity isolates old websocket responses from new request
       this.readyState = 3;
     }
     reply(data, requestId = this.packet.requestId) {
-      this.onmessage({
+      this.onmessage?.({
         data: JSON.stringify({
           event: "rpc:result",
           requestId,
@@ -297,7 +321,7 @@ test("transient RPC server errors fall back only for reads and respect cooldown"
   assert.equal((await realtimePost(session, "chrome/state", {}, id)).ok, true);
   assert.equal(requests[0].id, id);
   assert.equal(sockets[0].readyState, 3);
-  await realtimePost(session, "questions/list");
+  await realtimePost(session, "chrome/state");
   assert.equal(sockets.length, 1);
   await assert.rejects(realtimePost(session, "chrome/signal"), { status: 503 });
   assert.equal(requests.length, 2);
@@ -341,4 +365,107 @@ test("chrome/screen-share/frame always bypasses WebSocket RPC and uses HTTP POST
   assert.equal(requests[0].packet.id, id);
   assert.equal(requests[0].packet.body.shareId, "share-1");
   assert.equal(requests[0].packet.body.frame, "AA==");
+});
+
+test("ensureRealtime uses wss on https, dispatches survey:completed, and tracks open state", async (t) => {
+  const original = globalThis.WebSocket;
+  const urls = [];
+  const sockets = [];
+  class FakeSocket {
+    static OPEN = 1;
+    constructor(url) {
+      urls.push(String(url));
+      this.readyState = 1;
+      sockets.push(this);
+      queueMicrotask(() => this.onopen?.());
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = FakeSocket;
+  const opened = [];
+  const events = [];
+  setRealtimeHandlers({
+    onOpen: (info) => opened.push(info),
+    onEvent: (event, payload) => events.push({ event, payload }),
+  });
+  t.after(() => {
+    closeRealtime();
+    setRealtimeHandlers({});
+    globalThis.WebSocket = original;
+  });
+  const prodSession = {
+    ...identity,
+    serverUrl: "https://dslab-teaching-assistant.com",
+    sessionToken: identity.ticket,
+  };
+  ensureRealtime(prodSession);
+  await new Promise(setImmediate);
+  assert.equal(
+    urls[0],
+    "wss://dslab-teaching-assistant.com/api/student/companion-socket",
+  );
+  assert.equal(isRealtimeConnected(prodSession), true);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].reconnected, false);
+  sockets[0].onmessage({
+    data: JSON.stringify({ event: "realtime:heartbeat" }),
+  });
+  sockets[0].onmessage({
+    data: JSON.stringify({
+      event: "survey:completed",
+      payload: { kind: "survey", course: "ai-agents", submissionId: "s".repeat(32) },
+    }),
+  });
+  assert.deepEqual(events, [
+    {
+      event: "survey:completed",
+      payload: { kind: "survey", course: "ai-agents", submissionId: "s".repeat(32) },
+    },
+  ]);
+  closeRealtime();
+  assert.equal(isRealtimeConnected(prodSession), false);
+});
+
+test("idempotent student mutations fall back to HTTP with the same request ID when WebSocket fails", async (t) => {
+  const original = globalThis.WebSocket;
+  const httpRequests = [];
+  class FailingSocket {
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 3;
+      queueMicrotask(() => this.onerror?.());
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = FailingSocket;
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    httpRequests.push({ url: String(url), body: JSON.parse(init.body) });
+    return Response.json({ ok: true });
+  });
+  const session = {
+    ...identity,
+    sessionToken: identity.ticket,
+    clientId: crypto.randomUUID(),
+  };
+  const questionId = crypto.randomUUID();
+  const helpId = crypto.randomUUID();
+  assert.equal(
+    (await realtimePost(session, "questions/send", { text: "질문" }, questionId)).ok,
+    true,
+  );
+  assert.equal(
+    (await realtimePost(session, "help-request", {}, helpId)).ok,
+    true,
+  );
+  assert.equal(httpRequests.length, 2);
+  assert.equal(httpRequests[0].body.id, questionId);
+  assert.equal(httpRequests[1].body.id, helpId);
+  await realtimePost(session, "disconnect");
 });

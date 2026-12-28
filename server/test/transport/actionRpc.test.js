@@ -24,7 +24,20 @@ test("realtime action preserves authenticated headers and envelope", async () =>
     status: 429,
     data: { error: "busy" },
     retryAfter: "2",
+    errorCode: null,
   });
+
+  const withErrorCode = await dispatchRealtimeAction(
+    async (_request, response) => {
+      response.lctErrorCode = "RATE_LIMITED";
+      sendJson(response, 429, { error: "busy", code: "RATE_LIMITED" });
+    },
+    upgrade,
+    "tunnel",
+    "student",
+    { action: "heartbeat", packet },
+  );
+  assert.equal(withErrorCode.errorCode, "RATE_LIMITED");
 });
 test("realtime action rejects cross-role and upload routes", async () => {
   for (const action of [

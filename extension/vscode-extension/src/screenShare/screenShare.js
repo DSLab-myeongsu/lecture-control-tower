@@ -95,7 +95,12 @@ async function openScreenShare(session, sendRequest, invite) {
         chunks.push(chunk);
       }
       const raw = Buffer.concat(chunks);
-      const body = JSON.parse(raw.toString() || "{}");
+      let body;
+      try {
+        body = JSON.parse(raw.toString() || "{}");
+      } catch {
+        return reply(400, {});
+      }
       lastActivity = Date.now();
       if (action === "start") {
         if (shareId || registration) return reply(409, {});

@@ -8,6 +8,9 @@ import {
   registrationRequestHash,
 } from "./studentAuth.js";
 import { randomUUID } from "node:crypto";
+
+const MAX_WORK_SYNC_EVENTS = 500;
+const MAX_SEEN_WORK_IDS = 2000;
 import { processUpload, RequestBodyError } from "../http/json.js";
 import {
   applyTelemetrySummary,
@@ -50,6 +53,7 @@ const reply = (status, data) => ({ status, data });
 // 통신 방식과 독립적으로 수강생 및 조교의 업무 요청을 처리한다.
 export function createSessionActions({
   analyzeHelp = async () => {},
+  uploadProcessor = processUpload,
   stunUrls = ["stun:stun.l.google.com:19302"],
   onlineQuestions,
   attachments,
@@ -67,7 +71,6 @@ export function createSessionActions({
   broadcastStudents,
   broadcastHelpRequests,
   broadcastActivityLogs,
-  flushHelpActivity = () => {},
   removeStudent,
   notify,
   screenFrame,
@@ -85,6 +88,7 @@ export function createSessionActions({
     connectId,
     recoveringStudent,
     token,
+    bodyBytes = null,
     authorized = (student) => validSession(student, token),
   }) {
     const browserShare =
@@ -92,11 +96,13 @@ export function createSessionActions({
     const actionKey = `${role}/${browserShare ? action.slice("chrome/".length) : action}`;
     let stage = "handle_action";
     function readBody(maxBytes = 8192) {
-      const frame = Buffer.isBuffer(body.frame) ? body.frame : null;
-      const size = frame
-        ? frame.length +
-          Buffer.byteLength(JSON.stringify({ ...body, frame: null }))
-        : Buffer.byteLength(JSON.stringify(body));
+      const size =
+        typeof bodyBytes === "number" && Number.isFinite(bodyBytes)
+          ? bodyBytes
+          : Buffer.isBuffer(body.frame)
+            ? body.frame.length +
+              Buffer.byteLength(JSON.stringify({ ...body, frame: null }))
+            : Buffer.byteLength(JSON.stringify(body));
       if (size > maxBytes)
         throw new RequestBodyError(
           "REQUEST_TOO_LARGE",
@@ -157,7 +163,11 @@ export function createSessionActions({
           text,
           seatLayout.numberFor(seatId) ?? student.seatNumber,
           requestId ?? connectId,
-          { kind, attached: Boolean(image) },
+          {
+            kind,
+            attached: Boolean(image),
+            anonymous: Boolean(body?.anonymous),
+          },
         );
         let questionAttachmentPath = null;
         if (!result.error && image && !result.question.answeredAt) {
@@ -619,7 +629,7 @@ export function createSessionActions({
         )
           return reply(403, { error: "Invalid registration credentials" });
         // 먼저 폐기 기록을 저장하여 뒤늦게 도착하는 등록 요청도 차단한다.
-        revokedClients.closeRegistrationRequest(clientId, connectId);
+        revokedClients.closeRegistrationRequest?.(clientId, connectId);
         if (student) {
           if (students.get(student.seatId) === student)
             removeStudent(student, "미확인 Chrome 등록 취소");
@@ -940,16 +950,16 @@ export function createSessionActions({
         if (Array.isArray(workSnapshots)) {
           student.workSnapshots ??= [];
           student.workSyncEvents ??= [];
+          student.workSyncOffset ??= 0;
           student.workSyncById ??= new Map();
-          // 동일 ID를 별도 Set에 중복 보관하지 않는다.
-          student.seenWorkIds = student.workSyncById;
+          student.seenWorkIds ??= new Set(student.workSyncById.keys());
           student.seatNumber =
             seatLayout.numberFor(seatId) ?? student.seatNumber;
           for (const input of workSnapshots.slice(0, 2)) {
             stage = "normalize_snapshot";
             const validation = normalizedWork
               ? { snapshot: input, reason: null }
-              : await processUpload({ snapshot: input, normalize: true });
+              : await uploadProcessor({ snapshot: input, normalize: true });
             if (students.get(seatId) !== student || !authorized(student))
               return reply(404, { error: "Session changed" });
             const item = validation?.snapshot;
@@ -992,7 +1002,7 @@ export function createSessionActions({
                 acknowledgedSnapshotIds.push(item.id);
                 continue;
               }
-              log("info", "work_snapshot_stored", {
+              log("debug", "work_snapshot_stored", {
                 seatId,
                 snapshotId: item.id,
                 trigger: item.trigger,
@@ -1019,6 +1029,7 @@ export function createSessionActions({
               // 실시간 동기화는 최근 20건의 화면 이력과 분리한다. 본문은 기존 저장소를 재사용한다.
               student.workSyncEvents.push(snapshotMetadata);
               student.workSyncById.set(item.id, snapshotMetadata);
+              student.seenWorkIds.add(item.id);
               student.workSnapshots.unshift(snapshotMetadata);
               rememberAnalysisEvent(student, snapshotMetadata);
             }
@@ -1048,7 +1059,22 @@ export function createSessionActions({
           const retainedIds = new Set(
             student.workSnapshots.map((item) => item.id),
           );
-          // 세션 내 이미 수신한 ID를 유지하여 오래된 재전송도 중복 등록하지 않는다.
+          // 실시간 동기화 버퍼를 슬라이딩 윈도로 제한해 장시간 세션 메모리 누적을 방지한다.
+          if (student.workSyncEvents.length > MAX_WORK_SYNC_EVENTS) {
+            const overflow =
+              student.workSyncEvents.length - MAX_WORK_SYNC_EVENTS;
+            const evicted = student.workSyncEvents.splice(0, overflow);
+            student.workSyncOffset += overflow;
+            for (const evictedItem of evicted) {
+              if (!retainedIds.has(evictedItem.id)) {
+                student.workSyncById.delete(evictedItem.id);
+              }
+            }
+          }
+          while (student.seenWorkIds.size > MAX_SEEN_WORK_IDS) {
+            const oldestId = student.seenWorkIds.values().next().value;
+            student.seenWorkIds.delete(oldestId);
+          }
           for (const id of student.aiResults?.keys() ?? [])
             if (!retainedIds.has(id)) student.aiResults.delete(id);
         }
@@ -1118,7 +1144,6 @@ export function createSessionActions({
         });
         broadcastHelpRequests();
         broadcastStudents();
-        flushHelpActivity();
         return reply(200, { ok: true, request: publicRequest });
       }
       if (actionKey === "student/help-request") {
@@ -1190,13 +1215,10 @@ export function createSessionActions({
         }
         broadcastHelpRequests();
         broadcastStudents();
-        flushHelpActivity();
         return reply(200, {
           ok: true,
           request:
-            helpRequests
-              .snapshot()
-              .find((request) => request.id === helpRequest.id) ??
+            helpRequests.getPublic(helpRequest.id) ??
             helpRequests.publicRequest(helpRequest),
         });
       }
@@ -1282,10 +1304,8 @@ export function createSessionActions({
         broadcastHelpRequests();
         broadcastStudents();
         wakeStudent(students.get(result.request.seatId));
-        const logsChanged = flushHelpActivity();
         // 이전 실행의 기록은 별도 조회이므로 로그 장애 중에도 화면을 갱신할 수 있게 한다.
-        if (runId !== activityLogs.run.id && !logsChanged)
-          broadcastActivityLogs();
+        if (runId !== activityLogs.run.id) broadcastActivityLogs();
         log(
           "info",
           {

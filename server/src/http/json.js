@@ -1,9 +1,11 @@
+import { onWorkerResult } from "../workerMessages.js";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 
 const INLINE_JSON_BYTES = 256 * 1024;
+const UPLOAD_WORKER_TIMEOUT_MS = 60_000;
 
 // 검증된 요청 오류만 HTTP 4xx 응답으로 처리한다.
 export class RequestBodyError extends Error {
@@ -15,39 +17,145 @@ export class RequestBodyError extends Error {
   }
 }
 
-export function processUpload(workerData) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./uploadWorker.js", import.meta.url), {
-      workerData,
-    });
-    let answered = false;
-    worker.once("message", (message) => {
-      answered = true;
-      if (message.error)
-        reject(
-          Object.assign(new Error(message.error), {
-            code: message.code ?? "UPLOAD_WORKER_FAILED",
-            stage: message.stage,
-          }),
+const MAX_IDLE_UPLOAD_WORKERS = 2;
+// 서버별 워커 풀을 사용하여 한 서버의 종료가 다른 서버에 영향을 주지 않도록 한다.
+export function createUploadWorkerPool() {
+  const idleUploadWorkers = [];
+  const activeUploadWorkers = new Set();
+  let uploadWorkersClosed = false;
+
+  function acquireUploadWorker() {
+    const existing = idleUploadWorkers.pop();
+    if (existing) {
+      existing.ref();
+      return existing;
+    }
+    return new Worker(new URL("./uploadWorker.js", import.meta.url));
+  }
+
+  function releaseUploadWorker(worker) {
+    if (
+      !uploadWorkersClosed &&
+      idleUploadWorkers.length < MAX_IDLE_UPLOAD_WORKERS
+    ) {
+      worker.unref();
+      idleUploadWorkers.push(worker);
+      return;
+    }
+    void worker.terminate();
+  }
+
+  function close() {
+    uploadWorkersClosed = true;
+    while (idleUploadWorkers.length > 0) {
+      const worker = idleUploadWorkers.pop();
+      void worker.terminate().catch(() => {});
+    }
+    for (const worker of activeUploadWorkers) {
+      void worker.terminate().catch(() => {});
+    }
+    activeUploadWorkers.clear();
+  }
+
+  function processUpload(workerData) {
+    if (uploadWorkersClosed) {
+      return Promise.reject(
+        new RequestBodyError("SERVER_CLOSING", "Server is shutting down", 503),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      const worker = acquireUploadWorker();
+      activeUploadWorkers.add(worker);
+      let answered = false;
+      const finish = (callback, reusable) => {
+        if (answered) return;
+        answered = true;
+        activeUploadWorkers.delete(worker);
+        clearTimeout(timer);
+        removeResultListener();
+        worker.off("error", onError);
+        worker.off("exit", onExit);
+        if (reusable) releaseUploadWorker(worker);
+        else void worker.terminate();
+        callback();
+      };
+      const timer = setTimeout(() => {
+        finish(
+          () =>
+            reject(
+              Object.assign(new Error("Upload worker timed out"), {
+                code: "UPLOAD_WORKER_TIMEOUT",
+                stage: "worker_runtime",
+              }),
+            ),
+          false,
         );
-      else resolve(message.result);
-    });
-    worker.once("error", (error) =>
-      reject(Object.assign(error, { stage: "worker_runtime" })),
-    );
-    worker.once("exit", (code) => {
-      if (code !== 0 || !answered)
-        reject(
-          Object.assign(new Error("Upload worker exited"), {
-            code: "UPLOAD_WORKER_FAILED",
-            stage: "worker_runtime",
-          }),
+      }, UPLOAD_WORKER_TIMEOUT_MS);
+      timer.unref?.();
+      const removeResultListener = onWorkerResult(worker, (message) => {
+        if (message.error) {
+          finish(
+            () =>
+              reject(
+                Object.assign(new Error(message.error), {
+                  code: message.code ?? "UPLOAD_WORKER_FAILED",
+                  stage: message.stage,
+                }),
+              ),
+            true,
+          );
+        } else {
+          finish(() => resolve(message.result), true);
+        }
+      });
+      const onError = (error) => {
+        finish(
+          () => reject(Object.assign(error, { stage: "worker_runtime" })),
+          false,
         );
+      };
+      const onExit = (code) => {
+        finish(
+          () =>
+            reject(
+              Object.assign(
+                new Error(
+                  code === 0
+                    ? "Upload worker exited"
+                    : `Upload worker exited (${code})`,
+                ),
+                {
+                  code: "UPLOAD_WORKER_FAILED",
+                  stage: "worker_runtime",
+                },
+              ),
+            ),
+          false,
+        );
+      };
+      worker.once("error", onError);
+      worker.once("exit", onExit);
+      try {
+        worker.postMessage(workerData);
+      } catch (error) {
+        onError(error);
+      }
     });
-  });
+  }
+  return { processUpload, close };
 }
 
+// 독립적인 저수준 호출에서도 기존 인터페이스를 유지한다.
+export const { processUpload } = createUploadWorkerPool();
+
 export function sendJson(response, status, body) {
+  // 사용자 데이터나 요청 본문 대신 서버가 정한 오류 코드만 로그에 전달한다.
+  if (
+    status >= 400 &&
+    typeof body?.code === "string" &&
+    /^[A-Z][A-Z0-9_]{1,79}$/.test(body.code)
+  )
+    response.lctErrorCode = body.code;
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
@@ -110,7 +218,7 @@ export async function readBinary(request, maxBytes) {
 export async function readJson(
   request,
   maxBytes = 8192,
-  { spool = false } = {},
+  { spool = false, uploadProcessor = processUpload } = {},
 ) {
   const tooLarge = () =>
     new RequestBodyError("REQUEST_TOO_LARGE", "Request too large", 413);
@@ -150,7 +258,7 @@ export async function readJson(
     stage = "parse_body";
     try {
       return validate(
-        await processUpload({ path: join(directory, "body.json") }),
+        await uploadProcessor({ path: join(directory, "body.json") }),
       );
     } catch (error) {
       if (error.code === "INVALID_JSON")

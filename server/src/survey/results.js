@@ -31,30 +31,6 @@ export const surveyResultQuestions = (course, rows) =>
     ? [...course.questions, LEGACY_PACE]
     : course.questions;
 
-export function seatResponseGroups(surveyRows, evaluationRows, seatSearch) {
-  const groups = new Map();
-  for (const [category, entries] of [
-    ["survey", surveyRows],
-    ["evaluation", evaluationRows],
-  ]) {
-    for (const [timestamp, answers] of entries) {
-      const seat = String(answers.seat ?? "").trim();
-      const key = seat.toLowerCase();
-      if (!key.includes(seatSearch.toLowerCase())) continue;
-      if (!groups.has(key))
-        groups.set(key, { seat, survey: [], evaluation: [] });
-      groups.get(key)[category].push([timestamp, answers]);
-    }
-  }
-  return [...groups.entries()]
-    .sort(
-      ([first], [second]) =>
-        Number(!first) - Number(!second) ||
-        (first < second ? -1 : first > second ? 1 : 0),
-    )
-    .map(([, group]) => group);
-}
-
 // CSV 파일에서 수식으로 실행될 수 있는 응답을 일반 텍스트로 처리한다.
 export function csvCell(value) {
   value = String(value ?? "");

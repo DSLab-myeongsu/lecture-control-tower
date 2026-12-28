@@ -9,7 +9,6 @@ import "./features/seating/seating.css";
 import "./features/studentWork/studentWork.css";
 import "./features/helpRequests/helpRequests.css";
 import "./features/activityLogs/activityLogs.css";
-import "./features/lectureAnalysis/lectureAnalysis.css";
 import "./shared/styles/responsive.css";
 
 createRoot(document.getElementById("root")!).render(

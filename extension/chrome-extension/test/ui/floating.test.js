@@ -105,34 +105,67 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
   backdrop.listeners.click();
   assert.equal(panel.hidden, true);
   assert.deepEqual(sentMessages, [
+    { message: { panelExpanded: true }, origin: "chrome-extension://test" },
     { message: { closeModal: true }, origin: "chrome-extension://test" },
+    { message: { panelExpanded: false }, origin: "chrome-extension://test" },
   ]);
   panel.children[0].children[1].listeners.click();
   assert.equal(backdrop.hidden, true);
   reportQuestions(false);
   assert.equal(panel.classes.has("questions-expanded"), false);
   assert.equal(backdrop.hidden, true);
-  messageListener({ origin: "chrome-extension://test", source: frame.contentWindow, data: { quickHelp: { available: true, captureAllowed: false } } });
+  messageListener({
+    origin: "chrome-extension://test",
+    source: frame.contentWindow,
+    data: { quickHelp: { available: true, captureAllowed: false } },
+  });
   assert.equal(quickHelp.hidden, false);
   assert.match(quickHelp.children[1].textContent, /동의/);
   quickHelp.listeners.click({ isTrusted: false });
   assert.equal(panel.hidden, true);
   quickHelp.listeners.click({ isTrusted: true });
-  assert.equal(panel.hidden, false);
+  // 미동의 상태에서는 플로팅 창을 먼저 띄우지 않고 iframe 응답 후 바로 모달로 연다.
+  assert.equal(panel.hidden, true);
+  assert.equal(backdrop.hidden, true);
   assert.deepEqual(sentMessages.at(-1).message, { showHelp: true });
-  const reportHelp = (origin) => messageListener({
-    origin, source: frame.contentWindow, data: { helpExpanded: true },
-  });
+  const reportHelp = (origin, helpExpanded = true) =>
+    messageListener({
+      origin,
+      source: frame.contentWindow,
+      data: { helpExpanded },
+    });
   reportHelp("https://example.com");
+  assert.equal(panel.hidden, true);
   assert.equal(panel.classes.has("help-expanded"), false);
   reportHelp("chrome-extension://test");
+  assert.equal(panel.hidden, false);
   assert.equal(panel.classes.has("help-expanded"), true);
   assert.equal(backdrop.hidden, false);
+  assert.deepEqual(sentMessages.at(-1).message, { focusHelp: true });
   panel.children[0].children[1].listeners.click();
+  assert.equal(panel.hidden, true);
   assert.equal(panel.classes.has("help-expanded"), false);
   assert.equal(backdrop.hidden, true);
   assert.deepEqual(sentMessages.at(-1).message, { closeHelp: true });
-  messageListener({ origin: "chrome-extension://test", source: frame.contentWindow, data: { quickHelp: { available: false } } });
+  // 패널이 닫힌 상태에서 요청 없는 helpExpanded는 무시하고 닫기를 알린다.
+  reportHelp("chrome-extension://test", true);
+  assert.equal(panel.hidden, true);
+  assert.equal(panel.classes.has("help-expanded"), false);
+  assert.deepEqual(sentMessages.at(-1).message, { closeHelp: true });
+  // 빠른 호출 중 이미 동의된 상태 등으로 helpExpanded: false가 돌아오면 일반 패널을 연다.
+  quickHelp.listeners.click({ isTrusted: true });
+  assert.equal(panel.hidden, true);
+  reportHelp("chrome-extension://test", false);
+  assert.equal(panel.hidden, false);
+  assert.equal(panel.classes.has("help-expanded"), false);
+  assert.equal(backdrop.hidden, true);
+  panel.children[0].children[1].listeners.click();
+  assert.equal(panel.hidden, true);
+  messageListener({
+    origin: "chrome-extension://test",
+    source: frame.contentWindow,
+    data: { quickHelp: { available: false } },
+  });
   assert.equal(quickHelp.hidden, true);
   report("온라인 1번");
   assert.equal(status.attributes["data-connected"], "true");

@@ -1,3 +1,4 @@
+import { onWorkerResult } from "../workerMessages.js";
 import {
   createHash,
   createHmac,
@@ -7,45 +8,84 @@ import {
 import { Worker } from "node:worker_threads";
 
 const MODELS_URL = "https://openrouter.ai/api/v1/models";
-export const QUOTE_TTL_MS = 5 * 60_000;
+const QUOTE_TTL_MS = 5 * 60_000;
 
 export const MAX_OUTPUT_TOKENS = 2048;
 
-// 큰 스냅샷의 토큰 계산은 별도 워커에서 수행해 대시보드/학생 통신을 막지 않는다.
+// 큰 스냅샷의 토큰 계산은 별도 워커 풀에서 수행해 대시보드/학생 통신을 막지 않는다.
 const pendingTokenCounts = new Map();
+const idleTokenWorkers = [];
+const activeTokenWorkers = new Set();
+const MAX_IDLE_TOKEN_WORKERS = 2;
+
+function runTokenWorker(packet) {
+  return new Promise((resolve, reject) => {
+    let worker = idleTokenWorkers.pop();
+    if (worker) {
+      worker.ref();
+    } else {
+      try {
+        worker = new Worker(
+          new URL("./analysisTokenWorker.js", import.meta.url),
+        );
+      } catch (error) {
+        reject(error);
+        return;
+      }
+    }
+    activeTokenWorkers.add(worker);
+    let settled = false;
+    const cleanup = () => {
+      activeTokenWorkers.delete(worker);
+      removeResultListener();
+      worker.off("error", onError);
+      worker.off("exit", onExit);
+      clearTimeout(timeout);
+    };
+    const finish = (error, value, reusable = false) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (reusable && idleTokenWorkers.length < MAX_IDLE_TOKEN_WORKERS) {
+        worker.unref();
+        idleTokenWorkers.push(worker);
+      } else {
+        void worker.terminate().catch(() => {});
+      }
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const onMessage = (value) => finish(null, value, true);
+    const onError = (error) => finish(error, null, false);
+    const onExit = (code) =>
+      finish(
+        new Error(`Token counting worker exited without result (${code})`),
+        null,
+        false,
+      );
+    const removeResultListener = onWorkerResult(worker, onMessage);
+    worker.once("error", onError);
+    worker.once("exit", onExit);
+    const timeout = setTimeout(
+      () => finish(new Error("Token counting worker timed out"), null, false),
+      15000,
+    );
+    timeout.unref?.();
+    try {
+      worker.postMessage(packet);
+    } catch (error) {
+      finish(error, null, false);
+    }
+  });
+}
+
 export function countInputTokens(messages, model) {
   // 원문 대신 해시를 보관하고 동일 입력의 계산 결과를 제한적으로 재사용한다.
   const key = createHash("sha256")
     .update(JSON.stringify([model, messages]))
     .digest("hex");
   if (pendingTokenCounts.has(key)) return pendingTokenCounts.get(key);
-  const result = new Promise((resolve, reject) => {
-    const worker = new Worker(
-      new URL("./analysisTokenWorker.js", import.meta.url),
-      { workerData: { messages, model } },
-    );
-    // 결과 없이 종료하거나 응답하지 않는 워커도 반드시 정리한다.
-    let settled = false;
-    const finish = (error, result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      void worker.terminate().catch(() => {});
-      if (error) reject(error);
-      else resolve(result);
-    };
-    const timeout = setTimeout(
-      () => finish(new Error("Token counting worker timed out")),
-      15000,
-    );
-    worker.once("message", (result) => finish(null, result));
-    worker.once("error", (error) => finish(error));
-    worker.once("exit", (code) =>
-      finish(
-        new Error(`Token counting worker exited without result (${code})`),
-      ),
-    );
-  });
+  const result = runTokenWorker({ messages, model });
   pendingTokenCounts.set(key, result);
   if (pendingTokenCounts.size > 64)
     pendingTokenCounts.delete(pendingTokenCounts.keys().next().value);
@@ -191,4 +231,15 @@ export function createAnalysisBudget({
       expiresAt: expiry,
     };
   };
+}
+
+export function closeAnalysisTokenWorkers() {
+  while (idleTokenWorkers.length > 0) {
+    const worker = idleTokenWorkers.pop();
+    void worker.terminate().catch(() => {});
+  }
+  for (const worker of [...activeTokenWorkers]) {
+    activeTokenWorkers.delete(worker);
+    void worker.terminate().catch(() => {});
+  }
 }

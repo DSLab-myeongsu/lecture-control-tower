@@ -25,11 +25,24 @@ function setup() {
     lineCount: 1,
     isDirty: true,
   };
+  const listenerSets = {};
   const event = (name) => (callback) => {
-    events[name] = callback;
+    let set = listenerSets[name];
+    if (!set) {
+      set = new Set();
+      listenerSets[name] = set;
+      events[name] = (...args) => {
+        for (const fn of [...set]) fn(...args);
+      };
+    }
+    set.add(callback);
     return {
       dispose() {
-        delete events[name];
+        set.delete(callback);
+        if (set.size === 0) {
+          delete listenerSets[name];
+          delete events[name];
+        }
       },
     };
   };

@@ -1,5 +1,7 @@
 @media screen {
   :root {
+    /* 응답 유무와 무관하게 iframe의 콘텐츠 폭을 고정한다. */
+    scrollbar-gutter: stable;
     --ink: #24213b;
     --muted: #625e76;
     --accent: #5942a6;
@@ -37,11 +39,6 @@
     outline-offset: 3px;
   }
 
-  .admin-heading {
-    margin: 0 0 12px;
-  }
-
-  .admin-heading h1,
   .results-heading h2,
   .message-panel h1,
   .evaluation-results > h3 {
@@ -85,10 +82,7 @@
   }
 
   .admin-courses a,
-  .date-filter,
-  .seat-filters,
   main > section[aria-labelledby],
-  .evaluation-report,
   .message-panel {
     border: 1px solid var(--line);
     border-radius: var(--card-radius);
@@ -127,31 +121,16 @@
     color: var(--accent);
   }
 
-  .date-filter,
-  .seat-filters,
   main > section[aria-labelledby],
-  .evaluation-report,
   .message-panel {
     padding: var(--card-padding);
   }
 
-  .seat-filters {
-    margin: 0 0 14px;
-  }
-
-  .date-filter :is(input, select),
-  .seat-filters :is(input, select),
   .button {
     min-height: 38px;
     padding: 8px 10px;
     border-radius: var(--control-radius);
     font-size: 13px;
-  }
-
-  .date-filter :is(input, select),
-  .seat-filters :is(input, select) {
-    border-color: var(--line);
-    background: var(--white);
   }
 
   .button {
@@ -171,14 +150,12 @@
     margin: 0 0 14px;
   }
 
-  .results-heading p,
-  .seat-filters > p {
+  .results-heading p {
     font-size: 13px;
   }
 
   .intake-controls,
   .empty-state,
-  .seat-group,
   .comment-card .comment-list li,
   .summary-score {
     background: var(--muted-surface);
@@ -187,10 +164,6 @@
   .result-card {
     border-radius: var(--card-radius);
     box-shadow: var(--card-shadow);
-  }
-
-  .seat-entry {
-    background: var(--white);
   }
 
   .empty-state {
@@ -206,16 +179,147 @@
   .result-label span {
     overflow-wrap: anywhere;
   }
+}
 
-  .report-tools {
-    margin-top: 0;
+.run-filter {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--white);
+}
+.run-filter label {
+  font-weight: 700;
+  color: var(--ink);
+}
+.run-filter small {
+  color: var(--muted);
+  font-weight: 400;
+  margin-left: 4px;
+}
+.run-controls {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.run-controls select {
+  min-width: 0;
+  flex: 1;
+  font: inherit;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--white);
+  color: var(--ink);
+}
+.result-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr));
+  gap: 10px;
+  margin: 14px 0 24px;
+}
+.result-summary .summary-score {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: var(--selected-surface, #f1edf9);
+}
+.result-summary strong {
+  display: block;
+  margin-top: 5px;
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+}
+.result-summary small {
+  font-size: 13px;
+  margin-left: 5px;
+  font-weight: 500;
+}
+.question-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.question-summary .average-score {
+  margin: 0;
+}
+.result-card .result-label strong {
+  font-variant-numeric: tabular-nums;
+}
+.zero-response {
+  color: var(--muted);
+}
+@media screen and (max-width: 600px) {
+  .result-grid {
+    grid-template-columns: 1fr;
   }
+  .run-filter {
+    padding: 12px;
+  }
+  .result-summary {
+    gap: 8px;
+  }
+  .result-summary .summary-score {
+    padding: 12px;
+  }
+}
 
-  .report-heading h1 {
-    font-size: clamp(19px, 2vw, 25px);
+.result-distribution {
+  display: grid;
+  grid-template-columns: minmax(96px, 132px) minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+  margin-top: 14px;
+}
+.result-donut {
+  width: 100%;
+  margin: 6px auto;
+}
+.donut-count {
+  fill: var(--ink);
+  font-size: 22px;
+  font-weight: 700;
+}
+.donut-caption {
+  fill: var(--muted);
+  font-size: 9px;
+}
+.result-card .result-legend {
+  margin: 0;
+}
+.result-legend .result-label {
+  align-items: start;
+  gap: 7px;
+}
+.result-label svg {
+  flex: 0 0 10px;
+  width: 10px;
+  margin-top: 4px;
+}
+.result-label span {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 850px) {
+  .result-distribution {
+    grid-template-columns: 1fr;
+    gap: 10px;
   }
+  .result-donut {
+    width: 132px;
+  }
+}
 
-  .report-heading h2 {
-    font-size: 17px;
-  }
+.participation-detail {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }

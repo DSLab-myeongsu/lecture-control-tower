@@ -5,8 +5,16 @@ const {
 const vscode = require("vscode");
 const { randomUUID } = require("node:crypto");
 const { performance } = require("node:perf_hooks");
-const { mkdirSync } = require("node:fs");
-const { join } = require("node:path");
+const {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  watchFile,
+  unwatchFile,
+} = require("node:fs");
+const { basename, join } = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
 const {
   requestJson,
@@ -17,16 +25,47 @@ const { runAgentTool } = require("./network/agentToolRunner");
 let activeSession = null;
 let statusBar;
 let connecting = false;
-let disconnecting = false;
+let disconnectTask;
+const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
+const MAX_PENDING_LOG_ENTRIES = 500;
+const MAX_LOG_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_LOG_FILES = 20;
+let activeLogLevel = "info";
+let activeIsDevelopmentHost = false;
+const EXTENSION_LOG_FILE_PATTERN =
+  /^extension-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9-]{36}\.jsonl?$/i;
+
 let logChannel;
+let logDirectory;
 let logFilePath;
+let logFileBytes = 0;
 let storagePath;
 let secretStorage;
 const SESSION_STORAGE_KEY = "lectureControl.editorSession";
-let logEntries = [];
+let pendingLogEntries = [];
 let logWriteTimer;
 let logWriteQueue = Promise.resolve();
-let isDevelopmentHost = false;
+let startupConnection = Promise.resolve();
+let developmentLaunchTimer;
+let developmentResumeTimer;
+let windowRegistryTimer;
+let shuttingDown = false;
+let workspaceChangeTask;
+const {
+  PRODUCTION_SERVER,
+  isServerProjectWorkspace,
+  isWorkspaceEligible,
+  takeDevelopmentLaunch,
+  readLocalServerRuntime,
+  registerEligibleWindow,
+  unregisterEligibleWindow,
+  listEligibleWindows,
+  writeTargetedLaunch,
+  takeTargetedLaunch,
+  writeWindowLaunch,
+  takeWindowLaunch,
+  openNewVscodeWindow,
+} = require("./network/developmentWorkspace");
 // 한 VS Code 확장 호스트의 실행 수명에만 유효한 식별자.
 const extensionHostId = randomUUID();
 
@@ -42,20 +81,147 @@ function networkErrorCode(error) {
   );
 }
 
+function createLogFilePath(directory) {
+  return join(
+    directory,
+    `extension-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}.jsonl`,
+  );
+}
+
+function selectExpiredLogFiles(names, maxFiles) {
+  return names
+    .filter((name) => EXTENSION_LOG_FILE_PATTERN.test(name))
+    .sort((first, second) => second.localeCompare(first))
+    .slice(Math.max(0, maxFiles));
+}
+
+const MAX_LOG_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+function collectLogPrunePlan(entries, maxFiles, maxAgeMs) {
+  const names = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name);
+  const toRemove = new Set(selectExpiredLogFiles(names, maxFiles));
+  const remaining = names.filter(
+    (name) => !toRemove.has(name) && EXTENSION_LOG_FILE_PATTERN.test(name),
+  );
+  return { toRemove, remaining, cutoff: Date.now() - maxAgeMs };
+}
+
+function pruneLogFilesSync(
+  directory,
+  maxFiles = MAX_LOG_FILES - 1,
+  maxAgeMs = MAX_LOG_AGE_MS,
+) {
+  try {
+    const entries = readdirSync(directory, { withFileTypes: true });
+    const { toRemove, remaining, cutoff } = collectLogPrunePlan(
+      entries,
+      maxFiles,
+      maxAgeMs,
+    );
+    for (const name of remaining) {
+      try {
+        if (statSync(join(directory, name)).mtimeMs < cutoff) toRemove.add(name);
+      } catch {
+        /* 개별 파일 stat 실패는 무시한다. */
+      }
+    }
+    for (const name of toRemove) {
+      rmSync(join(directory, name), { force: true });
+    }
+  } catch {
+    /* 오래된 진단 로그 정리 실패는 연결 기능에 영향을 주지 않는다. */
+  }
+}
+
+async function pruneLogFilesAsync(
+  fs,
+  directory,
+  maxFiles = MAX_LOG_FILES - 1,
+  maxAgeMs = MAX_LOG_AGE_MS,
+) {
+  try {
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    const { toRemove, remaining, cutoff } = collectLogPrunePlan(
+      entries,
+      maxFiles,
+      maxAgeMs,
+    );
+    for (const name of remaining) {
+      try {
+        const info = await fs.stat(join(directory, name));
+        if (info.mtimeMs < cutoff) toRemove.add(name);
+      } catch {
+        /* 개별 파일 stat 실패는 무시한다. */
+      }
+    }
+    for (const name of toRemove) {
+      await fs.rm(join(directory, name), { force: true });
+    }
+  } catch {
+    /* 오래된 진단 로그 정리 실패는 연결 기능에 영향을 주지 않는다. */
+  }
+}
+
+const SENSITIVE_LOG_KEY_PATTERN =
+  /(?:token|ticket|accesscode|password|secret|authorization|api[_-]?key|cookie)/i;
+
+function redactSensitiveText(value, seen = new WeakSet()) {
+  if (typeof value === "string") {
+    return value
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
+      .replace(
+        /([?&](?:token|accessCode|code|ticket|identity|password|secret|authorization|apikey|api_key|api-key|cookie)=)[^&#\s]+/gi,
+        "$1[REDACTED]",
+      );
+  }
+  if (!value || typeof value !== "object") return value;
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitiveText(item, seen));
+  }
+  const redacted = {};
+  for (const [key, entry] of Object.entries(value)) {
+    redacted[key] = SENSITIVE_LOG_KEY_PATTERN.test(key)
+      ? "[REDACTED]"
+      : redactSensitiveText(entry, seen);
+  }
+  return redacted;
+}
+
+function resolveExtensionLogLevel(isDevelopmentHost) {
+  const configured = String(process.env.LCT_LOG_LEVEL ?? "")
+    .trim()
+    .toLowerCase();
+  if (Object.hasOwn(LOG_LEVELS, configured)) return configured;
+  return isDevelopmentHost ? "debug" : "info";
+}
+
 function log(level, event, error, details = {}) {
+  const normalizedLevel = Object.hasOwn(LOG_LEVELS, level) ? level : "info";
+  if (LOG_LEVELS[normalizedLevel] < (LOG_LEVELS[activeLogLevel] ?? LOG_LEVELS.info))
+    return;
+  const safeDetails =
+    details && typeof details === "object" && !Array.isArray(details)
+      ? redactSensitiveText(details)
+      : {};
   const entry = {
     timestamp: new Date().toISOString(),
-    level,
+    level: normalizedLevel,
     event,
-    ...details,
+    ...safeDetails,
     ...(error
       ? {
           errorType: error.name,
           errorCode: networkErrorCode(error),
-          errorMessage: error.message,
-          ...(error.diagnostic ? { diagnostic: error.diagnostic } : {}),
-          ...(describeNetworkError
-            ? { errorChain: describeNetworkError(error) }
+          errorMessage: redactSensitiveText(error.message),
+          ...(error.diagnostic
+            ? { diagnostic: redactSensitiveText(error.diagnostic) }
+            : {}),
+          ...(describeNetworkError && !error.diagnostic?.errorChain
+            ? { errorChain: redactSensitiveText(describeNetworkError(error)) }
             : {}),
           ...(Number.isInteger(error.status)
             ? { statusCode: error.status }
@@ -65,7 +231,13 @@ function log(level, event, error, details = {}) {
   };
   logChannel?.appendLine(JSON.stringify(entry));
   if (!logFilePath) return;
-  logEntries.push(entry);
+  if (pendingLogEntries.length >= MAX_PENDING_LOG_ENTRIES) {
+    pendingLogEntries.splice(
+      0,
+      pendingLogEntries.length - MAX_PENDING_LOG_ENTRIES + 1,
+    );
+  }
+  pendingLogEntries.push(entry);
   if (!logWriteTimer)
     logWriteTimer = setTimeout(() => {
       logWriteTimer = undefined;
@@ -74,19 +246,30 @@ function log(level, event, error, details = {}) {
 }
 
 function flushLog() {
-  if (!logFilePath || !logEntries.length) return logWriteQueue;
-  const destination = logFilePath;
-  // 디스크 쓰기/flush 및 전체 로그 직렬화가 저장과 커널 이벤트를 동기적으로 막지 않도록 배치한다.
+  if (!logFilePath || !pendingLogEntries.length) return logWriteQueue;
+  const batch = pendingLogEntries.splice(0);
+  const directory = logDirectory;
+  // 디스크 쓰기와 로테이션이 저장과 커널 이벤트를 동기적으로 막지 않도록 JSONL로 배치 추가한다.
   logWriteQueue = logWriteQueue.then(async () => {
     const fs = require("node:fs/promises");
-    const temporaryPath = `${destination}.${randomUUID()}.tmp`;
+    const serialized = batch.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+    const byteLength = Buffer.byteLength(serialized, "utf8");
     try {
-      await fs.writeFile(
-        temporaryPath,
-        `${JSON.stringify(logEntries, null, 2)}\n`,
-        { flag: "wx", mode: 0o600, flush: true },
-      );
-      await fs.rename(temporaryPath, destination);
+      if (
+        directory &&
+        logFileBytes > 0 &&
+        logFileBytes + byteLength > MAX_LOG_FILE_BYTES
+      ) {
+        logFilePath = createLogFilePath(directory);
+        logFileBytes = 0;
+        await pruneLogFilesAsync(fs, directory, MAX_LOG_FILES - 1);
+      }
+      // 진단용 확장 로그는 배치 단위 fsync를 생략해 디스크 I/O 부담을 줄인다.
+      await fs.appendFile(logFilePath, serialized, {
+        mode: 0o600,
+        flush: false,
+      });
+      logFileBytes += byteLength;
     } catch {
       logChannel?.appendLine(
         JSON.stringify({
@@ -95,12 +278,6 @@ function flushLog() {
           event: "extension_log_write_failed",
         }),
       );
-    } finally {
-      try {
-        await fs.rm(temporaryPath, { force: true });
-      } catch {
-        /* 진단 로그는 연결을 중단하지 않는다. */
-      }
     }
   });
   return logWriteQueue;
@@ -240,19 +417,43 @@ async function sendRequest(session, action, extra = {}, options = {}) {
           signal,
         });
       };
-      let response =
+      const useRealtime =
         socket?.readyState === 1 &&
         session.realtimeRpc &&
         realtimeActions.has(action) &&
-        Buffer.byteLength(payload) <= 2 * 1024 * 1024
-          ? await requestRealtime(
-              socket,
+        Buffer.byteLength(payload) <= 2 * 1024 * 1024;
+      let response;
+      if (useRealtime) {
+        try {
+          response = await requestRealtime(
+            socket,
+            action,
+            payload,
+            Math.min(timeoutMs, options.timeoutMs ?? Infinity, remainingMs),
+            signal,
+          );
+        } catch (realtimeError) {
+          if (signal?.aborted) throw realtimeError;
+          if (session.realtimeSocket === socket) {
+            stopRealtimeSocket(session);
+            session.realtimeFailures = (session.realtimeFailures ?? 0) + 1;
+            session.realtimeRetryAt =
+              Date.now() + realtimeRetryDelay(session.realtimeFailures);
+          }
+          if (action === "heartbeat") {
+            log("warn", "realtime_request_failed", realtimeError, {
               action,
-              payload,
-              Math.min(timeoutMs, options.timeoutMs ?? Infinity, remainingMs),
-              signal,
-            )
-          : await httpRequest();
+              fallback: "http",
+            });
+            response = await httpRequest();
+          } else {
+            realtimeError.transport = "websocket";
+            throw realtimeError;
+          }
+        }
+      } else {
+        response = await httpRequest();
+      }
       // 서버가 응답 크기 초과를 명시한 경우 같은 업무 ID로 HTTP 응답을 조회한다.
       if (response.httpRequired) response = await httpRequest();
       let data;
@@ -273,10 +474,17 @@ async function sendRequest(session, action, extra = {}, options = {}) {
         );
       return data;
     } catch (error) {
-      log("warn", "http_request_failed", error, {
-        action,
-        attempt: attempt + 1,
-      });
+      log(
+        "warn",
+        error?.transport === "websocket"
+          ? "realtime_request_failed"
+          : "http_request_failed",
+        error,
+        {
+          action,
+          attempt: attempt + 1,
+        },
+      );
       if (
         signal?.aborted ||
         attempt === attempts - 1 ||
@@ -302,7 +510,18 @@ function stopRealtimeSocket(session) {
   session.adaptiveHeartbeat = false;
   session.realtimeRpc = false;
   clearTimeout(session.realtimeIdleTimer);
-  socket?.terminate();
+  if (!socket) return;
+  socket.removeAllListeners?.();
+  socket.on?.("error", () => {});
+  if (typeof socket.close === "function" && socket.readyState === 1) {
+    try {
+      socket.close(1000, "Client disconnecting");
+      return;
+    } catch {
+      /* 정상 종료에 실패하면 즉시 정리한다. */
+    }
+  }
+  socket.terminate?.();
 }
 
 function ensureRealtimeSocket(session) {
@@ -422,7 +641,9 @@ async function heartbeat(session) {
     ensureRealtimeSocket(session);
     const heartbeatStartedAt = performance.now();
     const collector = session.workSnapshots;
-    const workspaceReady = hasShareableWorkspace();
+    const workspaceReady =
+      hasShareableWorkspace() && collector?.canCaptureHelp() === true;
+    if (!workspaceReady) session.workspaceAdvertised = false;
     const telemetry =
       session.heartbeatTelemetry && workspaceReady
         ? collector?.pendingSummary()
@@ -437,6 +658,15 @@ async function heartbeat(session) {
       telemetry,
     });
     if (activeSession !== session) return;
+    // 서버가 현재 작업 공유 상태를 확인한 뒤에만 첫 스냅샷을 전송한다.
+    const wasAdvertised = session.workspaceAdvertised;
+    session.workspaceAdvertised =
+      workspaceReady &&
+      session.workSharingAllowed === true &&
+      session.workSnapshots === collector &&
+      hasShareableWorkspace();
+    if (session.workspaceAdvertised && !wasAdvertised)
+      queueFlush(session, true);
     if (!session.ready) {
       session.ready = true;
       session.reconnecting = false;
@@ -587,7 +817,9 @@ function updateStatus(text) {
   let sharingStatus = "";
   if (activeSession && !activeSession.workSnapshots?.canCaptureHelp()) {
     sharingStatus = vscode.workspace.isTrusted
-      ? " · 실습 자료 대기"
+      ? activeSession.collectorStartupFailures
+        ? " · 실습 자료 수집 재시도 중"
+        : " · 실습 자료 대기"
       : " · 폴더 신뢰 필요";
   } else if (activeSession) {
     sharingStatus = activeSession.workSnapshots
@@ -605,17 +837,35 @@ function updateStatus(text) {
     vscode.workspace.isTrusted === false
       ? "실습 폴더 신뢰 설정 열기"
       : activeSession
-        ? `${activeSession.lectureName || "Application Name"}\n클릭하여 연결 해제`
-        : "Application Name\n클릭하여 연결";
+        ? `${activeSession.lectureName || "Lecture Control Tower"}\n클릭하여 연결 해제`
+        : "Lecture Control Tower\n클릭하여 연결";
   statusBar.accessibilityInformation = {
-    label: `Application Name: ${text}`,
+    label: `Lecture Control Tower: ${text}`,
   };
 }
 
 const { parseConnectionIdentity } = require("./network/connectionIdentity");
 
-async function connectFromChrome(uri, localDevelopmentLaunch = false) {
-  if (connecting || disconnecting || activeSession) {
+async function delegateFromExcludedWindow(identity, projectRoot) {
+  const eligibleWindows = listEligibleWindows({
+    excludeHostId: extensionHostId,
+  });
+  if (eligibleWindows.length > 0) {
+    writeTargetedLaunch(eligibleWindows[0].hostId, identity, { projectRoot });
+    return;
+  }
+  // 운영 환경에서는 개발 환경과 달리 test-workspace를 자동으로 열지 않고 빈 새 창으로 연동한다.
+  const pending = writeWindowLaunch(identity, { projectRoot });
+  try {
+    await openNewVscodeWindow({ projectRoot });
+  } catch (error) {
+    pending.cancel();
+    throw error;
+  }
+}
+
+async function connectFromChrome(uri, launch) {
+  if (connecting) {
     vscode.window.showWarningMessage(
       "기존 연결 또는 접속 절차를 먼저 종료하세요.",
     );
@@ -623,12 +873,44 @@ async function connectFromChrome(uri, localDevelopmentLaunch = false) {
   }
   connecting = true;
   try {
-    if (uri?.path !== "/connect") return;
-    const identity = parseConnectionIdentity(uri.query, isDevelopmentHost);
-    // 외부 URI는 누구나 만들 수 있으므로 주소 확인 전에는 티켓을 전송하지 않는다.
-    if (!localDevelopmentLaunch) {
+    await disconnectTask;
+    if (!launch && uri?.path !== "/connect") return;
+    const identity = launch?.identity ?? parseConnectionIdentity(uri.query);
+    const localRuntime = readLocalServerRuntime?.() ?? null;
+    const projectRoot = launch?.projectRoot ?? localRuntime?.projectRoot;
+    if (
+      !isWorkspaceEligible(
+        vscode.workspace.workspaceFolders,
+        identity.serverUrl,
+        projectRoot,
+      )
+    ) {
+      if (!launch && identity.serverUrl === PRODUCTION_SERVER) {
+        await delegateFromExcludedWindow(identity, projectRoot);
+        return;
+      }
+      vscode.window.showWarningMessage(
+        "서버 개발 작업 공간은 실습 연동 대상이 아닙니다.",
+      );
+      return;
+    }
+    const previousSession = activeSession;
+    const sameSession =
+      previousSession &&
+      ["serverUrl", "clientId", "seatId", "runId"].every(
+        (key) => previousSession[key] === identity[key],
+      );
+    // 동일한 URI가 다시 전달되더라도 이미 소비한 티켓은 재전송하지 않는다.
+    if (sameSession && previousSession.pairTicket === identity.ticket) return;
+    // 로컬 handoff 또는 현재 머신에서 실행 중인 서버의 실행 ID와 일치하는 경우 자동 연동한다.
+    const autoApproved =
+      Boolean(launch) ||
+      Boolean(localRuntime && localRuntime.runId === identity.runId);
+    if (!autoApproved) {
       const selection = await vscode.window.showWarningMessage(
-        "Chrome에서 요청한 강의 서버가 맞는지 확인하세요.",
+        previousSession
+          ? "기존 VS Code 연동을 새 Chrome 연결로 변경할까요?"
+          : "Chrome에서 요청한 강의 서버가 맞는지 확인하세요.",
         {
           modal: true,
           detail: `${identity.serverUrl}\n좌석: ${identity.seatId}\n승인하면 Chrome에서 동의한 범위의 실습 정보가 이 서버에 공유됩니다.`,
@@ -639,10 +921,12 @@ async function connectFromChrome(uri, localDevelopmentLaunch = false) {
     }
     const session = {
       serverUrl: identity.serverUrl,
+      projectRoot,
       clientId: identity.clientId,
       seatId: identity.seatId,
       runId: identity.runId,
       sessionToken: identity.ticket,
+      pairTicket: identity.ticket,
       extensionHostId,
       attendanceMode: identity.seatId.startsWith("online-")
         ? "online"
@@ -672,6 +956,18 @@ async function connectFromChrome(uri, localDevelopmentLaunch = false) {
     session.seatNumber = result.seatNumber;
     session.layoutGeneration = result.layoutGeneration;
     session.aiAnalysisAllowed = result.aiAnalysisAllowed === true;
+    // 새 티켓이 검증된 후에만 기존 연결을 정리한다.
+    if (disconnectTask) await disconnectTask;
+    if (previousSession && activeSession === previousSession) {
+      // 같은 좌석 재연동 또는 서버 재시작은 이전 토큰을 이미 무효화한다.
+      if (
+        sameSession ||
+        (previousSession.serverUrl === identity.serverUrl &&
+          previousSession.runId !== identity.runId)
+      )
+        previousSession.revoked = true;
+      await disconnect({ silent: true });
+    }
     await saveEditorSession(session);
     completeConnection(session);
   } catch (error) {
@@ -685,50 +981,94 @@ async function connectFromChrome(uri, localDevelopmentLaunch = false) {
 // 일회용 티켓 대신 서버가 발급한 편집기 토큰만 안전하게 보관한다.
 async function saveEditorSession(session) {
   try {
-    const { serverUrl, clientId, seatId, runId, sessionToken } = session;
-    await secretStorage?.store(SESSION_STORAGE_KEY, JSON.stringify({
-      serverUrl, clientId, seatId, runId, ticket: sessionToken, hostId: extensionHostId,
-    }));
+    const { serverUrl, clientId, seatId, runId, sessionToken, projectRoot } =
+      session;
+    await secretStorage?.store(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        serverUrl,
+        clientId,
+        seatId,
+        runId,
+        ticket: sessionToken,
+        hostId: extensionHostId,
+        ...(projectRoot ? { projectRoot } : {}),
+      }),
+    );
   } catch (error) {
     log("warn", "session_storage_failed", error);
   }
 }
 
-async function clearEditorSession({ force = false, expected = undefined } = {}) {
+async function clearEditorSession({
+  force = false,
+  expected = undefined,
+} = {}) {
   try {
     const saved = await secretStorage?.get(SESSION_STORAGE_KEY);
     if (expected !== undefined && saved !== expected) return;
-    if (expected === undefined && saved && !force && JSON.parse(saved).hostId !== extensionHostId) return;
+    if (
+      expected === undefined &&
+      saved &&
+      !force &&
+      JSON.parse(saved).hostId !== extensionHostId
+    )
+      return;
     await secretStorage?.delete(SESSION_STORAGE_KEY);
   } catch (error) {
     log("warn", "session_storage_clear_failed", error);
   }
 }
 
-async function restoreEditorSession() {
-  if (!secretStorage || connecting || activeSession) return;
+async function restoreEditorSession(retryUntil = Date.now() + 35_000) {
+  if (!secretStorage || connecting || activeSession || shuttingDown) return;
   connecting = true;
   let saved;
   try {
+    if (disconnectTask) await disconnectTask;
     saved = await secretStorage.get(SESSION_STORAGE_KEY);
     if (!saved) return;
-    // 저장된 로컬 세션은 일반 VS Code 창에서도 복원한다.
-    const identity = parseConnectionIdentity(
-      saved,
-      JSON.parse(saved).serverUrl === "http://localhost:3000",
-    );
+    const identity = parseConnectionIdentity(saved);
+    const projectRoot =
+      JSON.parse(saved).projectRoot ?? readLocalServerRuntime?.()?.projectRoot;
+    if (
+      !isWorkspaceEligible(
+        vscode.workspace.workspaceFolders,
+        identity.serverUrl,
+        projectRoot,
+      )
+    )
+      return;
     const session = {
-      serverUrl: identity.serverUrl, clientId: identity.clientId,
-      seatId: identity.seatId, runId: identity.runId,
-      sessionToken: identity.ticket, extensionHostId,
-      attendanceMode: identity.seatId.startsWith("online-") ? "online" : "onsite",
-      ready: true, heartbeatPingAck: true, heartbeatTelemetry: true,
-      binaryChunks: true, workAbort: new AbortController(),
+      serverUrl: identity.serverUrl,
+      projectRoot,
+      clientId: identity.clientId,
+      seatId: identity.seatId,
+      runId: identity.runId,
+      sessionToken: identity.ticket,
+      extensionHostId,
+      attendanceMode: identity.seatId.startsWith("online-")
+        ? "online"
+        : "onsite",
+      ready: true,
+      heartbeatPingAck: true,
+      heartbeatTelemetry: true,
+      binaryChunks: true,
+      workAbort: new AbortController(),
     };
     updateStatus("자동 재연결 중");
-    const result = await sendRequest(session, "editor/resume", {}, { maxAttempts: 3 });
-    if (result.workSharingAllowed !== true || result.sessionToken !== session.sessionToken ||
-        !Number.isSafeInteger(result.seatNumber) || result.seatNumber < 1)
+    const result = await sendRequest(
+      session,
+      "editor/resume",
+      {},
+      { maxAttempts: 3 },
+    );
+    if (
+      result.workSharingAllowed !== true ||
+      result.sessionToken !== session.sessionToken ||
+      !Number.isSafeInteger(result.seatNumber) ||
+      result.seatNumber < 1
+    )
       throw Error("편집기 세션을 확인할 수 없습니다.");
     session.seatNumber = result.seatNumber;
     session.layoutGeneration = result.layoutGeneration;
@@ -736,7 +1076,23 @@ async function restoreEditorSession() {
     await saveEditorSession(session);
     completeConnection(session);
   } catch (error) {
-    if (error.status === 403 || error.status === 404)
+    if (
+      error.status === 409 &&
+      error.code === "HOST_ALREADY_ACTIVE" &&
+      Date.now() < retryUntil &&
+      !shuttingDown
+    ) {
+      // 창 전환 중 이전 확장 호스트가 종료될 때까지 재시도하되 기존 세션은 지우지 않는다.
+      updateStatus("이전 실습 창 연결 해제 대기");
+      developmentResumeTimer = setTimeout(() => {
+        startupConnection = restoreEditorSession(retryUntil);
+      }, 1000);
+      return;
+    }
+    if (
+      error.code !== "HOST_ALREADY_ACTIVE" &&
+      [401, 403, 404, 409, 410].includes(error.status)
+    )
       await clearEditorSession({ expected: saved });
     log("warn", "session_restore_failed", error);
     updateStatus("Chrome 연결 대기");
@@ -746,28 +1102,74 @@ async function restoreEditorSession() {
 }
 
 function hasShareableWorkspace() {
+  const projectRoot =
+    activeSession?.projectRoot ?? readLocalServerRuntime?.()?.projectRoot;
   return (
     vscode.workspace.isTrusted === true &&
-    Boolean(vscode.workspace.workspaceFolders?.length)
+    Boolean(vscode.workspace.workspaceFolders?.length) &&
+    (!activeSession ||
+      isWorkspaceEligible(
+        vscode.workspace.workspaceFolders,
+        activeSession.serverUrl,
+        projectRoot,
+      ))
   );
 }
 
 function watchCompanionWorkspace(session) {
   function sync() {
     if (activeSession !== session) return;
+    const projectRoot =
+      session.projectRoot ?? readLocalServerRuntime?.()?.projectRoot;
+    if (
+      !isWorkspaceEligible(
+        vscode.workspace.workspaceFolders,
+        session.serverUrl,
+        projectRoot,
+      )
+    ) {
+      void disconnect({ silent: true, preserveSession: true });
+      return;
+    }
     if (!hasShareableWorkspace()) {
+      clearTimeout(session.collectorRetryTimer);
+      session.collectorRetryTimer = undefined;
+      session.workspaceAdvertised = false;
       for (const operation of session.agentToolOperations?.values() ?? [])
         operation.controller.abort();
       requestHeartbeat(session, 0);
       return;
     }
-    if (session.workSnapshots || session.collectorStartup) return;
+    if (session.workSnapshots) {
+      if (!session.workspaceAdvertised) requestHeartbeat(session, 0);
+      return;
+    }
+    if (session.collectorStartup) return;
+    clearTimeout(session.collectorRetryTimer);
+    session.collectorRetryTimer = undefined;
     session.collectorStartup = attachWorkCollector(session)
       .then(() => {
-        queueFlush(session, true);
+        if (activeSession !== session || !session.workSnapshots) return;
+        session.collectorStartupFailures = 0;
         requestHeartbeat(session, 0);
       })
-      .catch((error) => log("error", "work_collector_start_failed", error))
+      .catch((error) => {
+        log("error", "work_collector_start_failed", error);
+        if (activeSession !== session || !hasShareableWorkspace()) return;
+        // 일시적인 로컬 저장소/수집 초기화 실패는 파일 편집 없이도 복구한다.
+        session.collectorStartupFailures =
+          (session.collectorStartupFailures ?? 0) + 1;
+        if (session.collectorStartupFailures === 1)
+          vscode.window.showWarningMessage(
+            "LCT: 실습 정보 수집을 시작하지 못했습니다. 자동으로 다시 시도합니다.",
+          );
+        const delay = Math.min(
+          30000,
+          1000 * 2 ** Math.min(session.collectorStartupFailures - 1, 5),
+        );
+        session.collectorRetryTimer = setTimeout(sync, delay);
+        requestHeartbeat(session, 0);
+      })
       .finally(() => {
         session.collectorStartup = null;
       });
@@ -787,7 +1189,6 @@ async function attachWorkCollector(session) {
     (vscode.workspace.workspaceFolders ?? [])
       .map((folder) => folder.uri.toString())
       .sort();
-  const workspaceScope = getWorkspaceScope();
   const { createScopedSnapshotQueue } = require("./network/snapshotQueue");
   const deliveryQueue = await createScopedSnapshotQueue(
     join(storagePath, "snapshot-queue"),
@@ -795,35 +1196,39 @@ async function attachWorkCollector(session) {
     getWorkspaceScope,
   );
   if (activeSession !== session || !hasShareableWorkspace()) return;
-  session.workSnapshots =
-    require("./capture/workSnapshots").createWorkSnapshots({
-      logger: log,
-      deliveryQueue,
-      shareEnvironment: true,
-      liveUpdates: true,
-      aiAnalysisAllowed: session.aiAnalysisAllowed === true,
-      onPending: () => queueFlush(session, true),
-      onSummary: () => {
-        if (!session.heartbeatTelemetry) queueFlush(session, true);
-        else requestHeartbeat(session, FALLBACK_HEARTBEAT_MS);
-      },
-      onQueueError: (error) => {
-        log("error", "snapshot_queue_write_failed", error);
-        vscode.window.showWarningMessage(
-          `LCT: 새 스냅샷을 로컬에 저장하지 못했습니다. 기존 대기 데이터는 유지됩니다. (${error.message})`,
-        );
-      },
-    });
-  void session.workSnapshots.initialize();
-  log("info", "work_collector_attached", undefined, {
-    seatId: session.seatId,
-    workspaceTrusted: vscode.workspace.isTrusted,
-    workspaceFolderCount: workspaceScope.length,
+  const collector = require("./capture/workSnapshots").createWorkSnapshots({
+    logger: log,
+    deliveryQueue,
+    shareEnvironment: true,
+    liveUpdates: true,
+    aiAnalysisAllowed: session.aiAnalysisAllowed === true,
+    onPending: () => queueFlush(session, true),
+    onSummary: () => {
+      if (!session.heartbeatTelemetry) queueFlush(session, true);
+      else requestHeartbeat(session, FALLBACK_HEARTBEAT_MS);
+    },
+    onQueueError: (error) => {
+      log("error", "snapshot_queue_write_failed", error);
+      vscode.window.showWarningMessage(
+        `LCT: 새 스냅샷을 로컬에 저장하지 못했습니다. 기존 대기 데이터는 유지됩니다. (${error.message})`,
+      );
+    },
   });
-  if (!vscode.workspace.isTrusted || !workspaceScope.length)
-    vscode.window.showWarningMessage(
-      "LCT: 작업 정보 수집에는 신뢰된 실습 폴더가 필요합니다. Extension Development Host에서 실습 폴더를 열고 신뢰 설정을 확인하세요.",
-    );
+  try {
+    await collector.initialize();
+    if (activeSession !== session || !hasShareableWorkspace()) {
+      await collector.dispose();
+      return;
+    }
+    session.workSnapshots = collector;
+  } catch (error) {
+    await collector
+      .dispose()
+      .catch((disposeError) =>
+        log("warn", "work_collector_dispose_failed", disposeError),
+      );
+    throw error;
+  }
 }
 
 function applyStudentState(session, state) {
@@ -907,11 +1312,6 @@ async function deliverWork(session, workSnapshots, telemetry) {
     ? null
     : Buffer.from(JSON.stringify(snapshot));
   const totalBytes = snapshot.queueFile?.size ?? bytes.length;
-  log("info", "work_upload_started", undefined, {
-    snapshotId: snapshot.id,
-    bytes: totalBytes,
-    chunked: totalBytes > CHUNK_BYTES,
-  });
   if (totalBytes > MAX_SNAPSHOT_BYTES)
     throw Object.assign(Error("스냅샷 크기 한도 초과"), {
       status: 413,
@@ -961,9 +1361,17 @@ async function deliverWork(session, workSnapshots, telemetry) {
       offset = result.receivedBytes;
       // 작은 긴급 스냅샷은 별도 업로드 예약 없이 청크 경계에서 우선 전송한다.
       if (offset < totalBytes) {
-        const [next] = (await session.workSnapshots?.pending({ fileBackedAbove: CHUNK_BYTES })) ?? [];
-        if (next && next.id !== snapshot.id && !next.queueFile &&
-            (next.trigger === "help_requested" || /_error$/.test(next.trigger ?? "")))
+        const [next] =
+          (await session.workSnapshots?.pending({
+            fileBackedAbove: CHUNK_BYTES,
+          })) ?? [];
+        if (
+          next &&
+          next.id !== snapshot.id &&
+          !next.queueFile &&
+          (next.trigger === "help_requested" ||
+            /_error$/.test(next.trigger ?? ""))
+        )
           return null;
       }
     }
@@ -978,6 +1386,7 @@ async function flushWork(session) {
     activeSession !== session ||
     !session.ready ||
     session.flushing ||
+    session.workspaceAdvertised === false ||
     !hasShareableWorkspace()
   )
     return;
@@ -996,6 +1405,7 @@ async function flushWork(session) {
       if (
         activeSession !== session ||
         !session.ready ||
+        session.workspaceAdvertised === false ||
         !hasShareableWorkspace()
       )
         break;
@@ -1046,11 +1456,6 @@ async function flushWork(session) {
       ]);
       if (workSnapshots.some((item) => !processed.has(item.id)))
         throw Error("서버의 스냅샷 수신 확인이 누락되었습니다.");
-      if (workSnapshots.length)
-        log("info", "work_upload_completed", undefined, {
-          acknowledgedSnapshotIds: response.acknowledgedSnapshotIds ?? [],
-          rejectedSnapshotIds: response.rejectedSnapshotIds ?? [],
-        });
       session.workFailures = 0;
       if (workSnapshots.length && !response.rejectedSnapshotIds?.length)
         session.workSnapshots?.setDeliveryFailed?.(false);
@@ -1059,11 +1464,14 @@ async function flushWork(session) {
     session.workSnapshots?.setDeliveryFailed?.(true);
     session.flushRequested = true;
     log("warn", "work_delivery_failed", error);
-    retry = isTransient(error) || (error.status === 410 && error.code === "UPLOAD_EXPIRED");
+    retry =
+      isTransient(error) ||
+      (error.status === 410 && error.code === "UPLOAD_EXPIRED");
     retryAfter = error.retryAfter;
     if (error.status === 404 || error.status === 409) {
       session.ready = false;
       session.reconnecting = true;
+      stopRealtimeSocket(session);
     }
     if (!retry && session.ready) {
       const reason = [
@@ -1093,14 +1501,23 @@ async function flushWork(session) {
   }
 }
 
-async function disconnect({ silent = false, preserveSession = false } = {}) {
+function disconnect(options) {
+  if (disconnectTask) return disconnectTask;
+  disconnectTask = closeEditorSession(options).finally(() => {
+    disconnectTask = undefined;
+  });
+  return disconnectTask;
+}
+
+async function closeEditorSession({
+  silent = false,
+  preserveSession = false,
+} = {}) {
   const session = activeSession;
-  if (disconnecting) return;
   if (!session) {
     if (!preserveSession) await clearEditorSession();
     return;
   }
-  disconnecting = true;
   activeSession = null;
   if (!preserveSession) await clearEditorSession();
 
@@ -1110,6 +1527,7 @@ async function disconnect({ silent = false, preserveSession = false } = {}) {
   for (const listener of session.workspaceListeners ?? []) listener.dispose();
   clearTimeout(session.timer);
   clearTimeout(session.heartbeatTimer);
+  clearTimeout(session.collectorRetryTimer);
   stopRealtimeSocket(session);
   updateStatus("연결 해제 중");
 
@@ -1119,10 +1537,16 @@ async function disconnect({ silent = false, preserveSession = false } = {}) {
       Promise.resolve().then(() => session.workSnapshots?.dispose()),
       session.flushPromise,
       session.heartbeatPromise,
+      session.collectorStartup,
     ]);
     // 좌석은 Chrome에서 관리하므로 VS Code는 편집기 연동만 중단한다.
-    if (!session.revoked && !preserveSession)
-      await sendRequest(session, "suspend", {}, { timeoutMs: 2500 });
+    if (!session.revoked)
+      await sendRequest(
+        session,
+        "suspend",
+        preserveSession ? { preserveSession: true } : {},
+        { timeoutMs: 2500 },
+      );
   } catch (error) {
     log("warn", "disconnect_unconfirmed", error);
     if (!silent)
@@ -1132,7 +1556,6 @@ async function disconnect({ silent = false, preserveSession = false } = {}) {
   } finally {
     session.ready = false;
     session.sessionToken = null;
-    disconnecting = false;
     log("info", "local_session_closed");
     updateStatus("미접속");
   }
@@ -1142,6 +1565,7 @@ function completeConnection(session) {
   activeSession = session;
   session.ready = true;
   session.workSharingAllowed = true;
+  session.workspaceAdvertised = false;
   log("info", "session_connected");
   updateStatus(
     `연결됨 (${session.attendanceMode === "online" ? "온라인 " : ""}${session.seatNumber}번)`,
@@ -1210,44 +1634,67 @@ function connectionEnvironment() {
   };
 }
 
-// 폴더 전환으로 개발 호스트가 재시작되면 일회용 티켓보다 저장된 세션을 우선한다.
-async function connectDevelopmentSession(connectionIdentity) {
+function watchDevelopmentBuild(context) {
+  if (!context.extensionPath) return;
+  const markerPath = join(
+    context.extensionPath,
+    "dist",
+    "extension",
+    ".build-id",
+  );
+  let buildId;
   try {
-    const identity = parseConnectionIdentity(connectionIdentity, true);
-    const saved = await secretStorage?.get(SESSION_STORAGE_KEY);
-    if (saved) {
-      const previous = parseConnectionIdentity(saved, true);
-      if (previous.serverUrl === identity.serverUrl &&
-          previous.clientId === identity.clientId &&
-          previous.seatId === identity.seatId &&
-          previous.runId === identity.runId) {
-        await restoreEditorSession();
-        if (activeSession) return;
-      }
-    }
-  } catch (error) {
-    log("warn", "development_session_restore_failed", error);
+    buildId = readFileSync(markerPath, "utf8");
+  } catch {
+    return;
   }
-  await connectFromChrome({ path: "/connect", query: connectionIdentity }, true);
+  const onBuildChanged = () => {
+    let nextBuild;
+    try {
+      nextBuild = readFileSync(markerPath, "utf8");
+    } catch {
+      return;
+    }
+    if (buildId === nextBuild) return;
+    unwatchFile(markerPath, onBuildChanged);
+    void Promise.resolve()
+      .then(() =>
+        vscode.commands.executeCommand("workbench.action.restartExtensionHost"),
+      )
+      .catch(() =>
+        vscode.window.showInformationMessage(
+          "개발 확장이 갱신되었습니다. Developer: Reload Window를 실행하세요.",
+        ),
+      );
+  };
+  watchFile(markerPath, { persistent: false, interval: 1000 }, onBuildChanged);
+  context.subscriptions.push({
+    dispose: () => unwatchFile(markerPath, onBuildChanged),
+  });
 }
 
 function activate(context) {
   secretStorage = context.secrets;
-  logChannel = vscode.window.createOutputChannel?.("Application Name");
-  isDevelopmentHost =
+  logChannel = vscode.window.createOutputChannel?.("Lecture Control Tower");
+  const isDevelopmentHost =
     vscode.ExtensionMode !== undefined &&
     context.extensionMode === vscode.ExtensionMode.Development;
+  activeIsDevelopmentHost = isDevelopmentHost;
+  activeLogLevel = resolveExtensionLogLevel(isDevelopmentHost);
+  // 운영 확장에는 빌드 식별 파일이 없으며 개발 호스트에서만 재시작한다.
+  if (isDevelopmentHost) watchDevelopmentBuild(context);
+  logDirectory = undefined;
   logFilePath = undefined;
+  logFileBytes = 0;
   storagePath = context.globalStorageUri?.fsPath;
-  logEntries = [];
+  pendingLogEntries = [];
   if (context.globalStorageUri?.fsPath) {
     try {
       const directory = join(context.globalStorageUri.fsPath, "logs");
       mkdirSync(directory, { recursive: true, mode: 0o700 });
-      logFilePath = join(
-        directory,
-        `extension-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}.json`,
-      );
+      logDirectory = directory;
+      logFilePath = createLogFilePath(directory);
+      pruneLogFilesSync(directory, MAX_LOG_FILES - 1);
     } catch {
       /* 저장 위치를 만들 수 없어도 실시간 출력과 연결 기능은 유지한다. */
     }
@@ -1257,7 +1704,7 @@ function activate(context) {
     ...connectionEnvironment(),
     workspaceTrusted: vscode.workspace.isTrusted,
     workspaceFolderCount: vscode.workspace.workspaceFolders?.length ?? 0,
-    logFilePath,
+    logFileName: logFilePath ? basename(logFilePath) : null,
   });
   if (logChannel) context.subscriptions.push(logChannel);
   statusBar = vscode.window.createStatusBarItem(
@@ -1272,10 +1719,13 @@ function activate(context) {
     ...(vscode.window.registerUriHandler
       ? [
           vscode.window.registerUriHandler({
-            handleUri: (uri) =>
-              uri.path === "/share-screen"
+            handleUri: async (uri) => {
+              // 시작 직후 전달된 URI가 자동 복원과 충돌하지 않도록 순서를 보장한다.
+              await startupConnection;
+              return uri.path === "/share-screen"
                 ? startScreenShare()
-                : connectFromChrome(uri),
+                : connectFromChrome(uri);
+            },
           }),
         ]
       : []),
@@ -1297,17 +1747,109 @@ function activate(context) {
   );
   // 좌석 등록 및 동의는 Chrome에서만 진행한다.
   updateStatus("Chrome 연결 대기");
-  // 개발 호스트에 전달된 연결 정보는 한 번만 사용한다.
-  if (isDevelopmentHost && process.env.LCT_DEV_CONNECTION) {
-    const connectionIdentity = process.env.LCT_DEV_CONNECTION;
-    delete process.env.LCT_DEV_CONNECTION;
-    void connectDevelopmentSession(connectionIdentity);
-  } else {
-    void restoreEditorSession();
+  syncEligibleWindowRegistration();
+  startupConnection = connectOrRestore();
+  const workspaceListener = vscode.workspace.onDidChangeWorkspaceFolders?.(
+    () => {
+      syncEligibleWindowRegistration();
+      watchPendingLaunch();
+      if (!activeSession && !connecting && !shuttingDown) {
+        clearTimeout(developmentResumeTimer);
+        startupConnection = connectOrRestore();
+      }
+    },
+  );
+  if (workspaceListener) context.subscriptions.push(workspaceListener);
+  watchPendingLaunch();
+}
+
+const PENDING_LAUNCH_IDLE_POLL_MS = 750;
+const PENDING_LAUNCH_CONNECTED_POLL_MS = 5_000;
+
+function takePendingLaunch(projectRoot = readLocalServerRuntime?.()?.projectRoot) {
+  const folders = vscode.workspace.workspaceFolders;
+  return (
+    takeDevelopmentLaunch(folders) ??
+    takeTargetedLaunch(extensionHostId) ??
+    takeWindowLaunch(folders, undefined, undefined, projectRoot)
+  );
+}
+
+function hasLocalHandoffContext(projectRoot) {
+  return Boolean(activeIsDevelopmentHost || projectRoot);
+}
+
+function syncEligibleWindowRegistration() {
+  clearTimeout(windowRegistryTimer);
+  windowRegistryTimer = undefined;
+  if (shuttingDown) {
+    try {
+      unregisterEligibleWindow(extensionHostId);
+    } catch {}
+    return;
   }
+  const projectRoot = readLocalServerRuntime?.()?.projectRoot;
+  if (
+    !hasLocalHandoffContext(projectRoot) ||
+    isServerProjectWorkspace(vscode.workspace.workspaceFolders, projectRoot)
+  ) {
+    try {
+      unregisterEligibleWindow(extensionHostId);
+    } catch {}
+    return;
+  }
+  try {
+    registerEligibleWindow(extensionHostId, vscode.workspace.workspaceFolders);
+  } catch {}
+  windowRegistryTimer = setTimeout(syncEligibleWindowRegistration, 10_000);
+  windowRegistryTimer?.unref?.();
+}
+
+async function connectOrRestore() {
+  const launch = takePendingLaunch();
+  if (launch) return connectFromChrome(undefined, launch);
+  return restoreEditorSession();
+}
+
+function watchPendingLaunch() {
+  // 이미 열린 연동 가능 창이나 새로 열린 창에서 전달된 일회용 티켓을 확인한다.
+  clearTimeout(developmentLaunchTimer);
+  developmentLaunchTimer = undefined;
+  const projectRoot = readLocalServerRuntime?.()?.projectRoot;
+  if (
+    shuttingDown ||
+    !hasLocalHandoffContext(projectRoot) ||
+    isServerProjectWorkspace(vscode.workspace.workspaceFolders, projectRoot)
+  )
+    return;
+  const pollMs = activeSession?.ready
+    ? PENDING_LAUNCH_CONNECTED_POLL_MS
+    : PENDING_LAUNCH_IDLE_POLL_MS;
+  developmentLaunchTimer = setTimeout(async () => {
+    if (!shuttingDown && !connecting) {
+      const launch = takePendingLaunch(projectRoot);
+      if (launch) {
+        clearTimeout(developmentResumeTimer);
+        workspaceChangeTask = connectFromChrome(undefined, launch);
+        await workspaceChangeTask;
+      }
+    }
+    watchPendingLaunch();
+  }, pollMs);
+  developmentLaunchTimer?.unref?.();
 }
 
 async function deactivate() {
+  shuttingDown = true;
+  clearTimeout(windowRegistryTimer);
+  windowRegistryTimer = undefined;
+  try {
+    unregisterEligibleWindow(extensionHostId);
+  } catch {}
+  clearTimeout(developmentLaunchTimer);
+  clearTimeout(developmentResumeTimer);
+  await startupConnection;
+  await workspaceChangeTask;
   await disconnect({ silent: true, preserveSession: true });
   clearTimeout(logWriteTimer);
   logWriteTimer = undefined;

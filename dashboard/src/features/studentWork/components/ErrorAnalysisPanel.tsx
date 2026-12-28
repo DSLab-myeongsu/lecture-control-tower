@@ -22,7 +22,10 @@ import {
   subscribeAnalysisJob,
   type AnalysisResult,
 } from "../utils/analysisJobStore";
-import { getAnalysisPresentation } from "../utils/analysisPresentation";
+import {
+  ERROR_TYPE_LABELS,
+  getAnalysisPresentation,
+} from "../utils/analysisPresentation";
 
 const formatTokens = (value: number) => value.toLocaleString("ko-KR");
 const formatCost = (value: number | null) =>
@@ -402,22 +405,8 @@ export default function ErrorAnalysisPanel({
                   <span className="lct-ai-result-type">
                     <AlertCircle size={15} aria-hidden="true" />
                     {presentation.kind === "estimated"
-                      ? ((
-                          {
-                            syntax: "문법 오류",
-                            type: "타입 오류",
-                            reference: "참조 오류",
-                            dependency: "의존성 오류",
-                            configuration: "설정 오류",
-                            io: "입출력 오류",
-                            permission: "권한 오류",
-                            network: "네트워크 오류",
-                            resource: "자원 오류",
-                            logic: "논리 오류",
-                            runtime: "실행 오류",
-                            unknown: "미분류",
-                          } as Record<string, string>
-                        )[activeResult?.errorType ?? "unknown"] ?? "미분류")
+                      ? (ERROR_TYPE_LABELS[activeResult?.errorType ?? "unknown"] ??
+                        "미분류")
                       : "원인 추정 불가"}
                   </span>
                   {activeResult?.analyzedAt &&

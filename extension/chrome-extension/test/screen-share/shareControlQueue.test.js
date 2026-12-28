@@ -17,7 +17,10 @@ function createHarness(t, fetchImpl) {
   };
   let onMessageListener;
   let onConnectListener;
-  const storageValues = { session };
+  const storageValues = {
+    lectureEnvironment: "development",
+    "development:session": session,
+  };
   const sessionValues = {};
   const rpcCalls = [];
 
@@ -120,7 +123,7 @@ function createHarness(t, fetchImpl) {
     globalThis.chrome = originalChrome;
   });
 
-  initializeBackground({ serverUrl: session.serverUrl });
+  initializeBackground();
 
   const sendMessage = (message, path = "share.html#invite-1") =>
     new Promise((resolve) => {
@@ -183,9 +186,7 @@ test("slow frame upload does not block stop or state requests", async (t) => {
   });
   assert.equal(stopResponse.ok, true);
   assert.ok(
-    harness.rpcCalls.some(
-      (call) => call.action === "chrome/screen-share/stop",
-    ),
+    harness.rpcCalls.some((call) => call.action === "chrome/screen-share/stop"),
   );
 
   releaseFrame();

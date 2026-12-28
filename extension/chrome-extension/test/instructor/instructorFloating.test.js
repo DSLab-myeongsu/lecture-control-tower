@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mountInstructorSignals } from "../../src/instructorFloating.js";
+import {
+  mountInstructorSignals,
+  mountInstructorPanel,
+} from "../../src/instructorFloating.js";
 
 test("instructor overlay switches the existing launcher off and shows only aggregate counts", (t) => {
   class Element {
@@ -22,7 +25,8 @@ test("instructor overlay switches the existing launcher off and shows only aggre
       this.children = children;
     }
     attachShadow() {
-      return (this.shadow = new Element("shadow"));
+      this.shadow = new Element("shadow");
+      return this.shadow;
     }
     setAttribute(name, value) {
       this.attributes[name] = value;
@@ -106,8 +110,12 @@ test("instructor overlay switches the existing launcher off and shows only aggre
     card.children.slice(2, 5).map((item) => item.children[2].textContent),
     ["2명", "1명", "0명"],
   );
+  const surveys = card.children.at(-2);
+  assert.equal(surveys.textContent, "실시간 설문 결과");
+  assert.equal(surveys.disabled, false);
   const questions = card.children.at(-1);
-  assert.equal(questions.hidden, true);
+  assert.equal(questions.hidden, false);
+  assert.match(questions.children[0].textContent, /대기 질문 0개/);
   receive({
     status: "connected",
     snapshot: {
@@ -155,7 +163,7 @@ test("instructor overlay switches the existing launcher off and shows only aggre
   );
   assert.equal(questions.children[1].textContent, "최신 질문");
   receive({ status: "reconnecting", snapshot: null });
-  assert.equal(questions.hidden, true);
+  assert.equal(questions.disabled, true);
   assert.equal(card.children[2].children[2].textContent, "—");
   receive({ status: "signed-out", snapshot: null });
   assert.equal(roleChanges.at(-1), false);
@@ -163,4 +171,27 @@ test("instructor overlay switches the existing launcher off and shows only aggre
   dispose();
   assert.equal(disconnected, true);
   assert.equal(host.removed, true);
+  const popup = new Element("section");
+  const closePanel = mountInstructorPanel(
+    document,
+    window,
+    popup,
+    async () => ({ ok: true }),
+  );
+  receive({
+    status: "connected",
+    snapshot: {
+      counts: { green: 3, yellow: 0, red: 1 },
+      connected: 4,
+      responded: 4,
+    },
+  });
+  const popupCard = popup.shadow.children[0];
+  assert.deepEqual(
+    popupCard.children.slice(2, 5).map((item) => item.children[2].textContent),
+    ["3명", "0명", "1명"],
+  );
+  assert.equal(popupCard.children.at(-2).textContent, "실시간 설문 결과");
+  closePanel();
+  assert.equal(popup.shadow.children.length, 0);
 });

@@ -91,10 +91,22 @@ export function makeClient(t, baseUrl, options = {}) {
     const events = new EventEmitter();
     const all = new Set();
     events.onAny = (listener) => all.add(listener);
+    let pendingScreenSubscribe = null;
+    const sendScreenSubscribe = (seatId) => {
+      const normalized = typeof seatId === "string" && seatId ? seatId : null;
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(
+          JSON.stringify({ event: "screen:subscribe", seatId: normalized }),
+        );
+      } else {
+        pendingScreenSubscribe = normalized;
+      }
+    };
     const originalEmit = events.emit.bind(events);
     events.emit = (event, payload) => {
       if (event === "screen:subscribe") {
         screenSeat = payload;
+        sendScreenSubscribe(payload);
         return true;
       }
       return originalEmit(event, payload);
@@ -107,7 +119,13 @@ export function makeClient(t, baseUrl, options = {}) {
         socket.terminate();
         reject(Error(`WebSocket ${response.statusCode}`));
       });
-      socket.once("open", resolve);
+      socket.once("open", () => {
+        if (pendingScreenSubscribe !== null) {
+          sendScreenSubscribe(pendingScreenSubscribe);
+          pendingScreenSubscribe = null;
+        }
+        resolve();
+      });
       socket.on("message", (bytes) =>
         setImmediate(() => {
           const { event: name, payload } = JSON.parse(bytes.toString());

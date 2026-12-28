@@ -1,4 +1,4 @@
-export interface SelectionBounds {
+interface SelectionBounds {
   left: number;
   top: number;
   right: number;

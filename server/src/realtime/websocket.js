@@ -1,5 +1,6 @@
 import { dispatchRealtimeAction, realtimeActions } from "./actionRpc.js";
 import { STATUS_CODES } from "node:http";
+import { performance } from "node:perf_hooks";
 import { WebSocketServer } from "ws";
 import { chromeMatches } from "../services/chromeSession.js";
 import { bearerToken, validSession } from "../services/studentAuth.js";
@@ -11,6 +12,7 @@ import { authorizeRemoteDashboard } from "../http/remoteDashboard.js";
 const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = MAX_BUFFER_BYTES - 4096;
 const MAX_IN_FLIGHT = 8;
+const HEARTBEAT_FRAME = JSON.stringify({ event: "realtime:heartbeat" });
 
 export function createRealtimeSockets({
   students,
@@ -21,11 +23,15 @@ export function createRealtimeSockets({
   transport,
   routeAction,
   adaptiveHeartbeat = true,
+  localOnly = false,
+  allowExternalHttp = false,
+  onDashboardCountChange = () => {},
   log = () => {},
+  withContext = (_clientRequestId, fn) => fn(),
 }) {
   const hub = new WebSocketServer({
     noServer: true,
-    maxPayload: 2 * 1024 * 1024 + 4096,
+    maxPayload: 3 * 1024 * 1024 + 64 * 1024,
     perMessageDeflate: false,
   });
   const dashboards = new Set();
@@ -46,6 +52,9 @@ export function createRealtimeSockets({
     if (socket.readyState !== 1) return;
     // 느린 수신자가 다음 전송까지 포함해 과도한 버퍼를 쌓지 않도록 한다.
     if (socket.bufferedAmount + Buffer.byteLength(data) > MAX_BUFFER_BYTES) {
+      log("warn", "realtime_backpressure_disconnect", {
+        bufferedAmount: socket.bufferedAmount,
+      });
       socket.terminate();
       return;
     }
@@ -66,6 +75,7 @@ export function createRealtimeSockets({
       return;
     }
     socket.snapshotOnly = true;
+    log("info", "realtime_snapshot_fallback", { dashboards: dashboards.size });
     send(socket, {
       event: "realtime:snapshot-required",
       rpc: true,
@@ -128,13 +138,18 @@ export function createRealtimeSockets({
   }
 
   function attach(listener) {
-    if (!listener || !hub) return;
+    if (!listener) return;
     listener.on("upgrade", (request, socket, head) => {
       socket.on("error", () => socket.destroy());
-      const reject = () =>
-        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-      const mode = connectionMode(request);
-      if (closed || !mode) return reject();
+      const reject = () => {
+        if (!socket.destroyed && socket.writable) {
+          socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        } else {
+          socket.destroy();
+        }
+      };
+      const mode = connectionMode(request, allowExternalHttp);
+      if (closed || !mode || (localOnly && mode !== "main")) return reject();
       let path;
       try {
         path = new URL(request.url, "http://localhost").pathname;
@@ -145,7 +160,11 @@ export function createRealtimeSockets({
       let student, token;
       const companion = path === "/api/student/companion-socket";
       if (path === "/api/instructor/socket") {
-        if (!instructorSignals?.authorizeSocket(request)) return reject();
+        if (
+          !["main", "tls", "tunnel"].includes(mode) ||
+          !instructorSignals?.authorizeSocket(request)
+        )
+          return reject();
       } else if (path === "/api/dashboard/socket") {
         if (mode === "main" && !isLocalDashboardRequest(request))
           return reject();
@@ -162,15 +181,24 @@ export function createRealtimeSockets({
               status = code;
               Object.assign(headers, values);
             },
-            end(body) {
+            end(body = "") {
+              const payload = body ?? "";
               const lines = Object.entries({
                 ...headers,
                 Connection: "close",
-                "Content-Length": Buffer.byteLength(body),
-              }).map(([name, value]) => `${name}: ${value}`);
-              socket.end(
-                `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\n${lines.join("\r\n")}\r\n\r\n${body}`,
+                "Content-Length": Buffer.byteLength(payload),
+              }).flatMap(([name, value]) =>
+                Array.isArray(value)
+                  ? value.map((item) => `${name}: ${item}`)
+                  : [`${name}: ${value}`],
               );
+              if (!socket.destroyed && socket.writable) {
+                socket.end(
+                  `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\n${lines.join("\r\n")}\r\n\r\n${payload}`,
+                );
+              } else {
+                socket.destroy();
+              }
             },
           };
           if (
@@ -241,6 +269,16 @@ export function createRealtimeSockets({
           } catch {
             return connection.close(1008);
           }
+          if (!student && message?.event === "screen:subscribe") {
+            const seatId = message.seatId;
+            if (
+              seatId !== null &&
+              (typeof seatId !== "string" || seatId.length > 128)
+            )
+              return connection.close(1008);
+            connection.screenSeat = seatId;
+            return;
+          }
           if (
             message?.event !== "rpc" ||
             typeof message.requestId !== "string" ||
@@ -258,6 +296,10 @@ export function createRealtimeSockets({
             return connection.close(1008);
           if (inFlight >= MAX_IN_FLIGHT) {
             // 정상 요청의 일시적인 과부하로 전체 연결을 종료하지 않는다.
+            log("warn", "realtime_rpc_overloaded", {
+              action:
+                typeof message.action === "string" ? message.action : "unknown",
+            });
             sendResult(connection, message.requestId, {
               status: 429,
               retryAfter: "1",
@@ -266,16 +308,39 @@ export function createRealtimeSockets({
             return;
           }
           inFlight++;
+          const rpcStartedAt = performance.now();
           try {
-            const result = await dispatchRealtimeAction(
-              routeAction,
-              request,
-              mode,
-              student ? "student" : "dashboard",
-              message,
-            );
-            sendResult(connection, message.requestId, result);
-          } catch {
+            await withContext(message.requestId, async () => {
+              const { errorCode, ...result } = await dispatchRealtimeAction(
+                routeAction,
+                request,
+                mode,
+                student ? "student" : "dashboard",
+                message,
+              );
+              if (result.status >= 400) {
+                log(
+                  result.status >= 500 ? "error" : "warn",
+                  "realtime_action_failed",
+                  {
+                    action:
+                      typeof message.action === "string"
+                        ? message.action
+                        : "unknown",
+                    statusCode: result.status,
+                    code: errorCode ?? result.data?.code ?? undefined,
+                    durationMs: Math.round(performance.now() - rpcStartedAt),
+                  },
+                );
+              }
+              sendResult(connection, message.requestId, result);
+            });
+          } catch (error) {
+            log("error", "realtime_action_failed", {
+              action: typeof message.action === "string" ? message.action : "unknown",
+              errorType: error?.name ?? "Error",
+              code: error?.code ?? "unknown",
+            });
             send(connection, {
               event: "rpc:result",
               requestId: message.requestId,
@@ -309,9 +374,18 @@ export function createRealtimeSockets({
           connection.studentDelta = capabilities.get("studentDelta") === "1";
           connection.snapshotFallback =
             capabilities.get("snapshotFallback") === "1";
+          connection.screenSeat = null;
           dashboards.add(connection);
+          onDashboardCountChange(dashboards.size);
           log("info", "dashboard_connected", { dashboards: dashboards.size });
-          connection.on("close", () => dashboards.delete(connection));
+          connection.on("close", () => {
+            if (dashboards.delete(connection)) {
+              onDashboardCountChange(dashboards.size);
+              log("info", "dashboard_disconnected", {
+                dashboards: dashboards.size,
+              });
+            }
+          });
           const initialEvents = transport
             .snapshotSince(null, null)
             .events.map((event) => JSON.stringify(event));
@@ -347,10 +421,38 @@ export function createRealtimeSockets({
   }
 
   function wake(student) {
+    if (!student) return;
     const entry = studentSockets.get(student);
-    if (!entry) return;
-    if (!validStudentSocket(student, entry)) return closeStudent(student);
-    send(entry.connection, { event: "wake" });
+    if (entry) {
+      if (!validStudentSocket(student, entry)) closeStudent(student);
+      else send(entry.connection, { event: "wake" });
+    }
+    for (const [identity, companion] of companionSockets) {
+      if (companion.student !== student) continue;
+      if (!validStudentSocket(student, companion)) {
+        companionSockets.delete(identity);
+        companion.connection.terminate();
+        continue;
+      }
+      send(companion.connection, { event: "wake" });
+    }
+  }
+
+  function notifySurveyCompleted({ kind, course, submissionId }) {
+    if (!submissionId || (kind !== "survey" && kind !== "evaluation")) return;
+    for (const [identity, entry] of companionSockets) {
+      if (!validStudentSocket(entry.student, entry)) {
+        companionSockets.delete(identity);
+        entry.connection.terminate();
+        continue;
+      }
+      if (entry.student.surveySubmissions?.[kind] === submissionId) {
+        send(entry.connection, {
+          event: "survey:completed",
+          payload: { kind, course, submissionId },
+        });
+      }
+    }
   }
 
   const timer = setInterval(() => {
@@ -361,20 +463,23 @@ export function createRealtimeSockets({
         companionSockets.delete(identity);
         entry.connection.terminate();
       }
-    for (const socket of hub?.clients ?? []) {
+    for (const socket of hub.clients) {
       if (!socket.alive) {
         socket.terminate();
         continue;
       }
       socket.alive = false;
-      if (socket.readyState === 1) socket.ping();
+      if (socket.readyState === 1) {
+        socket.ping(undefined, undefined, (error) => {
+          if (error) socket.terminate();
+        });
+      }
     }
     // 브라우저에서는 프로토콜 ping을 관찰할 수 없으므로 별도 생존 신호를 발행한다.
-    emitInstructorSignals(true);
-    for (const socket of dashboards)
-      send(socket, { event: "realtime:heartbeat" });
+    for (const socket of instructors) sendSerialized(socket, HEARTBEAT_FRAME);
+    for (const socket of dashboards) sendSerialized(socket, HEARTBEAT_FRAME);
     for (const { connection } of companionSockets.values())
-      send(connection, { event: "realtime:heartbeat" });
+      sendSerialized(connection, HEARTBEAT_FRAME);
   }, 15000);
   timer.unref();
 
@@ -382,17 +487,25 @@ export function createRealtimeSockets({
     attach,
     emitInstructorSignals,
     wake,
+    notifySurveyCompleted,
     closeStudent,
-    emit(event, payload, legacyPayload) {
+    hasLegacyDashboards() {
+      for (const socket of dashboards) if (!socket.studentDelta) return true;
+      return false;
+    },
+    emit(event, payload, legacyPayload, serializedData) {
       if (!dashboards.size) return;
       const emptyDelta =
         event === "students:delta" &&
         !payload.upsert.length &&
         !payload.remove.length;
-      const data = emptyDelta ? null : JSON.stringify({ event, payload });
+      const data = emptyDelta
+        ? null
+        : (serializedData ?? JSON.stringify({ event, payload }));
       let legacyData;
       for (const socket of dashboards) {
         if (event === "screen:frame-available") {
+          if (socket.screenSeat !== payload?.seatId) continue;
           sendSerialized(socket, data);
           continue;
         }
@@ -405,12 +518,33 @@ export function createRealtimeSockets({
         } else if (data !== null) sendDashboardEvent(socket, data);
       }
     },
-    close() {
+    close({ force = false } = {}) {
       if (closed) return;
       closed = true;
       clearInterval(timer);
-      for (const socket of hub?.clients ?? []) socket.terminate();
-      hub?.close();
+      onDashboardCountChange(0);
+      const pendingSockets = [];
+      for (const socket of hub.clients) {
+        if (!force && socket.readyState === 1) {
+          try {
+            socket.close(1001, "Server shutting down");
+            pendingSockets.push(socket);
+          } catch {
+            socket.terminate();
+          }
+        } else {
+          socket.terminate();
+        }
+      }
+      if (pendingSockets.length) {
+        const forceTimer = setTimeout(() => {
+          for (const socket of pendingSockets) {
+            if (socket.readyState !== 3) socket.terminate();
+          }
+        }, 250);
+        forceTimer.unref();
+      }
+      hub.close();
     },
   };
 }

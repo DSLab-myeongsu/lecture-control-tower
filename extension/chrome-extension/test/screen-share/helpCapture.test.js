@@ -4,7 +4,7 @@ import { initializeBackground } from "../../src/background.js";
 
 test("help capture consent persists and captures only when accepted", async (t) => {
   const session = {
-    serverUrl: "http://localhost:3000",
+    serverUrl: "https://dslab-teaching-assistant.com",
     seatId: "seat-1",
     clientId: crypto.randomUUID(),
     runId: crypto.randomUUID(),
@@ -19,6 +19,9 @@ test("help capture consent persists and captures only when accepted", async (t) 
   let captures = 0;
   let captureFails = false;
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === session.serverUrl + "/api/student/questions/list") {
+      return Response.json({ questions: [] });
+    }
     assert.equal(url, session.serverUrl + "/api/student/help-request");
     calls.push(JSON.parse(init.body).body.image);
     return Response.json({ ok: true });

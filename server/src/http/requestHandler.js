@@ -1,4 +1,8 @@
-import { captureDiagnosisSnapshot, saveDiagnosis } from "../services/diagnosisHistory.js";
+import {
+  captureDiagnosisSnapshot,
+  loadDiagnosisEntry,
+  saveDiagnosis,
+} from "../services/diagnosisHistory.js";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
@@ -57,14 +61,6 @@ export function diagnosableSnapshotId(student) {
     return null;
 
   if (awaitingErrorEvidence(student)) return null;
-
-  if (
-    Object.hasOwn(telemetry, "analysisTargetId") &&
-    (!telemetry.analysisTargetId ||
-      !telemetry.errorEvidenceAt ||
-      latest.analysisTargetId !== telemetry.analysisTargetId)
-  )
-    return null;
   return latest.id;
 }
 
@@ -105,7 +101,17 @@ export function createRequestHandler({
   const liveSourceReadLimiter = createReadLimiter(4, 2);
   // 불변 스냅샷별 허용 파일 경로를 캐시해 전체 파일·청크 조회 시 반복 디스크 파싱을 줄인다.
   const MAX_ALLOWED_FILE_CACHE = 64;
+  const MAX_AI_RESULTS_PER_STUDENT = 32;
   const allowedFilesCache = new Map();
+  const workListEtagCache = new WeakMap();
+  function setAiResult(student, snapshotId, analysis) {
+    student.aiResults ??= new Map();
+    student.aiResults.delete(snapshotId);
+    student.aiResults.set(snapshotId, analysis);
+    while (student.aiResults.size > MAX_AI_RESULTS_PER_STUDENT) {
+      student.aiResults.delete(student.aiResults.keys().next().value);
+    }
+  }
   async function getAllowedFilesForSnapshot(student, snapshotId) {
     const key = `${student.seatId}:${student.telemetrySessionId}:${snapshotId}`;
     const cached = allowedFilesCache.get(key);
@@ -176,6 +182,7 @@ export function createRequestHandler({
         );
 
         const syncEvents = student?.workSyncEvents ?? [];
+        const syncOffset = student?.workSyncOffset ?? 0;
         if (view === "sync") {
           const after = Number(url.searchParams.get("after"));
           if (
@@ -183,13 +190,14 @@ export function createRequestHandler({
             url.searchParams.get("sessionId") !== student.telemetrySessionId ||
             !url.searchParams.has("after") ||
             !Number.isSafeInteger(after) ||
-            after < 0 ||
-            after > syncEvents.length
+            after < syncOffset ||
+            after > syncOffset + syncEvents.length
           )
             return sendJson(response, 409, {
               error: "Session or cursor changed",
             });
-          const events = syncEvents.slice(after, after + 32);
+          const localStart = after - syncOffset;
+          const events = syncEvents.slice(localStart, localStart + 32);
           return sendJson(response, 200, {
             items: events.map((item) => ({
               id: item.id,
@@ -274,20 +282,23 @@ export function createRequestHandler({
           }
         }
         // 스냅샷은 ID 단위로 불변이며 AI 상태도 버전에 포함한다.
-        const etag =
-          '"' +
-          createHash("sha256")
-            .update(
-              JSON.stringify({
-                sessionId: student?.telemetrySessionId ?? null,
-                snapshotIds: workSnapshots.map((item) => item.id),
-                syncCursor: syncEvents.length,
-                liveWorkspace,
-                ...aiAccess,
-              }),
-            )
-            .digest("hex") +
-          '"';
+        const etagSource = JSON.stringify({
+          sessionId: student?.telemetrySessionId ?? null,
+          snapshotIds: workSnapshots.map((item) => item.id),
+          syncCursor: syncEvents.length,
+          liveWorkspace,
+          ...aiAccess,
+        });
+        const cachedEtag = student ? workListEtagCache.get(student) : null;
+        let etag;
+        if (cachedEtag?.source === etagSource) {
+          etag = cachedEtag.etag;
+        } else {
+          etag =
+            '"' + createHash("sha256").update(etagSource).digest("hex") + '"';
+          if (student)
+            workListEtagCache.set(student, { source: etagSource, etag });
+        }
         response.setHeader("ETag", etag);
         if (request.headers["if-none-match"] === etag) {
           response.writeHead(304, { "Cache-Control": "no-store" });
@@ -434,18 +445,6 @@ export function createRequestHandler({
           runs: activityLogs.listRuns(),
         });
       }
-      // 지원 요청 목록은 기존처럼 현재 실행 또는 로컬 아카이브 설정을 따른다.
-      if (request.method === "GET" && path === "/api/dashboard/help-requests") {
-        const requestedRunId = url.searchParams.get("runId");
-        if (
-          requestedRunId &&
-          requestedRunId !== activityLogs.run.id &&
-          !showCallArchive
-        )
-          return sendJson(response, 404, {
-            error: "현재 서버 실행만 조회할 수 있습니다.",
-          });
-      }
       if (request.method === "GET" && path === "/api/dashboard/logs") {
         return sendJson(
           response,
@@ -475,8 +474,18 @@ export function createRequestHandler({
           runs: showCallArchive ? helpRequests.listRuns() : [activityLogs.run],
         });
       }
+      // 지원 요청 목록은 현재 실행 또는 로컬 아카이브 설정을 따른다.
       if (request.method === "GET" && path === "/api/dashboard/help-requests") {
-        const runId = url.searchParams.get("runId") ?? activityLogs.run.id;
+        const requestedRunId = url.searchParams.get("runId");
+        if (
+          requestedRunId &&
+          requestedRunId !== activityLogs.run.id &&
+          !showCallArchive
+        )
+          return sendJson(response, 404, {
+            error: "현재 서버 실행만 조회할 수 있습니다.",
+          });
+        const runId = requestedRunId ?? activityLogs.run.id;
         const items = helpRequests.snapshot(runId);
         return items === null
           ? sendJson(response, 404, {
@@ -491,8 +500,12 @@ export function createRequestHandler({
         const id = url.searchParams.get("analysisId");
         const history = student.diagnosisHistory ?? new Map();
         if (id) {
-          const entry = history.get(id);
-          return sendJson(response, entry ? 200 : 404, entry ?? {error: "진단 이력이 없습니다."});
+          const entry = await loadDiagnosisEntry(student, id, telemetryStore);
+          return sendJson(
+            response,
+            entry ? 200 : 404,
+            entry ?? { error: "진단 이력이 없습니다." },
+          );
         }
         return sendJson(response, 200, [...history].reverse().map(([id, entry]) => ({id, analyzedAt: entry.analysis.analyzedAt, errorType: entry.analysis.errorType})));
       }
@@ -539,12 +552,19 @@ export function createRequestHandler({
             return sendJson(response, 400, {
               error: "최대 입력 토큰 수는 양의 정수여야 합니다.",
             });
+          const effectiveTotal =
+            maxTotalInputTokens ?? analysisSettings.get().maxTotalInputTokens;
+          if (maxInputTokens > effectiveTotal)
+            return sendJson(response, 400, {
+              error: "요청별 최대 입력 토큰 수는 누적 최대 입력 토큰 수 이하이어야 합니다.",
+            });
           return sendJson(
             response,
             200,
             analysisSettings.set(maxInputTokens, maxTotalInputTokens),
           );
         }
+        return sendJson(response, 405, { error: "Method not allowed" });
       }
       if (path === "/api/dashboard/error-analysis/job") {
         if (request.method === "GET") {
@@ -647,7 +667,6 @@ export function createRequestHandler({
         const sessionId = student.telemetrySessionId;
         // 진단 요청 시점에 서버가 확보한 현재 작업 상태를 기준으로 고정한다.
         const errorEvidenceAt = student.telemetry?.errorEvidenceAt;
-        const analysisTargetId = student.telemetry?.analysisTargetId;
         const eventMetadata = snapshotMetadata;
         const hasConsent = () =>
           students.get(seatId) === student &&
@@ -679,7 +698,6 @@ export function createRequestHandler({
           });
         student.aiInFlight.add(snapshotId);
         activeAnalyses++;
-        log("info", "ai_analysis_preflight", { seatId, snapshotId });
         const analysisController = job?.controller ?? new AbortController();
         const captureController = new AbortController();
         let analysisCompleted = false;
@@ -703,7 +721,7 @@ export function createRequestHandler({
         const scopeMonitor = setInterval(() => {
           analysisJobs.prune();
           if (!isScopeValid()) cancelAnalysis();
-        }, 250);
+        }, 1000);
         scopeMonitor.unref();
         const runAnalysis = async () => {
           try {
@@ -830,11 +848,12 @@ export function createRequestHandler({
               analyzedAt: new Date().toISOString(),
             };
             analysisCompleted = true;
-            student.aiResults.set(snapshotId, analysis);
+            setAiResult(student, snapshotId, analysis);
             saveDiagnosis(
               student,
               analysis,
               diagnosisSnapshot ?? eventSnapshot,
+              telemetryStore,
             );
             activityLogs.recordAnalysis(student, analysis);
             notify("activity-logs-changed", {});
@@ -842,11 +861,16 @@ export function createRequestHandler({
             if (confirmationToken == null && eventSnapshot) {
               const historyScopeCheck = setInterval(() => {
                 if (!isScopeValid()) captureController.abort();
-              }, 250);
+              }, 1000);
               historyScopeCheck.unref();
-              void capturePromise.then((capturedForHistory) => {
-                clearInterval(historyScopeCheck);
-                if (!isScopeValid() || captureController.signal.aborted) return;
+              const historyCaptureTimeout = setTimeout(() => {
+                captureController.abort();
+              }, 15_000);
+              historyCaptureTimeout.unref();
+              void capturePromise
+                .then((capturedForHistory) => {
+                  if (!isScopeValid() || captureController.signal.aborted)
+                    return;
                 if (capturedForHistory.error) {
                   log("warn", "ai_diagnosis_snapshot_capture_failed", {
                     seatId,
@@ -856,11 +880,20 @@ export function createRequestHandler({
                   });
                   return;
                 }
-                if (capturedForHistory.snapshot) {
-                  saveDiagnosis(student, analysis, capturedForHistory.snapshot);
-                  notify("work:changed", { seatId });
-                }
-              });
+                  if (capturedForHistory.snapshot) {
+                    saveDiagnosis(
+                      student,
+                      analysis,
+                      capturedForHistory.snapshot,
+                      telemetryStore,
+                    );
+                    notify("work:changed", { seatId });
+                  }
+                })
+                .finally(() => {
+                  clearInterval(historyScopeCheck);
+                  clearTimeout(historyCaptureTimeout);
+                });
             }
             log("info", "ai_analysis_completed", {
               seatId,
@@ -953,7 +986,7 @@ export function createRequestHandler({
       ) {
         analysisController.abort();
       }
-    }, 250);
+    }, 1000);
     scopeMonitor.unref();
     student.aiInFlight.add(snapshotId);
     activeAnalyses++;
@@ -965,15 +998,19 @@ export function createRequestHandler({
             ).toString("utf8"),
           )
         : null;
-      const diagnosisSnapshot = eventSnapshot
-        ? await captureDiagnosisSnapshot(
+      if (!canSend()) return;
+      const capturePromise = eventSnapshot
+        ? captureDiagnosisSnapshot(
             eventSnapshot,
             student,
             agentTools,
             canSend,
             analysisController.signal,
+          ).then(
+            (captured) => ({ snapshot: captured }),
+            (error) => ({ error }),
           )
-        : null;
+        : Promise.resolve({ snapshot: null });
       const result = await errorAnalyzer.analyze(snapshot, {
         eventSnapshot,
         seatId: student.seatId, sessionId, runId: activityLogs.run.id,
@@ -984,6 +1021,15 @@ export function createRequestHandler({
         invokeTool: (name, args, options) => agentTools.invoke(student, name, args, canSend, options),
       });
       if (!canSend() || result.budgetWarning || result.verificationFailureReason === "model_preflight_failed") return;
+      const capturedOutcome = await capturePromise;
+      if (capturedOutcome.error) {
+        log("warn", "ai_diagnosis_snapshot_capture_failed", {
+          seatId: student.seatId,
+          snapshotId,
+          code: capturedOutcome.error.code ?? "unknown",
+        });
+      }
+      const diagnosisSnapshot = capturedOutcome.snapshot ?? eventSnapshot;
       const analysis = {
         ...result,
         snapshotId,
@@ -993,9 +1039,8 @@ export function createRequestHandler({
         ...(helpRequest?.id ? { helpRequestId: helpRequest.id } : {}),
       };
       activityLogs.recordAnalysis(student, analysis);
-      saveDiagnosis(student, analysis, diagnosisSnapshot);
-      student.aiResults ??= new Map();
-      student.aiResults.set(snapshotId, analysis);
+      saveDiagnosis(student, analysis, diagnosisSnapshot, telemetryStore);
+      setAiResult(student, snapshotId, analysis);
       notify("activity-logs-changed", {});
       notify("work:changed", { seatId: student.seatId });
     } catch (error) {
@@ -1007,7 +1052,16 @@ export function createRequestHandler({
       activeAnalyses--;
     }
   };
-  handler.prune = () => analysisJobs.prune();
-  handler.close = () => analysisJobs.close();
+  handler.prune = () => {
+    analysisJobs.prune();
+    // 만료된 승인 대기 진단 스냅샷을 주기적으로 비워 대용량 메모리 잔류를 방지한다.
+    for (const student of students.values()) {
+      prunePendingDiagnosisSnapshots(student);
+    }
+  };
+  handler.close = () => {
+    allowedFilesCache.clear();
+    analysisJobs.close();
+  };
   return handler;
 }

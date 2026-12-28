@@ -5,7 +5,7 @@ import { initializeBackground } from "../../src/background.js";
 for (const seatId of ["online-1", "seat-1"]) {
   test(`capture draft survives popup reopening and server acknowledgement: ${seatId}`, async (t) => {
     const session = {
-      serverUrl: "http://localhost:3000",
+      serverUrl: "https://dslab-teaching-assistant.com",
       seatId,
       clientId: crypto.randomUUID(),
       runId: crypto.randomUUID(),
@@ -17,6 +17,9 @@ for (const seatId of ["online-1", "seat-1"]) {
     const popupUrl = "chrome-extension://test/popup.html";
     const sender = { id: "test", url: popupUrl, tab: { id: 2, windowId: 1 } };
     t.mock.method(globalThis, "fetch", async (url, init) => {
+      if (url === session.serverUrl + "/api/student/questions/list") {
+        return Response.json({ questions: [] });
+      }
       assert.equal(url, session.serverUrl + "/api/student/questions/send");
       const { body } = JSON.parse(init.body);
       assert.equal(body.image, image);

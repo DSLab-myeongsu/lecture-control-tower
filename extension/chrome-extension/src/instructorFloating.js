@@ -1,17 +1,12 @@
-export function mountInstructorSignals(document, window, onRoleChange) {
-  const hostId = "lct-instructor-signals";
-  document.getElementById(hostId)?.remove();
-  const host = document.createElement("div");
-  host.id = hostId;
-  host.style.cssText =
-    "all:initial!important;position:fixed!important;right:16px!important;bottom:16px!important;z-index:2147483647!important;display:none!important;max-width:calc(100vw - 32px)!important";
-  const shadow = host.attachShadow({ mode: "closed" });
+function instructorStyles(window) {
   const stylesheet = new window.CSSStyleSheet();
   stylesheet.replaceSync(`
     .launcher { display:block;width:76px;height:76px;border:0;padding:0;background:transparent;border-radius:50%;cursor:pointer;filter:drop-shadow(0 4px 8px #322a6240);margin-left:auto; }
     .launcher img { display:block;width:100%;height:100%;object-fit:contain; }
     .launcher:focus-visible { outline:3px solid #8066d4;outline-offset:3px; }
+    :host { display:block; }
     .card { margin-bottom:10px; }
+    :host(.instructor-popup) .card { width:100%; margin-bottom:0; max-height:none; }
     :host { color-scheme: light; }
     * { box-sizing: border-box; }
     .card { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center;gap:10px;
@@ -35,6 +30,9 @@ export function mountInstructorSignals(document, window, onRoleChange) {
     .questions { grid-column:1/-1;display:grid;gap:8px;border:0;border-top:1px solid #ece7f5;padding:12px 0 0;
       background:transparent;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%; }
     .questions:focus-visible { outline:2px solid #5940a4;outline-offset:3px; }
+    .survey-link { grid-column:1/-1; border:1px solid #e5dff1; border-radius:9px; background:#faf8fe; color:#5940a4; padding:9px; cursor:pointer; font:inherit; font-weight:600; }
+    .survey-link:hover:not(:disabled) { background:#f0ebfa; }
+    .survey-link:disabled { opacity:.5; cursor:not-allowed; }
     .question-heading { font-size:13px;color:#5940a4; }
     .question { padding:11px 12px;border:1px solid #e5dff1;background:#faf8fe;border-radius:10px;
       white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.6;
@@ -43,7 +41,13 @@ export function mountInstructorSignals(document, window, onRoleChange) {
     @media(max-width:280px) { .card{grid-template-columns:1fr}.total,.notice{grid-column:1}.total{justify-content:flex-start}.item b{width:auto} }
     @media(max-width:430px) { .card{gap:8px 5px;padding:12px}.total{font-size:12px}progress{display:none}.item{font-size:12px;gap:3px;flex-wrap:wrap}.item b{width:100%;text-align:center;margin:0}strong{font-size:14px} }
   `);
-  shadow.adoptedStyleSheets = [stylesheet];
+  return stylesheet;
+}
+
+function createInstructorCard(
+  document,
+  sendMessage = (message) => chrome.runtime.sendMessage(message),
+) {
   // 기존 대시보드의 신호 색상, 명칭, 집계 및 응답률을 그대로 사용
   const card = document.createElement("section");
   card.className = "card";
@@ -111,7 +115,7 @@ export function mountInstructorSignals(document, window, onRoleChange) {
   questions.hidden = true;
   questions.onclick = async () => {
     try {
-      const response = await chrome.runtime.sendMessage({
+      const response = await sendMessage({
         type: "instructor-questions-open",
       });
       if (!response?.ok)
@@ -121,8 +125,149 @@ export function mountInstructorSignals(document, window, onRoleChange) {
       notice.textContent = error.message;
     }
   };
+  const surveys = document.createElement("button");
+  surveys.type = "button";
+  surveys.className = "survey-link";
+  surveys.textContent = "실시간 설문 결과";
+  surveys.onclick = async () => {
+    try {
+      const response = await sendMessage({
+        type: "instructor-surveys-open",
+      });
+      if (!response?.ok)
+        throw Error(response?.error || "설문 결과를 열지 못했습니다.");
+    } catch (error) {
+      notice.hidden = false;
+      notice.textContent = error.message;
+    }
+  };
+  card.append(surveys);
   card.append(questions);
   let previousQuestions = "";
+  function render(state) {
+    if (state.status === "signed-out") {
+      questions.replaceChildren();
+      questions.hidden = true;
+      previousQuestions = "";
+      surveys.disabled = true;
+      for (const element of counts) element.textContent = "—";
+      total.textContent = "미접속";
+      progress.hidden = true;
+      notice.hidden = true;
+      return;
+    }
+    const selected = state.snapshot?.questions ?? [];
+    const latest = selected.at(-1);
+    const nextQuestions = `${selected.length}\0${latest?.id ?? ""}\0${latest?.text ?? ""}`;
+    if (previousQuestions !== nextQuestions) {
+      const title = document.createElement("strong");
+      title.className = "question-heading";
+      title.textContent = `대기 질문 ${selected.length}개 · 전체 보기 →`;
+      const cards = selected.slice(-1).map((question) => {
+        const item = document.createElement("div");
+        item.className = "question";
+        // 수강생 입력은 HTML로 해석하지 않는다.
+        item.textContent = question.text;
+        return item;
+      });
+      questions.replaceChildren(title, ...cards);
+      previousQuestions = nextQuestions;
+    }
+    questions.hidden = false;
+    questions.disabled = !["connected", "fallback"].includes(state.status);
+    surveys.disabled = questions.disabled;
+    for (const element of counts)
+      element.textContent = state.snapshot
+        ? state.snapshot.counts[element.dataset.level] + "명"
+        : "—";
+    total.textContent = state.snapshot
+      ? state.snapshot.responded +
+        "명 응답 · 접속 " +
+        state.snapshot.connected +
+        "명"
+      : "연결 대기 중";
+    progress.max = state.snapshot?.connected || 1;
+    progress.value = state.snapshot?.responded || 0;
+    progress.hidden = !state.snapshot;
+    notice.hidden = state.status === "connected";
+    notice.textContent =
+      state.status === "fallback"
+        ? "실시간 연결 복구 중 · HTTP 조회"
+        : state.status === "permission-required"
+          ? "서버 접근 권한 필요"
+          : "서버 연결 복구 중";
+  }
+  return { card, render };
+}
+
+// 플로팅과 팝업은 동일한 강사 카드와 실시간 구독을 사용한다.
+function subscribeInstructor(window, render, onDisconnect) {
+  let disposed = false;
+  let port;
+  let retry;
+  let retryDelay = 1000;
+  function subscribe() {
+    if (disposed) return;
+    try {
+      port = chrome.runtime.connect({ name: "instructor-signals" });
+      port.onMessage.addListener((state) => {
+        retryDelay = 1000;
+        render(state);
+      });
+      port.onDisconnect.addListener(() => {
+        if (disposed) return;
+        void chrome.runtime.lastError;
+        onDisconnect();
+        if (chrome.runtime?.id) {
+          window.clearTimeout(retry);
+          retry = window.setTimeout(subscribe, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 10_000);
+        } else dispose();
+      });
+    } catch {
+      onDisconnect();
+      dispose();
+    }
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    window.clearTimeout(retry);
+    try {
+      port?.disconnect();
+    } catch {
+      /* 이전 확장 컨텍스트 종료 */
+    }
+  }
+  subscribe();
+  return dispose;
+}
+
+export function mountInstructorPanel(document, window, host, sendMessage) {
+  const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+  shadow.adoptedStyleSheets = [instructorStyles(window)];
+  const { card, render } = createInstructorCard(document, sendMessage);
+  shadow.replaceChildren(card);
+  render({ status: "reconnecting", snapshot: null });
+  const unsubscribe = subscribeInstructor(window, render, () =>
+    render({ status: "reconnecting", snapshot: null }),
+  );
+  return () => {
+    unsubscribe();
+    shadow.replaceChildren();
+  };
+}
+
+export function mountInstructorSignals(document, window, onRoleChange) {
+  const hostId = "lct-instructor-signals";
+  document.getElementById(hostId)?.remove();
+  const host = document.createElement("div");
+  host.id = hostId;
+  host.style.cssText =
+    "all:initial!important;position:fixed!important;right:16px!important;bottom:16px!important;z-index:2147483647!important;display:none!important;max-width:calc(100vw - 32px)!important";
+  const shadow = host.attachShadow({ mode: "closed" });
+  shadow.adoptedStyleSheets = [instructorStyles(window)];
+  const { card, render: renderCard } = createInstructorCard(document);
   const launcher = document.createElement("button");
   launcher.type = "button";
   launcher.className = "launcher";
@@ -145,55 +290,13 @@ export function mountInstructorSignals(document, window, onRoleChange) {
   function render(state) {
     const active = state.status !== "signed-out";
     onRoleChange(active);
+    renderCard(state);
     if (!active) {
       card.hidden = true;
       launcher.setAttribute("aria-expanded", "false");
       launcher.setAttribute("aria-label", "교수님 플로팅 열기");
-      questions.replaceChildren();
-      questions.hidden = true;
-      previousQuestions = "";
-      host.style.setProperty("display", "none", "important");
-      return;
     }
-    host.style.setProperty("display", "block", "important");
-    const selected = state.snapshot?.questions ?? [];
-    const nextQuestions = JSON.stringify(selected);
-    if (previousQuestions !== nextQuestions) {
-      const title = document.createElement("strong");
-      title.className = "question-heading";
-      title.textContent = `대기 질문 ${selected.length}개 · 전체 보기 →`;
-      const cards = selected.slice(-1).map((question) => {
-        const item = document.createElement("div");
-        item.className = "question";
-        // 수강생 입력은 HTML로 해석하지 않는다.
-        item.textContent = question.text;
-        return item;
-      });
-      questions.replaceChildren(title, ...cards);
-      previousQuestions = nextQuestions;
-    }
-    questions.hidden = selected.length === 0;
-    questions.disabled = !["connected", "fallback"].includes(state.status);
-    for (const element of counts)
-      element.textContent = state.snapshot
-        ? state.snapshot.counts[element.dataset.level] + "명"
-        : "—";
-    total.textContent = state.snapshot
-      ? state.snapshot.responded +
-        "명 응답 · 접속 " +
-        state.snapshot.connected +
-        "명"
-      : "연결 대기 중";
-    progress.max = state.snapshot?.connected || 1;
-    progress.value = state.snapshot?.responded || 0;
-    progress.hidden = !state.snapshot;
-    notice.hidden = state.status === "connected";
-    notice.textContent =
-      state.status === "fallback"
-        ? "실시간 연결 복구 중 · HTTP 조회"
-        : state.status === "permission-required"
-          ? "서버 접근 권한 필요"
-          : "서버 연결 복구 중";
+    host.style.setProperty("display", active ? "block" : "none", "important");
   }
   document.documentElement.append(host);
   // 브라우저 전체 화면 요소에서도 가능한 경우 수업 신호를 표시
@@ -204,38 +307,12 @@ export function mountInstructorSignals(document, window, onRoleChange) {
     else document.documentElement.append(host);
   }
   document.addEventListener("fullscreenchange", handleFullscreen);
-  let disposed = false;
-  let port;
-  let retry;
-  function subscribe() {
-    if (disposed) return;
-    try {
-      port = chrome.runtime.connect({ name: "instructor-signals" });
-      port.onMessage.addListener(render);
-      port.onDisconnect.addListener(() => {
-        if (disposed) return;
-        // lastError를 확인하여 확장 프로그램 갱신 시 이전 연결을 정리
-        void chrome.runtime.lastError;
-        host.style.setProperty("display", "none", "important");
-        if (chrome.runtime?.id) retry = window.setTimeout(subscribe, 1000);
-        else dispose();
-      });
-    } catch {
-      dispose();
-    }
-  }
-  function dispose() {
-    if (disposed) return;
-    disposed = true;
-    window.clearTimeout(retry);
-    try {
-      port?.disconnect();
-    } catch {
-      /* 이전 확장 컨텍스트 종료 */
-    }
+  const unsubscribe = subscribeInstructor(window, render, () =>
+    host.style.setProperty("display", "none", "important"),
+  );
+  return () => {
+    unsubscribe();
     document.removeEventListener("fullscreenchange", handleFullscreen);
     host.remove();
-  }
-  subscribe();
-  return dispose;
+  };
 }

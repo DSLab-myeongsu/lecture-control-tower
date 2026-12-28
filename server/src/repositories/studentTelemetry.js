@@ -9,6 +9,7 @@ import {
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
+import { writeAtomicJson } from "../storage/atomicFile.js";
 import {
   appendJsonRecordAsync,
   parseJsonLines,
@@ -41,7 +42,7 @@ const text = (value) =>
           "[REDACTED]",
         )
         .replace(
-          /\b(?:sk-[\w-]{8,}|gh[pousr]_[\w]+|AKIA[A-Z0-9]{16})\b/g,
+          /\b(?:sk-[\w-]{8,}|gh[pousr]_[\w]+|AKIA[A-Z0-9]{16})\b/gi,
           "[REDACTED]",
         )
     : "";
@@ -163,6 +164,8 @@ export function normalizeTelemetry(input) {
 
 // 학생 세션 수명 동안 오류 발생별 불변 참조를 보존한다.
 
+const MAX_ANALYSIS_EVENT_REFERENCES = 256;
+
 export function rememberAnalysisEvent(student, metadata) {
   if (
     !metadata.hasError ||
@@ -172,22 +175,12 @@ export function rememberAnalysisEvent(student, metadata) {
   const key = metadata.analysisTargetId ?? metadata.capturedAt;
   const references = (student.analysisEventReferences ??= new Map());
   const existing = references.get(key);
-  if (!existing || metadata.capturedAt < existing.capturedAt)
+  if (!existing || metadata.capturedAt < existing.capturedAt) {
+    if (!existing && references.size >= MAX_ANALYSIS_EVENT_REFERENCES) {
+      references.delete(references.keys().next().value);
+    }
     references.set(key, metadata);
-}
-
-export function findAnalysisEvent(student, capturedAt, targetId) {
-  if (!capturedAt) return null;
-  const matches = (item) =>
-    item?.capturedAt === capturedAt &&
-    item.hasError &&
-    (targetId === undefined || item.analysisTargetId === targetId) &&
-    item.aiAllowedAtCapture === true;
-  const retained = student.analysisEventReferences?.get(targetId ?? capturedAt);
-  return (
-    student.workSnapshots?.find(matches) ??
-    (matches(retained) ? retained : null)
-  );
+  }
 }
 
 export function applyTelemetrySummary(student, input) {
@@ -246,14 +239,32 @@ export function createTelemetryStore(root, run, { nested = false } = {}) {
     ? join(directory, "snapshots")
     : mkdtempSync(join(tmpdir(), "lct-snapshots-"));
   mkdirSync(snapshotRoot, { recursive: true, mode: 0o700 });
+  const diagnosisSnapshotRoot = join(snapshotRoot, "diagnosis-snapshots");
   const snapshotPath = (student, id) =>
     join(
       snapshotRoot,
       `${createHash("sha256").update(`${student.seatId}:${student.telemetrySessionId}:${id}`).digest("hex")}.json`,
     );
+  const diagnosisSnapshotPath = (student, id) =>
+    join(
+      diagnosisSnapshotRoot,
+      `${createHash("sha256").update(`${student.seatId}:${student.telemetrySessionId}:${id}`).digest("hex")}.json`,
+    );
 
   function loadDashboardWork(student, id) {
     return readFile(snapshotPath(student, id));
+  }
+  function saveDiagnosisSnapshot(student, id, snapshot) {
+    mkdirSync(diagnosisSnapshotRoot, { recursive: true, mode: 0o700 });
+    writeAtomicJson(diagnosisSnapshotPath(student, id), snapshot);
+  }
+  async function loadDiagnosisSnapshot(student, id) {
+    try {
+      return JSON.parse(await readFile(diagnosisSnapshotPath(student, id), "utf8"));
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
   }
   function append(student, event) {
     if (directory)
@@ -425,6 +436,8 @@ export function createTelemetryStore(root, run, { nested = false } = {}) {
     writePendingHelpLink,
     recordWork,
     loadDashboardWork,
+    saveDiagnosisSnapshot,
+    loadDiagnosisSnapshot,
     linkHelp,
     restoreHelpLinks,
     close() {

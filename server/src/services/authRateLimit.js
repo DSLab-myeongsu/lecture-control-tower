@@ -37,6 +37,12 @@ export function createAuthRateLimit({
         failures.set(key, { count: 1, expiresAt: now + windowMs });
       }
     },
+    reset(key) {
+      failures.delete(key);
+    },
+    clear() {
+      failures.clear();
+    },
   };
 }
 export function authenticationSource(request, tunnel = false) {

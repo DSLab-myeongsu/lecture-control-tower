@@ -9,7 +9,14 @@ test-workspace/**
 
 # 빌드 및 테스트 결과물
 build/**
-dist/**
+dist/development/**
+dist/production/**
+dist/extension/.build-id
+dist/extension/**/*.map
+dist/.compile-*/**
+src/**
+build.mjs
+tsconfig.json
 out/**
 coverage/**
 .nyc_output/**

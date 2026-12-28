@@ -6,6 +6,9 @@ import { requireAccessCode } from "./services/studentAuth.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
+import { LOG_LEVELS, isVerbose } from "../../shared/console-logger.mjs";
+import { reportPort as parseReportPort } from "./http/reports.js";
+import { parseHandoutCacheMaxBytes } from "./http/handouts.js";
 
 const dataPath = (name) =>
   fileURLToPath(new URL(`../data/${name}`, import.meta.url));
@@ -116,6 +119,35 @@ export function loadConfig(
       "Invalid LECTURE_NAME (1–100 characters; must be a valid folder name)",
     );
   const normalizedLectureName = lectureName.trim();
+  const runtimeLogMaxBytes =
+    env.LOG_MAX_BYTES === undefined || env.LOG_MAX_BYTES === ""
+      ? 10 * 1024 * 1024
+      : Number(env.LOG_MAX_BYTES);
+  if (
+    !Number.isSafeInteger(runtimeLogMaxBytes) ||
+    runtimeLogMaxBytes < 1024
+  )
+    throw new Error("LOG_MAX_BYTES must be an integer >= 1024");
+  const runtimeLogMaxArchives =
+    env.LOG_MAX_ARCHIVES === undefined || env.LOG_MAX_ARCHIVES === ""
+      ? 10
+      : Number(env.LOG_MAX_ARCHIVES);
+  if (
+    !Number.isSafeInteger(runtimeLogMaxArchives) ||
+    runtimeLogMaxArchives < 0
+  )
+    throw new Error("LOG_MAX_ARCHIVES must be a non-negative integer");
+  const runLogRetentionDays =
+    env.RUN_LOG_RETENTION_DAYS === undefined || env.RUN_LOG_RETENTION_DAYS === ""
+      ? 14
+      : Number(env.RUN_LOG_RETENTION_DAYS);
+  if (
+    !Number.isSafeInteger(runLogRetentionDays) ||
+    runLogRetentionDays < 1
+  )
+    throw new Error("RUN_LOG_RETENTION_DAYS must be an integer >= 1");
+  const reportPort = parseReportPort(env);
+  const handoutCacheMaxBytes = parseHandoutCacheMaxBytes(env);
   return {
     // 기존 확장 프로그램 통신 필드는 유지하되 강의명 자체를 식별값으로 사용한다.
     lectureId: normalizedLectureName,
@@ -145,6 +177,31 @@ export function loadConfig(
     telemetryRoot: env.TELEMETRY_ROOT || dataPath("student-telemetry"),
     historyFile: env.HISTORY_FILE || dataPath("help-requests.json"),
     activityLogFile: env.ACTIVITY_LOG_FILE || dataPath("activity-logs.json"),
-    logLevel: env.LOG_LEVEL || "info",
+    logLevel: (() => {
+      const configured = String(env.LOG_LEVEL || "info")
+        .trim()
+        .toLowerCase();
+      if (!Object.hasOwn(LOG_LEVELS, configured))
+        throw new Error("LOG_LEVEL must be debug, info, warn or error");
+      return isVerbose(env) ? "debug" : configured;
+    })(),
+    runtimeLogLevel: (() => {
+      const configured = String(env.FILE_LOG_LEVEL || env.LOG_LEVEL || "info")
+        .trim()
+        .toLowerCase();
+      if (!Object.hasOwn(LOG_LEVELS, configured))
+        throw new Error("FILE_LOG_LEVEL must be debug, info, warn or error");
+      return configured;
+    })(),
+    runtimeLogMaxBytes,
+    runtimeLogMaxArchives,
+    runLogRetentionDays,
+    instructorExtensionIds: String(env.INSTRUCTOR_EXTENSION_IDS ?? "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter((value) => /^[a-p]{32}$/.test(value)),
+    requireInstructorAllowlist: env.REQUIRE_INSTRUCTOR_ALLOWLIST === "1",
+    reportPort,
+    handoutCacheMaxBytes,
   };
 }

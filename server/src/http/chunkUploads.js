@@ -18,6 +18,7 @@ const failure = (status, error, code) => ({
 
 export function createChunkUploads({
   maxConcurrentCommits = 2,
+  uploadProcessor = processUpload,
   commitByteBudget = MAX_SNAPSHOT_BYTES,
 } = {}) {
   const uploads = new Map();
@@ -79,7 +80,11 @@ export function createChunkUploads({
       let entry = uploads.get(key);
       if (!entry) {
         if (offset !== 0)
-          return failure(410, "Upload expired; restart from offset zero", "UPLOAD_EXPIRED");
+          return failure(
+            410,
+            "Upload expired; restart from offset zero",
+            "UPLOAD_EXPIRED",
+          );
         if (
           uploads.size >= MAX_PENDING_UPLOADS ||
           reservedBytes + totalBytes > MAX_RESERVED_BYTES
@@ -113,7 +118,11 @@ export function createChunkUploads({
         }
       }
       if (entry.cancelled)
-        return failure(410, "Upload expired; restart from offset zero", "UPLOAD_EXPIRED");
+        return failure(
+          410,
+          "Upload expired; restart from offset zero",
+          "UPLOAD_EXPIRED",
+        );
       if (entry.totalBytes !== totalBytes)
         return failure(400, "Upload size changed");
       entry.touched = Date.now();
@@ -150,7 +159,6 @@ export function createChunkUploads({
               });
             written += bytesWritten;
           }
-          await file.sync();
           entry.received += bytes.length;
         }
       } finally {
@@ -167,7 +175,11 @@ export function createChunkUploads({
     if (closed || busy.has(key)) return failure(429, "Upload commit busy");
     const entry = uploads.get(key);
     if (!entry || entry.cancelled || entry.received !== entry.totalBytes)
-      return failure(410, "Upload incomplete; restart upload", "UPLOAD_EXPIRED");
+      return failure(
+        410,
+        "Upload incomplete; restart upload",
+        "UPLOAD_EXPIRED",
+      );
     entry.touched = Date.now();
     // 워커 수와 전체 입력 크기를 함께 제한한다.
     if (
@@ -179,10 +191,16 @@ export function createChunkUploads({
     activeCommits++;
     activeCommitBytes += entry.totalBytes;
     try {
+      const assembled = await open(entry.path, "r+");
+      try {
+        await assembled.sync();
+      } finally {
+        await assembled.close();
+      }
       const normalizedPath = join(entry.directory, "normalized.json");
       let validation;
       try {
-        validation = await processUpload({
+        validation = await uploadProcessor({
           path: entry.path,
           normalize: true,
           normalizedPath,
@@ -207,7 +225,11 @@ export function createChunkUploads({
           { code: "SNAPSHOT_PROCESSING_FAILED" },
         );
       if (entry.cancelled)
-        return failure(410, "Upload expired; restart from offset zero", "UPLOAD_EXPIRED");
+        return failure(
+          410,
+          "Upload expired; restart from offset zero",
+          "UPLOAD_EXPIRED",
+        );
       const result = await operation(snapshot, normalizedPath);
       if (result.status < 500 && result.status !== 429) await discard(key);
       return result;
@@ -235,8 +257,11 @@ export function createChunkUploads({
     close() {
       closed = true;
       clearInterval(timer);
-      for (const key of uploads.keys())
-        if (!busy.has(key)) void discard(key).catch(() => {});
+      const removals = [];
+      for (const key of uploads.keys()) {
+        if (!busy.has(key)) removals.push(discard(key).catch(() => {}));
+      }
+      return Promise.allSettled(removals);
     },
   };
 }

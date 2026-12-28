@@ -1,29 +1,75 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveStudentServer } from "../../src/server-config.js";
+import {
+  resolveStudentServer,
+  authorizeStudentServer,
+  readEnvironment,
+  environmentStorage,
+} from "../../src/server-config.js";
 
-test("manual local build uses localhost without a tunnel URL", () => {
-  for (const origin of ["", undefined])
-    assert.equal(resolveStudentServer(origin), "http://localhost:3000");
+test("default production and explicit development use only the two fixed origins", async () => {
+  assert.equal(resolveStudentServer(), "https://dslab-teaching-assistant.com");
+  assert.equal(resolveStudentServer("development"), "http://localhost:3000");
+  assert.throws(() => resolveStudentServer("https://unknown.example"));
+  assert.equal(await readEnvironment({ get: async () => ({}) }), "production");
+  assert.equal(
+    await readEnvironment({
+      get: async () => ({ lectureEnvironment: "development" }),
+    }),
+    "development",
+  );
+  assert.equal(
+    await readEnvironment({
+      get: async () => ({ lectureEnvironment: "other" }),
+    }),
+    "production",
+  );
 });
 
-test("production automatically uses the issued tunnel origin", () => {
-  for (const origin of [
-    "https://first.trycloudflare.com",
-    "https://second.trycloudflare.com",
-  ])
-    assert.equal(resolveStudentServer(origin), origin);
+test("both origins request only the selected origin permission from a user gesture", async () => {
+  for (const [environment, origin] of [
+    ["production", "https://dslab-teaching-assistant.com/*"],
+    ["development", "http://localhost/*"],
+  ]) {
+    await authorizeStudentServer(
+      {
+        request: async (permission) => {
+          assert.deepEqual(permission, { origins: [origin] });
+          return true;
+        },
+      },
+      environment,
+    );
+    await assert.rejects(
+      authorizeStudentServer({ request: async () => false }, environment),
+      /권한/,
+    );
+  }
 });
 
-test("unsafe or non-tunnel production addresses are rejected", () => {
-  for (const origin of [
-    "http://example.com",
-    "https://example.com",
-    "https://tunnel.trycloudflare.com.evil.test",
-    "https://u:p@tunnel.trycloudflare.com",
-    "https://tunnel.trycloudflare.com:443",
-    "https://tunnel.trycloudflare.com/path",
-    "https://tunnel.trycloudflare.com\n",
-  ])
-    assert.throws(() => resolveStudentServer(origin));
+test("environment storage isolates session, pending registration, device and consent data", async () => {
+  const values = {};
+  const raw = {
+    get: async (key) => ({ [key]: values[key] }),
+    set: async (update) => Object.assign(values, update),
+    remove: async (keys) => keys.forEach((key) => delete values[key]),
+  };
+  const production = environmentStorage(raw, "production");
+  const development = environmentStorage(raw, "development");
+  for (const key of [
+    "session",
+    "pendingRegistration",
+    "deviceId",
+    "consentRecords",
+    "surveyRecords",
+    "capture",
+    "instructorSession",
+  ]) {
+    await production.set({ [key]: "production" });
+    await development.set({ [key]: "development" });
+    assert.deepEqual(await production.get(key), { [key]: "production" });
+    assert.deepEqual(await development.get(key), { [key]: "development" });
+    await development.remove(key);
+    assert.deepEqual(await production.get(key), { [key]: "production" });
+  }
 });

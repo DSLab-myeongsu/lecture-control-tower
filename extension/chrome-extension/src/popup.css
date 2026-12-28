@@ -37,7 +37,11 @@ header {
   justify-content: space-between;
   gap: 8px;
   padding: 14px 16px;
-  background: linear-gradient(180deg, var(--surface) 72%, light-dark(#f8f6fe, #2b273a) 100%);
+  background: linear-gradient(
+    180deg,
+    var(--surface) 72%,
+    light-dark(#f8f6fe, #2b273a) 100%
+  );
   border-bottom: 1px solid var(--border);
   box-shadow: inset 0 2px 0 0 var(--accent);
 }
@@ -305,7 +309,10 @@ article small {
   background: var(--surface);
   color: var(--signal-text);
   border-color: var(--border);
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
 }
 .signal-options [data-signal="green"] {
   --signal-text: light-dark(#116b50, #8ce3c1);
@@ -396,7 +403,6 @@ body.embedded header {
   gap: 8px;
 }
 
-
 body.questions-expanded:not(.embedded) {
   width: 780px;
   min-height: 520px;
@@ -417,7 +423,7 @@ body.questions-expanded:not(.embedded) {
   box-shadow: 0 20px 50px #17213540;
 }
 #questions-dialog::backdrop {
-  background: rgba(23, 33, 53, 0.30);
+  background: rgba(23, 33, 53, 0.3);
 }
 .questions-heading {
   display: flex;
@@ -508,7 +514,7 @@ body.questions-expanded:not(.embedded) {
   box-shadow: 0 20px 50px #17213540;
 }
 #compose-dialog::backdrop {
-  background: rgba(23, 33, 53, 0.30);
+  background: rgba(23, 33, 53, 0.3);
 }
 #compose-dialog textarea {
   min-height: 240px;
@@ -590,9 +596,15 @@ body.embedded main {
   padding: clamp(10px, 4vw, 18px);
 }
 @media (max-width: 340px) {
-  .feature-card { padding: 12px; }
-  .mode-options { gap: 5px; }
-  .mode-options label { padding: 8px 5px; }
+  .feature-card {
+    padding: 12px;
+  }
+  .mode-options {
+    gap: 5px;
+  }
+  .mode-options label {
+    padding: 8px 5px;
+  }
 }
 
 /* VS Code 연동 상태를 제목 옆 배지로 표시한다. */
@@ -677,35 +689,82 @@ body.embedded main {
   font-size: 14px;
   line-height: 1.6;
 }
-body.embedded main { padding: clamp(12px, 4vw, 18px); }
-body.embedded :is(form, #survey, #connected) { gap: 14px; }
+body.embedded main {
+  padding: clamp(12px, 4vw, 18px);
+}
+body.embedded :is(form, #survey, #connected) {
+  gap: 14px;
+}
 body.embedded .feature-card {
   padding: clamp(12px, 4vw, 18px);
   border-radius: 16px;
-  box-shadow: 0 2px 5px #322a6208, 0 6px 16px #322a6205;
+  box-shadow:
+    0 2px 5px #322a6208,
+    0 6px 16px #322a6205;
 }
 body.embedded :is(.feature-card h2, #question .field-heading label) {
   font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.025em;
 }
-body.embedded :is(.card-heading, .editor-heading) { margin-bottom: 14px; }
-body.embedded :is(.consents, .survey-actions, .screen-actions) { gap: 10px; }
-body.embedded .consent { padding: 12px; gap: 10px; font-weight: 500; }
-body.embedded .consent strong { font-weight: 650; }
-body.embedded .consent-note { padding: 10px 12px; }
-body.embedded :is(.consent-note, .consent span span, .survey-status, #screen-status) { font-size: 12px; line-height: 1.65; }
-body.embedded :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]) { padding: 10px 12px; }
-body.embedded button { font-weight: 650; }
-body.embedded button:not(.expand-btn) { min-height: 42px; }
-body.embedded :is(#editor-status, #help-status) { padding: 5px 10px; font-size: 12px; }
-body.embedded :is(#questions-dialog, #compose-dialog) { padding: clamp(14px, 4vw, 24px); }
-body.embedded .questions-heading h2 { font-size: 19px; font-weight: 700; }
-body.embedded .questions-heading { flex-wrap: wrap; }
+body.embedded :is(.card-heading, .editor-heading) {
+  margin-bottom: 14px;
+}
+body.embedded :is(.consents, .survey-actions, .screen-actions) {
+  gap: 10px;
+}
+body.embedded .consent {
+  padding: 12px;
+  gap: 10px;
+  font-weight: 500;
+}
+body.embedded .consent strong {
+  font-weight: 650;
+}
+body.embedded .consent-note {
+  padding: 10px 12px;
+}
+body.embedded
+  :is(.consent-note, .consent span span, .survey-status, #screen-status) {
+  font-size: 12px;
+  line-height: 1.65;
+}
+body.embedded
+  :is(input, textarea, select):not([type="checkbox"]):not([type="radio"]) {
+  padding: 10px 12px;
+}
+body.embedded button {
+  font-weight: 650;
+}
+body.embedded button:not(.expand-btn) {
+  min-height: 42px;
+}
+body.embedded :is(#editor-status, #help-status) {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+body.embedded :is(#questions-dialog, #compose-dialog) {
+  padding: clamp(14px, 4vw, 24px);
+}
+body.embedded .questions-heading h2 {
+  font-size: 19px;
+  font-weight: 700;
+}
+body.embedded .questions-heading {
+  flex-wrap: wrap;
+}
 @media (max-width: 340px) {
-  body.embedded :is(.editor-heading, .card-heading) { flex-wrap: wrap; }
-  body.embedded .mode-options label { padding: 8px 5px; gap: 4px; }
-  body.embedded :is(#editor-status, #help-status) { font-size: 11px; padding: 4px 8px; }
+  body.embedded :is(.editor-heading, .card-heading) {
+    flex-wrap: wrap;
+  }
+  body.embedded .mode-options label {
+    padding: 8px 5px;
+    gap: 4px;
+  }
+  body.embedded :is(#editor-status, #help-status) {
+    font-size: 11px;
+    padding: 4px 8px;
+  }
 }
 
 /* 빠른 조교 호출에서는 기존 호출 카드와 안내만 표시한다. */
@@ -726,4 +785,15 @@ body:not(.embedded) :is(#questions-dialog, #compose-dialog)[open] {
   max-height: 100%;
   resize: both;
   overflow: auto;
+}
+:is(#editor-status, #help-status, .badge, .count, time) {
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

@@ -1,138 +1,130 @@
-# Lecture Control Tower
+# Application Name
 
-## 1. 프로젝트 개요
+## 프로젝트 실행 방법
 
-## 2. 주요 기능
+### 1. 사전 준비
 
-### 2.1. 강의 참여 및 좌석 관리
+- Node.js 24 이상
+- Google Chrome
+- Visual Studio Code
+- Cloudflared (운영 환경 실행 시 필요)
 
-- Chrome 확장 프로그램을 통한 강의 참여 및 좌석 연결
-- 현장·온라인 수강생 구분 및 통합 좌석 관리
-- 대시보드를 통한 좌석 배치 설정 및 편집
-- 수강생의 접속 상태 및 지원 상태 실시간 시각화
-- 연결 중단 시 수강생 세션 복구
+### 2. 초기 설정
 
-### 2.2. 실습 환경 모니터링
+프로젝트 루트 디렉터리에서 실행.
 
-- VS Code 연동을 통한 수강생별 실습 상태 모니터링
-- 프로젝트 구조, 소스 코드, Jupyter Notebook, 터미널 및 Problems 정보 시각화
-- 파일 편집·저장, 오류 발생·해소 등 실습 환경 변경 사항 자동 반영
-- 조교 호출 시 실습 정보 수집 및 조교의 파일 상세 조회 지원
-- 수집·전송 상태 및 터미널 추적 범위 표시
-
-### 2.3. AI 기반 오류 원인 분석
-
-- 수강생의 실습 환경 정보를 기반으로 AI Agent의 오류 원인 분석
-- 읽기 전용 도구를 활용한 오류 관련 실습 정보 추가 조회
-- 별도의 검증 모델을 활용한 분석 결과 검증
-- 오류 유형, 추정 오류 원인 및 해결 방법 시각화
-- 오류 진단 이력 및 진단 시점의 실습 환경 조회
-
-### 2.4. 실시간 화면 공유
-
-- 온라인 수강생의 Chrome 확장 프로그램을 통한 화면 공유 요청
-- 대시보드에서 화면 공유 요청 확인 및 수락·거절
-- 수강생이 직접 선택한 화면의 실시간 공유
-- WebRTC 기반 P2P 화면 전송
-- 직접 연결 실패 시 서버 중계 방식으로 전환
-- 화면 공유 상태 및 연결 상태 실시간 시각화
-
-### 2.5. 질의응답 관리
-
-- 조교 대시보드의 **조교 질문 → 태그 추가**에서 기존 태그 선택 또는 새 태그 생성. 한 질문에 여러 태그 부여 및 해제 가능.
-- 생성된 태그는 같은 강의의 다른 질문에서도 선택 가능. 태그가 없는 질문은 태그 목록 미표시.
-- **강사 질문 → 교수님께 표시** 선택 시 강사 Chrome 플로팅에 질문 표시. **표시 해제** 선택 시 제거.
-- 강사 플로팅에는 최신 대기 질문 1개와 전체 대기 개수 표시. 클릭 시 교수님 전용 질문 페이지로 이동.
-- 강사 플로팅은 기본적으로 원형 캐릭터 버튼만 표시. 버튼 클릭 시 신호등 집계와 최신 질문 펼침·접기.
-- 조교 질문의 답변 작성·전송 UI 미사용. 태그 부여 여부에 따라 **미분류 / 분류됨** 목록으로 관리.
-- 교수님 전용 페이지에서 전달된 순서대로 질문 조회 및 **답변 완료** 처리. 완료한 질문은 대기 목록에서 제외하고 완료 기록에 보관.
-- 모든 질문 완료 시 플로팅의 질문 영역 미표시. 강사 접속 후 확장 프로그램의 **교수님 질문 페이지 열기** 버튼으로도 접근 가능.
-- 강사 Chrome 확장 프로그램에서 강사 역할 선택 후 `INSTRUCTOR_ACCESS_CODE`로 접속. 강사 질문의 텍스트·구두 답변 전송 기능 미사용.
-
-## 6. 설치 및 실행
-
-### 6.1. 사전 요구 사항
-
-| 소프트웨어         | 비고                             |
-| ------------------ | -------------------------------- |
-| Node.js 24 이상    | `server/package.json` 및 CI 기준 |
-| Python 3.11        | 설문·평가 기능                   |
-| Visual Studio Code | 실습 환경 연동                   |
-| Google Chrome      | 수강생 확장 프로그램 실행        |
-| Cloudflared        | 운영 환경 실행                   |
-
-### 6.2. 초기 설정
-
-프로젝트 루트에서 의존성 설치 및 환경 설정 파일 생성.
-
-```powershell
+```bash
 npm run setup
 ```
 
-`server/.env` 파일에서 환경 변수 설정.
+- 프로젝트 전체 의존성 설치
+- Python 환경 및 리포트 의존성 설치
+- `server/.env` 파일 자동 생성
 
-| 환경 변수                       | 설명                  |
-| ------------------------------- | --------------------- |
-| `LECTURE_NAME`                  | 강의명                |
-| `STUDENT_ACCESS_CODE`           | 수강생 접속 코드      |
-| `DASHBOARD_ACCESS_CODE`         | 조교 접속 코드        |
-| `INSTRUCTOR_ACCESS_CODE`        | 강사 플로팅 접속 코드 |
-| `OPENROUTER_API_KEY`            | OpenRouter API 키     |
-| `OPENROUTER_MODEL`              | AI 분석 모델          |
-| `OPENROUTER_VERIFICATION_MODEL` | AI 검증 모델          |
+생성된 `server/.env` 파일의 환경 변수 설정.
 
-수강생·조교·강사의 접속 코드는 서로 다른 값으로 설정.
+```dotenv
+# 강의 설정
+LECTURE_NAME=AI 에이전트
 
-### 6.3. 개발 환경 실행
+# 접근 인증 (서로 다른 값으로 설정)
+STUDENT_ACCESS_CODE=
+DASHBOARD_ACCESS_CODE=
+INSTRUCTOR_ACCESS_CODE=
 
-```powershell
+# AI 오류 분석
+OPENROUTER_API_KEY=
+
+# 개인화 리포트 생성
+REPORT_OPENROUTER_API_KEY=
+TAVILY_API_KEY=
+
+# Cloudflare Named Tunnel (운영 환경)
+CLOUDFLARE_TUNNEL_TOKEN=
+```
+
+- 수강생 및 대시보드 접근 코드 필수 설정
+- 강사 접근 코드는 강사 기능 사용 시 설정
+- API 키 및 Tunnel 토큰은 별도 전달
+
+### 3. 개발 환경
+
+```bash
 npm run dev
 ```
 
-- 서버 주소: `http://localhost:3000`
-- 조교 대시보드: `http://localhost:3000/dashboard/`
-- 통신 방식: HTTP 및 WS
+- 대시보드: http://localhost:5173/dashboard/
+- 서버: http://localhost:3000
+- 소스 코드 변경 감지 및 자동 빌드
+- Chrome 확장 프로그램의 접속 환경을 `development`로 설정
+- Cloudflare Tunnel 불필요
 
-### 6.4. 운영 환경 실행
+Chrome 확장 프로그램의 서비스 워커 콘솔에서 접속 환경 변경.
 
-```powershell
+```javascript
+await lctSetEnvironment("development");
+```
+
+### 4. 운영 환경
+
+Cloudflared 설치 후 `server/.env`에 Named Tunnel 토큰 설정.
+
+```dotenv
+CLOUDFLARE_TUNNEL_TOKEN=발급받은_토큰
+```
+
+Cloudflare Named Tunnel이 이미 서비스로 실행 중이라면 토큰 설정 생략 가능.
+
+```bash
+npm run build
 npm run start
 ```
 
-- 서버 주소: Cloudflare Tunnel에서 발급된 HTTPS 주소
-- 조교 대시보드: 발급된 주소의 `/dashboard/`
-- 통신 방식: HTTPS 및 WSS
+- 대시보드: http://localhost:3000/dashboard/
+- 외부 접속 주소: https://dslab-teaching-assistant.com
+- Cloudflare Named Tunnel 자동 연결
+- Chrome 확장 프로그램의 접속 환경을 `production`으로 설정
 
-Cloudflare Tunnel 주소 발급 및 Chrome 확장 프로그램의 서버 주소 자동 설정.
-
-### 6.5. Chrome 확장 프로그램 설치
-
-개발 환경과 운영 환경 모두 동일한 설치 방식 적용.
-
-1. Chrome에서 `chrome://extensions` 접속
-2. 개발자 모드 활성화
-3. **압축해제된 확장 프로그램을 로드합니다.** 선택
-4. `extension/chrome-extension/.output/chrome-mv3` 디렉터리 선택
-
-최초 설치 이후에는 재설치 없이 확장 프로그램 재빌드 후
-`chrome://extensions`에서 해당 확장 프로그램의 새로고침 버튼을 클릭하여 갱신 가능.
-
-운영 환경에서 Cloudflare Tunnel 주소가 변경된 경우에도 동일한 방식으로 갱신.
-
-### 6.6. VS Code 확장 프로그램 설치
-
-```powershell
-npm --prefix extension/vscode-extension run package
+```javascript
+await lctSetEnvironment("production");
 ```
 
-1. VS Code에서 `Ctrl+Shift+P` 입력
-2. `Extensions: Install from VSIX...` 선택
-3. 생성된 `.vsix` 파일 선택
+※ 동일한 Named Tunnel을 사용하는 운영 환경은 동시에 실행하지 않도록 주의.
 
-Chrome 확장 프로그램에서 좌석 접속 후 VS Code 연동 및 실습 정보 공유 동의 진행.
+### 5. 확장 프로그램 설치
 
-서버 주소 자동 연동으로 별도의 주소 설정 및 터널 주소 변경에 따른 재패키징 불필요.
+#### Chrome 확장 프로그램
 
-### 6.7. 실행 종료
+1. `chrome://extensions` 접속
+2. 개발자 모드 활성화
+3. '압축해제된 확장 프로그램을 로드합니다' 선택
+4. 다음 디렉터리 선택
 
-실행 터미널에서 `Ctrl+C` 입력.
+```text
+extension/chrome-extension/.output/chrome-mv3/
+```
+
+#### VS Code 확장 프로그램
+
+운영 빌드(`npm run build`) 후 생성된 VSIX 파일 설치.
+
+```bash
+code --install-extension extension/vscode-extension/dist/lecture-control-tower.vsix
+```
+
+### 6. 기타 명령어
+
+```bash
+npm run test     # 전체 테스트 실행
+npm run format   # 코드 포맷팅
+```
+
+서버 종료: `Ctrl + C`
+
+### 7. 주의 사항
+
+- `server/.env` 파일은 GitHub에 업로드하지 않도록 주의.
+- API 키 및 Cloudflare Tunnel 토큰 외부 노출 금지.
+- Cloudflare Named Tunnel의 연결 대상은 `http://127.0.0.1:3000`으로 설정.
+- 운영 환경에서 코드 변경 시 재빌드 필요.
+- 단순 서버 재시작 시 재빌드 및 확장 프로그램 재설치 불필요.

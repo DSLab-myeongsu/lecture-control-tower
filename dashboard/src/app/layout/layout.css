@@ -58,17 +58,21 @@
   height: 34px;
   padding: 0;
   flex: none;
-  border: 0;
+  border: 1px solid transparent;
   background: none;
   color: #75809a;
   border-radius: 9px;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
 }
 .sidebar-toggle svg {
   width: 19px;
 }
 .sidebar-toggle:hover {
   background: linear-gradient(135deg, var(--brand-soft) 0%, #e9f1ff 100%);
-  border: 1px solid var(--brand-line);
+  border-color: var(--brand-line);
   color: var(--color-primary);
 }
 .header-location {

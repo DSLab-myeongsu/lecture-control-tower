@@ -2,55 +2,13 @@
   display: grid;
   grid-template-rows: auto minmax(18rem, 1fr);
   height: 100%;
+  min-height: 0;
 }
-.lct-seminar-admin:has(.lct-seminar-links) {
-  grid-template-rows: auto auto minmax(28rem, 1fr);
-}
-.lct-seminar-links,
-.lct-seminar-links span {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.lct-seminar-links {
-  gap: 12px 24px;
-  font-size: 14px;
-  padding: 14px 18px;
-  background: var(--color-surface, white);
-  border: 1px solid var(--color-border, #dbe3eb);
-  border-radius: var(--radius-card);
-}
-.lct-seminar-links a {
-  color: var(--color-primary);
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.lct-seminar-admin-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 38px;
-  padding: 8px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.lct-seminar-admin-open:hover {
-  border-color: var(--brand-line);
-  background: var(--brand-soft);
-}
-
 .lct-seminar-admin iframe {
   display: block;
   width: 100%;
+  min-width: 0;
   height: 100%;
+  min-height: 0;
   border: 0;
 }

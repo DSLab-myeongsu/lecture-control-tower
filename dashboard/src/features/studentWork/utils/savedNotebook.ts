@@ -73,12 +73,15 @@ export function parseSavedNotebook(
                   encoding: "utf8",
                   data: limitText(data),
                 });
-              else if (
-                data &&
-                (full || data.length <= 87384) &&
-                /^[A-Za-z0-9+/=]+$/.test(data)
-              )
-                items.push({ mime, encoding: "base64", data });
+              else if (data) {
+                const normalized = data.replace(/\s+/g, "");
+                if (
+                  normalized &&
+                  (full || normalized.length <= 87384) &&
+                  /^[A-Za-z0-9+/=]+$/.test(normalized)
+                )
+                  items.push({ mime, encoding: "base64", data: normalized });
+              }
             }
           }
           if (items.length) outputs.push({ items });

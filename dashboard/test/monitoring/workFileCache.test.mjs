@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import {
   mergeWorkFiles,
   requestWorkFile,
-  completeWorkFile,
+  completeWorkFiles,
 } from "../../src/features/studentWork/utils/workFileCache.ts";
+
+const completeWorkFile = (cache, request, result) =>
+  completeWorkFiles(cache, [{ request, result }]);
 const source = (file, content, truncated = false) => ({
   file,
   content,

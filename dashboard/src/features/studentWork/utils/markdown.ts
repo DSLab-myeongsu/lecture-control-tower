@@ -1,4 +1,4 @@
-export type MarkdownBlock =
+type MarkdownBlock =
   | { kind: "heading"; text: string }
   | { kind: "paragraph"; text: string }
   | { kind: "code"; language: string; text: string }

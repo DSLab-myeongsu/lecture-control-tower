@@ -1,6 +1,22 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { writeAtomicJson } from "../storage/atomicFile.js";
+
+const MAX_REVOCATION_ENTRIES = 16_384;
+
+function trimRevocationList(list) {
+  if (list.length <= MAX_REVOCATION_ENTRIES) return list;
+  return list.slice(list.length - MAX_REVOCATION_ENTRIES);
+}
+
+function syncRevocationSet(set, nextList, addedItems = []) {
+  if (nextList.length >= MAX_REVOCATION_ENTRIES || set.size + addedItems.length > MAX_REVOCATION_ENTRIES) {
+    set.clear();
+    for (const item of nextList) set.add(item);
+    return;
+  }
+  for (const item of addedItems) set.add(item);
+}
 import {
   registrationHistory,
   registrationRequestHash,
@@ -44,7 +60,7 @@ export function createSessionRevocationStore(
       ) {
         throw new Error("Invalid session revocation state");
       }
-      if (saved.lectureId === lectureId) {
+      if (saved.lectureId === lectureId && saved.layoutGeneration === layoutGeneration) {
         state.revokedClientHashes = [...new Set(saved.revokedClientHashes)];
         state.closedRegistrationHashes = [
           ...new Set(saved.closedRegistrationHashes ?? []),
@@ -85,11 +101,15 @@ export function createSessionRevocationStore(
     closeRegistrationRequest(clientId, connectId) {
       const hash = registrationRequestHash(clientId, connectId);
       if (closedRegistrationHashes.has(hash)) return;
+      const next = trimRevocationList([
+        ...state.closedRegistrationHashes,
+        hash,
+      ]);
       commit({
         ...state,
-        closedRegistrationHashes: [...state.closedRegistrationHashes, hash],
+        closedRegistrationHashes: next,
       });
-      closedRegistrationHashes.add(hash);
+      syncRevocationSet(closedRegistrationHashes, next, [hash]);
     },
     closeRegistration(student) {
       const newHashes = [...registrationHistory(student)].filter(
@@ -97,14 +117,15 @@ export function createSessionRevocationStore(
       );
       if (!newHashes.length) return;
       // 영속 저장이 성공하기 전에는 좌석을 반납하지 않는다. 서버 재시작 후에도 재등록을 차단한다.
+      const next = trimRevocationList([
+        ...state.closedRegistrationHashes,
+        ...newHashes,
+      ]);
       commit({
         ...state,
-        closedRegistrationHashes: [
-          ...state.closedRegistrationHashes,
-          ...newHashes,
-        ],
+        closedRegistrationHashes: next,
       });
-      for (const hash of newHashes) closedRegistrationHashes.add(hash);
+      syncRevocationSet(closedRegistrationHashes, next, newHashes);
     },
     has: (clientId) =>
       typeof clientId === "string" &&
@@ -112,11 +133,12 @@ export function createSessionRevocationStore(
     add(clientId) {
       const hash = hashClientId(clientId);
       if (!revokedClientHashes.has(hash)) {
+        const next = trimRevocationList([...state.revokedClientHashes, hash]);
         commit({
           ...state,
-          revokedClientHashes: [...state.revokedClientHashes, hash],
+          revokedClientHashes: next,
         });
-        revokedClientHashes.add(hash);
+        syncRevocationSet(revokedClientHashes, next, [hash]);
       }
     },
   };

@@ -26,26 +26,7 @@
   text-align: center;
   font-size: 13px;
 }
-.lct-work-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 0;
-  font-size: 13px;
-  color: var(--color-text-secondary);
-}
-.lct-work-toolbar select {
-  min-width: 0;
-  max-width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: white;
-  color: var(--color-text);
-  font: inherit;
-}
+
 .lct-workbench {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -330,9 +311,7 @@
 .lct-work-warning {
   color: #a16207;
 }
-.lct-work-success {
-  color: var(--color-student-connected);
-}
+
 .lct-work-empty {
   display: flex;
   align-items: center;
@@ -363,14 +342,7 @@
 .lct-work-execution:last-child {
   border-bottom: 0;
 }
-.lct-work-execution-meta {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 7px;
-  font-size: 11px;
-  color: var(--color-text-secondary);
-}
+
 .lct-work-output pre {
   margin: 0;
   white-space: pre;
@@ -587,15 +559,13 @@
 .lct-work-output .lct-work-command {
   color: #a9ceff;
 }
-.lct-work-output .lct-work-execution-meta,
 .lct-work-output .lct-work-empty {
   color: #b8c7da;
 }
 .lct-work-output .lct-work-execution {
   border-color: #35465c;
 }
-.lct-work-output .lct-work-empty svg,
-.lct-work-output .lct-work-success {
+.lct-work-output .lct-work-empty svg {
   color: #87ddb0;
 }
 .lct-work-output .lct-work-error {
@@ -647,10 +617,7 @@
   background: #f5f7fb;
   padding: 12px 16px;
 }
-.lct-work-toolbar select {
-  width: min(100%, 440px);
-  min-height: 38px;
-}
+
 .lct-work-output {
   background: #17243b;
 }
@@ -1155,9 +1122,7 @@
 .lct-ai-detail li + li {
   margin-top: 6px;
 }
-.lct-ai-data-empty {
-  color: var(--color-text-secondary);
-}
+
 @media (max-width: 600px) {
   .lct-ai-summary {
     padding: 10px;
@@ -1171,7 +1136,6 @@
 .lct-workbench [hidden] {
   display: none !important;
 }
-.lct-work-toggle,
 .lct-editor-tab button {
   background: transparent;
   color: inherit;
@@ -1179,11 +1143,7 @@
   cursor: pointer;
   font: inherit;
 }
-.lct-work-toggle {
-  padding: 4px 8px;
-  border-radius: 4px;
-}
-.lct-work-toggle:hover,
+
 .lct-editor-tab button:hover {
   background: #37373d;
 }

@@ -5,6 +5,7 @@ export function createEventStream({
   snapshot,
   helpRequests,
   onEvent = () => {},
+  hasLegacyListeners = () => true,
 }) {
   // WebSocket 변경 알림을 위한 제한된 HTTP 복구 커서.
   let revision = 0;
@@ -17,7 +18,7 @@ export function createEventStream({
     historyBytes += bytes;
     while (history.length > 128 || historyBytes > 4 * 1024 * 1024)
       historyBytes -= history.shift().bytes;
-    onEvent(event, payload, legacyPayload);
+    onEvent(event, payload, legacyPayload, data);
   }
   let previousStudents = new Map();
   function emitStudents() {
@@ -38,7 +39,8 @@ export function createEventStream({
     const delta = { upsert, remove };
     if (upsert.length || remove.length) {
       emit("students:delta", delta, current);
-    } else {
+    } else if (hasLegacyListeners()) {
+      // 변경이 없어도 구버전 전체 스냅샷 소켓에는 상태를 전달하되 현대 커서는 증가시키지 않는다.
       onEvent("students:delta", delta, current);
     }
   }

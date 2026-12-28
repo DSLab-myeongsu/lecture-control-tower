@@ -42,5 +42,9 @@ export function createActionDeduplication({
         inFlight.delete(key);
       }
     },
+    clear() {
+      completed.clear();
+      inFlight.clear();
+    },
   };
 }

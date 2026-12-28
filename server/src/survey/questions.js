@@ -79,7 +79,7 @@ const workQuestions = [
 export const COURSES = [
   {
     slug: "data-intelligence",
-    tag: "데이터 분석",
+    tag: "데이터 인텔리전스",
     title: "인공지능 기반 데이터 인텔리전스 실무 전략",
     description:
       "AI로 데이터를 정리하고 분석해 봅니다. 논문과 특허에서 기술 동향을 살피는 방법도 다룹니다.",
@@ -161,7 +161,7 @@ export const COURSES = [
   },
   {
     slug: "ai-agents",
-    tag: "업무 자동화",
+    tag: "AI 에이전트",
     title: "바로 사용하는 AI 에이전트 실무 집중 교육",
     description:
       "반복 업무를 자동화하고, 역할을 나눠 함께 일하는 AI 에이전트를 설계해 봅니다.",
@@ -243,7 +243,7 @@ export const COURSES = [
   },
   {
     slug: "chatgpt",
-    tag: "생성형 AI",
+    tag: "ChatGPT 활용",
     title: "ChatGPT 활용 마스터",
     description:
       "질문 작성의 기초부터 자료 제작, 엑셀·데이터 활용, 웹페이지 만들기까지 실습합니다.",

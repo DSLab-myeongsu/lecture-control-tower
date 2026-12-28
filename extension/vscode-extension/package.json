@@ -1,8 +1,8 @@
 {
-  "name": "lecture-control-student",
-  "displayName": "Lecture Control Student",
-  "description": "Lecture Control Tower 수강생 실습 환경 연결 및 모니터링 확장 프로그램",
-  "version": "0.0.8",
+  "name": "lecture-control-tower",
+  "displayName": "Lecture Control Tower",
+  "description": "수강생의 실습 환경 연동 및 실시간 실습 지원을 위한 확장 프로그램",
+  "version": "1.0.0",
   "publisher": "lecture-control-local",
   "engines": {
     "vscode": "^1.93.0"
@@ -10,7 +10,7 @@
   "categories": [
     "Other"
   ],
-  "main": "./src/extension.js",
+  "main": "./dist/extension/extension.js",
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
@@ -43,10 +43,13 @@
   ],
   "scripts": {
     "test": "node --test \"test/**/*.test.cjs\"",
-    "package": "vsce package"
+    "package": "node build.mjs --production && vsce package --out dist/lecture-control-tower.vsix",
+    "build": "node build.mjs --production",
+    "dev": "node build.mjs"
   },
   "devDependencies": {
-    "@vscode/vsce": "^4.1.1"
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "6.0.3"
   },
   "repository": {
     "type": "git",

@@ -1,3 +1,4 @@
+import { journalRunRoot } from "../../src/storage/runPaths.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -143,4 +144,22 @@ test("appendJsonRecord repairs externally corrupted tail even after a prior appe
   writeFileSync(filePath, '{"seq":1}\n{"seq":2,"broken":', "utf8");
   appendJsonRecord(filePath, { seq: 3 });
   assert.deepEqual(readJsonRecords(filePath), [{ seq: 1 }, { seq: 3 }]);
+});
+
+test("journalRunRoot rejects non-string paths to prevent [object Object]-runs directories", () => {
+  assert.throws(() => journalRunRoot({}), TypeError);
+  assert.equal(journalRunRoot("/tmp/activity.jsonl"), "/tmp/activity");
+  assert.equal(journalRunRoot("/tmp/activity"), "/tmp/activity-runs");
+  assert.equal(journalRunRoot(null), null);
+});
+
+test("appendJsonRecord recreates parent directory when removed externally while cached", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "lct-journal-enoent-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const nestedDir = join(root, "nested");
+  const filePath = join(nestedDir, "events.jsonl");
+  appendJsonRecord(filePath, { seq: 1 });
+  rmSync(nestedDir, { recursive: true, force: true });
+  appendJsonRecord(filePath, { seq: 2 });
+  assert.deepEqual(readJsonRecords(filePath), [{ seq: 2 }]);
 });

@@ -1065,9 +1065,16 @@ test("project scan waits for a slow directory without truncating the listing", a
       ? { type: 2, mtime: 0, ctime: 0, size: 0 }
       : ordinaryStat(uri);
   const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  const timers = [];
   try {
     state.vscode.workspace.fs.readDirectory = async (uri) =>
-      uri.path === "/lab" ? [["slow", 2]] : new Promise((resolve) => setTimeout(() => resolve([]), 1200));
+      uri.path === "/lab"
+        ? [["slow", 2]]
+        : new Promise((resolve) => {
+            const timer = setTimeout(() => resolve([]), 250);
+            timer.unref?.();
+            timers.push(timer);
+          });
     await collector.initialize();
     await waitFor(() => collector.pending().length, 3000);
     const snapshot = collector.pending()[0];
@@ -1076,6 +1083,7 @@ test("project scan waits for a slow directory without truncating the listing", a
     assert.ok(snapshot.projectFiles.includes("main.py"));
     assert.ok(snapshot.projectFolders.includes("slow"));
   } finally {
+    for (const timer of timers) clearTimeout(timer);
     await collector.dispose();
   }
 });
@@ -1344,13 +1352,14 @@ test("exhausted disk retries recover current monitoring state without a new edit
 
 test("rejected initial snapshot without file mutations schedules recovery", async () => {
   const state = setup();
-  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  const collector = state.load("workSnapshots.js").createWorkSnapshots({
+    deliveryRecoveryBaseMs: 50,
+  });
   try {
     await collector.initialize();
     await waitFor(() => collector.pending().length);
     const initial = collector.pending()[0];
     await collector.reject([initial.id]);
-    await new Promise(resolve => setTimeout(resolve, 5300));
     await waitFor(() => collector.pending().length);
     assert.equal(collector.pending()[0].trigger, "connected");
     assert.notEqual(collector.pending()[0].id, initial.id);

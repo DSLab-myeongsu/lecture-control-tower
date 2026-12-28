@@ -184,6 +184,10 @@ test(
     socket.on("message", (bytes) => events.push(JSON.parse(bytes)));
     await once(socket, "open");
     const student = { seatId: "online-1", clientId };
+    // 대시보드 화면 공유 구독 프로토콜에 맞춰 대상 좌석을 구독한다.
+    socket.send(
+      JSON.stringify({ event: "screen:subscribe", seatId: student.seatId }),
+    );
     await post("student", "connect", student);
     const share = await post("student", "screen-share/start", student);
     const frame = Buffer.from([255, 216, 255, 217]).toString("base64");

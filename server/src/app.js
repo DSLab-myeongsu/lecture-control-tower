@@ -1,29 +1,39 @@
+import { closeAnalysisTokenWorkers } from "./services/analysisBudget.js";
 import { createInstructorSignals } from "./services/instructorSignals.js";
 import { createRealtimeSockets } from "./realtime/websocket.js";
 import {
   requireAccessCode,
   unconfirmedRegistrationExpired,
 } from "./services/studentAuth.js";
-import { existsSync, copyFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  copyFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { isLocalDashboardRequest } from "./http/localDashboard.js";
 import { connectionMode } from "./http/connectionSecurity.js";
 import { resolveSurveyCourse } from "./repositories/surveyCourses.js";
 import { createSurveyHandler } from "./http/survey.js";
+import { createReportsHandler, REPORTS_PATH } from "./http/reports.js";
+import { createHandoutsHandler, HANDOUTS_PATH } from "./http/handouts.js";
 import {
   authorizeRemoteDashboard,
   loginRemoteDashboard,
   createRemoteDashboardSite,
 } from "./http/remoteDashboard.js";
-import { readBinary, sendJson } from "./http/json.js";
+import { createUploadWorkerPool, readBinary, sendJson } from "./http/json.js";
 import { createLectureSettings } from "./repositories/lectureSettings.js";
 import { createAnalysisSettings } from "./repositories/analysisSettings.js";
 import { createAgentToolBroker } from "./services/agentToolBroker.js";
 import { createErrorAnalyzer } from "./services/errorAnalysis.js";
 
 import { createActivityLogStore } from "./logging/activityLogs.js";
+import { closeJournalWorkers } from "./logging/jsonJournal.js";
 import { createOnlineQuestions } from "./repositories/onlineQuestions.js";
 import { createHelpRequestStore } from "./repositories/helpRequests.js";
 import { createSessionRevocationStore } from "./repositories/sessionRevocations.js";
@@ -36,6 +46,7 @@ import { createSessionActions } from "./services/sessionActions.js";
 import { createEventStream } from "./realtime/eventStream.js";
 import { createActionRoutes } from "./http/actionRoutes.js";
 import { createRuntimeLogger } from "./logging/runtimeLogger.js";
+import { createRuntimeJournal } from "./logging/runtimeJournal.js";
 
 import {
   editorBound,
@@ -51,6 +62,76 @@ import { createAttachments } from "./repositories/studentAttachments.js";
 const SESSION_TIMEOUT_MS = 40_000;
 const SESSION_RECOVERY_MS = 5 * 60_000;
 const CHROME_REGISTRATION_CONFIRM_MS = 45_000;
+const RUNTIME_LOG_FILENAME = /^runtime(?:\.\d{6})?\.jsonl$/i;
+
+function hasPrunableRunArtifacts(runDirectory) {
+  try {
+    if (existsSync(join(runDirectory, "telemetry"))) return true;
+    if (existsSync(join(runDirectory, "attachments"))) return true;
+    for (const entry of readdirSync(runDirectory, { withFileTypes: true })) {
+      if (entry.isFile() && RUNTIME_LOG_FILENAME.test(entry.name)) return true;
+    }
+  } catch {
+    // 개별 디렉터리 조회 실패는 무시한다.
+  }
+  return false;
+}
+
+function hasStoredRunArtifacts(runDirectory) {
+  if (existsSync(join(runDirectory, "survey-seat-layout.json"))) return true;
+  const questionsFile = join(runDirectory, "questions.jsonl");
+  if (existsSync(questionsFile) && statSync(questionsFile).size > 0)
+    return true;
+  const attachmentsDir = join(runDirectory, "attachments");
+  if (existsSync(attachmentsDir) && readdirSync(attachmentsDir).length > 0)
+    return true;
+  const telemetryDir = join(runDirectory, "telemetry");
+  if (existsSync(telemetryDir)) {
+    for (const entry of readdirSync(telemetryDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".jsonl")) return true;
+      if (
+        entry.isDirectory() &&
+        readdirSync(join(telemetryDir, entry.name)).length > 0
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+function isEmptyStoredRunDirectory(runDirectory) {
+  try {
+    for (const name of ["activity.jsonl", "help-requests.jsonl"]) {
+      const file = join(runDirectory, name);
+      if (existsSync(file) && statSync(file).size > 0) return false;
+    }
+    if (hasStoredRunArtifacts(runDirectory)) return false;
+    for (const entry of readdirSync(runDirectory, { withFileTypes: true })) {
+      if (entry.isFile() && RUNTIME_LOG_FILENAME.test(entry.name)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cleanupEmptyDevelopmentRunDirectory(
+  runDirectory,
+  activityLogs,
+  helpRequests,
+) {
+  try {
+    if (
+      activityLogs.snapshot().length > 0 ||
+      helpRequests.snapshot().length > 0
+    )
+      return;
+    if (hasStoredRunArtifacts(runDirectory)) return;
+    rmSync(runDirectory, { recursive: true, force: true });
+  } catch {
+    // 개발용 빈 실행 디렉터리 정리 실패는 종료 흐름에 영향을 주지 않는다.
+  }
+}
 
 export function createLectureServer({
   sessionTimeoutMs = SESSION_TIMEOUT_MS,
@@ -69,10 +150,19 @@ export function createLectureServer({
   logger = () => {},
   errorAnalyzer = createErrorAnalyzer(),
   logLevel = "info",
+  runtimeLogLevel = logLevel,
+  runtimeLogMaxBytes = 10 * 1024 * 1024,
+  runtimeLogMaxArchives = 10,
+  runLogRetentionDays = 14,
+  reportPort = undefined,
+  handoutCacheMaxBytes = undefined,
   tlsOptions = null,
   dashboardAccessCode = null,
   instructorAccessCode = null,
+  instructorExtensionIds = null,
+  requireInstructorAllowlist = false,
   dashboardDistDirectory,
+  dashboardDevelopmentUrl = null,
   stunUrls = ["stun:stun.l.google.com:19302"],
   maxConcurrentUploads = 4,
   maxConcurrentCommits = 2,
@@ -81,7 +171,7 @@ export function createLectureServer({
   surveyEnabled = false,
   surveyDatabase,
   developmentLaunch = null,
-  developmentLaunchToken = null,
+  developmentMode = false,
 } = {}) {
   requireAccessCode(studentAccessCode);
   if (dashboardAccessCode !== null) {
@@ -97,12 +187,21 @@ export function createLectureServer({
       );
   }
   const students = new Map();
+  let runtimeLog = () => {};
+  let surveyRevision = 0;
   const instructorSignals = createInstructorSignals(
     students,
     instructorAccessCode,
     () => onlineQuestions.forInstructor(),
     {
+      allowedExtensionIds: instructorExtensionIds,
+      requireAllowlist: requireInstructorAllowlist,
       history: () => onlineQuestions.instructorHistory(),
+      surveyRevision: () => (surveyEnabled ? surveyRevision : undefined),
+      surveyResults: surveyEnabled
+        ? (request, response, path) =>
+            survey(request, response, path, true, true)
+        : null,
       complete: (id, expectedRevision) => {
         const result = onlineQuestions.completeProfessor(id, expectedRevision);
         if (!result.error && !result.replayed) {
@@ -111,6 +210,7 @@ export function createLectureServer({
         }
         return result;
       },
+      log: (severity, event, fields) => runtimeLog(severity, event, fields),
     },
   );
   let realtimeSockets;
@@ -168,26 +268,8 @@ export function createLectureServer({
     };
     layoutFile = scopedFile("seat-layout.json");
     sessionRevocationFile = scopedFile("session-revocations.json");
-    // 기존 강의의 접속 폐기 기록을 유지한다.
-    if (
-      !existsSync(sessionRevocationFile) &&
-      previousDirectory &&
-      existsSync(join(previousDirectory, "seat-security.json"))
-    )
-      copyFileSync(
-        join(previousDirectory, "seat-security.json"),
-        sessionRevocationFile,
-      );
     analysisSettingsFile = scopedFile("analysis-settings.json");
   }
-  if (
-    !scoped &&
-    sessionRevocationFile &&
-    layoutFile &&
-    !existsSync(sessionRevocationFile) &&
-    existsSync(`${layoutFile}.security.json`)
-  )
-    copyFileSync(`${layoutFile}.security.json`, sessionRevocationFile);
   const analysisSettings = createAnalysisSettings(analysisSettingsFile);
   let invalidSavedLayout = false;
   const seatLayout = createSeatLayoutStore(layoutFile, {
@@ -199,6 +281,8 @@ export function createLectureServer({
       invalidSavedLayout = true;
     },
   });
+  if (surveyEnabled && !scoped)
+    activityLogs.saveSurveySeatLayout(seatLayout.snapshot());
   const revokedClients = createSessionRevocationStore(
     sessionRevocationFile,
     lectureId,
@@ -228,11 +312,39 @@ export function createLectureServer({
     { nested: Boolean(scoped) },
   );
 
-  const { log, withRequest } = createRuntimeLogger({
+  let lastRuntimeWriteErrorAt = 0;
+  const reportRuntimeWriteError = (error) => {
+    const now = Date.now();
+    if (now - lastRuntimeWriteErrorAt < 30_000) return;
+    lastRuntimeWriteErrorAt = now;
+    try {
+      logger({
+        timestamp: new Date(now).toISOString(),
+        level: "error",
+        event: "runtime_log_write_failed",
+        runId: activityLogs.run.id,
+        code: error?.code ?? "unknown",
+      });
+    } catch {
+      // 출력 채널 오류가 프로세스를 중단하지 않게 한다.
+    }
+  };
+  const runtimeJournal =
+    scoped && !developmentMode
+      ? createRuntimeJournal(activityLogs.runDirectory, runtimeLogMaxBytes, {
+          maxArchives: runtimeLogMaxArchives,
+          asyncBatch: true,
+          onWriteError: reportRuntimeWriteError,
+        })
+      : undefined;
+  const { log, withRequest, withContext } = createRuntimeLogger({
     runId: activityLogs.run.id,
+    ...(runtimeJournal ? { write: runtimeJournal } : {}),
     sink: logger,
     level: logLevel,
+    fileLevel: runtimeLogLevel,
   });
+  runtimeLog = log;
 
   reportActivityWriteError = (error) =>
     log("error", "activity_log_write_failed", {
@@ -247,6 +359,65 @@ export function createLectureServer({
     log("warn", "saved_seat_layout_invalid", {
       detail: "기본 좌석 배치로 초기화",
     });
+
+  if (scoped && developmentMode && activityLogs.runDirectory) {
+    try {
+      const runsRoot = dirname(activityLogs.runDirectory);
+      const currentRunDir = basename(activityLogs.runDirectory);
+      for (const entry of readdirSync(runsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === currentRunDir) continue;
+        const candidate = join(runsRoot, entry.name);
+        if (isEmptyStoredRunDirectory(candidate)) {
+          try {
+            rmSync(candidate, { recursive: true, force: true });
+          } catch {
+            // 이전 개발 실행 빈 디렉터리 정리 실패는 기동에 영향을 주지 않는다.
+          }
+        }
+      }
+    } catch {
+      // 실행 디렉터리 점검 실패는 서버 기동에 영향을 주지 않는다.
+    }
+  }
+
+  if (scoped && !developmentMode && activityLogs.runDirectory) {
+    try {
+      const retentionDays = Math.max(
+        1,
+        Number.isSafeInteger(runLogRetentionDays)
+          ? runLogRetentionDays
+          : Number.parseInt(process.env.RUN_LOG_RETENTION_DAYS ?? "14", 10) ||
+              14,
+      );
+      const runsRoot = dirname(activityLogs.runDirectory);
+      const currentRunDir = basename(activityLogs.runDirectory);
+      const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+      let expiredRunDirectories = 0;
+      for (const entry of readdirSync(runsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === currentRunDir) continue;
+        const candidate = join(runsRoot, entry.name);
+        try {
+          if (
+            statSync(candidate).mtimeMs < cutoffMs &&
+            hasPrunableRunArtifacts(candidate)
+          )
+            expiredRunDirectories++;
+        } catch {
+          // 개별 디렉터리 stat 실패는 무시한다.
+        }
+      }
+      if (expiredRunDirectories > 0) {
+        log("warn", "old_run_directories_detected", {
+          count: expiredRunDirectories,
+          retentionDays,
+          detail:
+            "오래된 실행 로그 디렉터리는 서버 종료 후 prune-telemetry.mjs로 정리할 수 있습니다.",
+        });
+      }
+    } catch {
+      // 실행 디렉터리 점검 실패는 서버 기동에 영향을 주지 않는다.
+    }
+  }
 
   function snapshot() {
     const recovering = [...recoverableStudents.values()].filter(
@@ -297,6 +468,7 @@ export function createLectureServer({
   }
 
   let transport;
+  let routeAction;
   function broadcastStudents() {
     transport?.emitStudents();
     realtimeSockets?.emitInstructorSignals();
@@ -310,23 +482,10 @@ export function createLectureServer({
     transport?.emit("activity-logs-changed", {});
   }
 
-  // 호출의 상태가 확정되면 로그가 실패하더라도 화면은 최신 상태로 갱신한다.
-  function flushHelpActivity() {
-    const changed = helpRequests.flushActivity(
-      activityLogs.recordHelp,
-      (error) =>
-        log("error", "help_activity_write_failed", {
-          code: error.code ?? "unknown",
-        }),
-    );
-    if (changed) broadcastActivityLogs();
-    return changed;
-  }
   const flushHelpLinks = () =>
     helpRequests.flushLinks(telemetryStore.writePendingHelpLink, (error) =>
       log("error", "telemetry_link_failed", { code: error.code ?? "unknown" }),
     );
-  flushHelpActivity();
   void flushHelpLinks();
   const pendingFinalizations = new Map();
 
@@ -343,7 +502,6 @@ export function createLectureServer({
       attachments.remove(request.id);
       pendingFinalizations.delete(student.telemetrySessionId);
       broadcastHelpRequests();
-      flushHelpActivity();
     } catch (error) {
       pendingFinalizations.set(student.telemetrySessionId, { student, reason });
       log("error", "help_session_finalize_failed", {
@@ -353,13 +511,25 @@ export function createLectureServer({
     }
   }
 
-  function releaseRecovery(seatId, student, reason, { explicit = false } = {}) {
+  function clearTransientStudentMemory(student) {
+    delete student.screenShare;
+    student.pendingDiagnosisSnapshots?.clear?.();
+  }
+
+  function releaseRecovery(
+    seatId,
+    student,
+    reason,
+    { explicit = false, broadcast = true } = {},
+  ) {
     if (recoverableStudents.get(seatId)?.student !== student) return false;
     if (explicit || student.chromeOwner)
       revokedClients.closeRegistration(student);
     recoverableStudents.delete(seatId);
+    clearTransientStudentMemory(student);
+    void routeAction?.discardSeat?.(seatId, null);
     finalizeStudent(student, reason);
-    broadcastStudents();
+    if (broadcast) broadcastStudents();
     return true;
   }
 
@@ -386,6 +556,8 @@ export function createLectureServer({
       });
     } else {
       recoverableStudents.delete(student.seatId);
+      clearTransientStudentMemory(student);
+      void routeAction?.discardSeat?.(student.seatId, null);
       finalizeStudent(student, detail);
     }
     transport?.emit("screen:ended", { seatId: student.seatId });
@@ -433,6 +605,16 @@ export function createLectureServer({
 
   const notify = (event, payload) => {
     transport?.emit(event, payload);
+    if (event === "seat-layout" && surveyEnabled) {
+      if (
+        !scoped ||
+        existsSync(join(activityLogs.runDirectory, "survey-seat-layout.json"))
+      )
+        activityLogs.saveSurveySeatLayout(payload);
+      surveyRevision++;
+      transport?.emit("survey:changed", { type: "seat-layout-changed" });
+      realtimeSockets?.emitInstructorSignals();
+    }
     if (event === "online-question-changed")
       realtimeSockets?.emitInstructorSignals();
   };
@@ -448,7 +630,9 @@ export function createLectureServer({
     log,
     notify,
   });
+  const uploadWorkers = createUploadWorkerPool();
   const handleAction = createSessionActions({
+    uploadProcessor: uploadWorkers.processUpload,
     analyzeHelp: requestHandler.analyzeHelp,
     attachments,
     stunUrls,
@@ -467,11 +651,10 @@ export function createLectureServer({
     broadcastStudents,
     broadcastHelpRequests,
     broadcastActivityLogs,
-    flushHelpActivity,
     removeStudent,
     notify,
     wakeStudent: (student) => realtimeSockets?.wake(student),
-    screenFrame: (seatId, share) => transport?.screenFrame(seatId, share),
+    screenFrame: (seatId) => transport?.screenFrame(seatId),
   });
   transport = createEventStream({
     onlineQuestions,
@@ -479,19 +662,25 @@ export function createLectureServer({
     seatLayout,
     snapshot,
     helpRequests,
-    onEvent: (event, payload, legacyPayload) =>
-      realtimeSockets?.emit(event, payload, legacyPayload),
+    onEvent: (event, payload, legacyPayload, serializedData) =>
+      realtimeSockets?.emit(event, payload, legacyPayload, serializedData),
+    hasLegacyListeners: () => realtimeSockets?.hasLegacyDashboards() ?? false,
   });
+  let reports;
   realtimeSockets = createRealtimeSockets({
     students,
     revokedClients,
     runId: activityLogs.run.id,
     dashboardAccessCode,
     instructorSignals,
+    allowExternalHttp,
     transport,
     routeAction: (...args) => routeAction(...args),
     adaptiveHeartbeat: sessionTimeoutMs >= 35_000,
+    localOnly: developmentMode,
+    onDashboardCountChange: (count) => reports?.setActive(count > 0),
     log,
+    withContext,
   });
   function onDetach(student, options) {
     realtimeSockets?.closeStudent(student);
@@ -503,8 +692,10 @@ export function createLectureServer({
     broadcastStudents();
   }
   const surveyCourse = resolveSurveyCourse(lectureSettings.get().lectureName);
-  const routeAction = createActionRoutes({
+  routeAction = createActionRoutes({
+    uploadProcessor: uploadWorkers.processUpload,
     lectureSettings,
+    developmentMode,
     studentAccessCode,
     revokedClients,
     agentTools,
@@ -533,25 +724,96 @@ export function createLectureServer({
         : undefined,
   });
   const serveDashboard = createRemoteDashboardSite(dashboardDistDirectory);
+  reports = createReportsHandler({
+    ...(reportPort !== undefined ? { port: reportPort } : {}),
+    onChange: (payload) => transport.emit("reports:changed", payload),
+  });
   const survey = surveyEnabled
-    ? createSurveyHandler({ database: surveyDatabase })
+    ? createSurveyHandler({
+        database: surveyDatabase,
+        currentRun: activityLogs.run,
+        listRuns: activityLogs.listRuns,
+        getSeatRoster: (runId, knownRuns) =>
+          runId === activityLogs.run.id
+            ? seatLayout.snapshot().seatPositions.map(({ id, seatNumber }) => ({
+                seatId: id,
+                seatNumber,
+              }))
+            : activityLogs.surveySeatRoster(runId, knownRuns),
+        onError: (error, { statusCode }) =>
+          log("error", "survey_request_failed", {
+            code: error?.code ?? "SURVEY_FAILED",
+            errorType: error?.name ?? "Error",
+            statusCode,
+          }),
+        onEvent: (event) => {
+          if (event.type === "submitted") {
+            realtimeSockets?.notifySurveyCompleted(event);
+            if (!event.duplicate) {
+              if (
+                scoped &&
+                developmentMode &&
+                !existsSync(
+                  join(activityLogs.runDirectory, "survey-seat-layout.json"),
+                )
+              )
+                activityLogs.saveSurveySeatLayout(seatLayout.snapshot());
+              surveyRevision++;
+              realtimeSockets?.emitInstructorSignals();
+              transport.emit("survey:changed", {
+                type: event.type,
+                kind: event.kind,
+                course: event.course,
+              });
+              if (event.kind === "survey") reports.wake();
+            }
+          } else {
+            transport.emit("survey:changed", {
+              type: event.type,
+              kind: event.kind,
+              course: event.course,
+            });
+          }
+        },
+      })
     : null;
+  const handouts = createHandoutsHandler({
+    ...(reportPort !== undefined ? { port: reportPort } : {}),
+    ...(handoutCacheMaxBytes !== undefined
+      ? { maxTotalBytes: handoutCacheMaxBytes }
+      : {}),
+    onError: (error, { statusCode }) =>
+      log("warn", "handout_prepare_failed", {
+        code: error?.code ?? "HANDOUT_FAILED",
+        errorType: error?.name ?? "Error",
+        statusCode,
+      }),
+  });
   const dispatch = async (request, response) => {
     try {
       const mode = connectionMode(request, allowExternalHttp);
       if (!mode)
-        return sendJson(response, 403, { error: "External HTTPS required" });
-      const path = new URL(request.url, "http://localhost").pathname;
+        return sendJson(response, 403, {
+          error: "External HTTPS required",
+          code: "EXTERNAL_HTTPS_REQUIRED",
+        });
+      // 상시 실행 중인 Named Tunnel을 통해 개발 서버가 공개되지 않도록 차단한다.
+      if (developmentMode && mode !== "main")
+        return sendJson(response, 403, {
+          error: "Local development only",
+          code: "LOCAL_DEVELOPMENT_ONLY",
+        });
+      const requestUrl = new URL(request.url, "http://localhost");
+      const path = requestUrl.pathname;
       if (path.startsWith("/api/instructor/"))
         return await instructorSignals.handle(request, response, path, mode);
-      // 개발 전용 기능은 로컬 연결 및 일회성 실행 토큰으로 제한한다.
-      if (developmentLaunch && path === "/dashboard/dev-editor") {
-        if (mode !== "main")
-          return sendJson(response, 403, { error: "Local development only" });
-        if (
-          request.method === "POST" &&
-          request.headers.authorization === `Bearer ${developmentLaunchToken}`
-        ) {
+      // 로컬 개발 전용 기능: 현재 실행의 편집기 티켓으로만 VS Code 실행 허용.
+      if (
+        developmentMode &&
+        developmentLaunch &&
+        path === "/dashboard/dev-editor"
+      ) {
+        if (request.method === "POST") {
           let identity;
           try {
             identity = JSON.parse(
@@ -573,6 +835,11 @@ export function createLectureServer({
               error: "Invalid development launch",
             });
           }
+          if (request.headers.authorization !== `Bearer ${identity.ticket}`)
+            return sendJson(response, 403, {
+              error: "Development launch rejected",
+              code: "DEVELOPMENT_LAUNCH_REJECTED",
+            });
           try {
             await developmentLaunch({
               serverUrl: identity.serverUrl,
@@ -594,6 +861,7 @@ export function createLectureServer({
         }
         return sendJson(response, 403, {
           error: "Development launch rejected",
+          code: "DEVELOPMENT_LAUNCH_REJECTED",
         });
       }
       const dashboardApi = path.startsWith("/api/dashboard/");
@@ -608,19 +876,30 @@ export function createLectureServer({
         ["/favicon.svg", "/favicon.webp"].includes(path);
       if (path === "/dashboard-login") {
         if (!dashboardAccessCode)
-          return sendJson(response, 403, { error: "Dashboard disabled" });
+          return sendJson(response, 403, {
+            error: "Dashboard disabled",
+            code: "DASHBOARD_DISABLED",
+          });
         return await loginRemoteDashboard(
           request,
           response,
           dashboardAccessCode,
+          mode,
+          log,
         );
       }
       if (dashboardApi || dashboardPage || surveyAdmin) {
         if (mode === "main" && !isLocalDashboardRequest(request))
-          return sendJson(response, 403, { error: "Local dashboard only" });
+          return sendJson(response, 403, {
+            error: "Local dashboard only",
+            code: "LOCAL_DASHBOARD_ONLY",
+          });
         if (mode !== "main") {
           if (!dashboardAccessCode)
-            return sendJson(response, 403, { error: "Dashboard disabled" });
+            return sendJson(response, 403, {
+              error: "Dashboard disabled",
+              code: "DASHBOARD_DISABLED",
+            });
           if (
             !authorizeRemoteDashboard(
               request,
@@ -637,7 +916,14 @@ export function createLectureServer({
           response.setHeader("X-Frame-Options", "SAMEORIGIN");
           return await survey(request, response, path, true);
         }
+        // 리포트 승인과 강의 자료 관리 요청은 리포트 기능에서 처리한다.
+        if (path === REPORTS_PATH || path.startsWith(`${REPORTS_PATH}/`))
+          return await reports(request, response, path);
         if (dashboardPage) {
+          if (dashboardDevelopmentUrl) {
+            response.writeHead(302, { Location: dashboardDevelopmentUrl });
+            return response.end();
+          }
           if (path === "/dashboard") {
             response.writeHead(302, { Location: "/dashboard/" });
             return response.end();
@@ -652,12 +938,18 @@ export function createLectureServer({
         if (!survey)
           return sendJson(response, 404, { error: "Survey unavailable" });
         return await survey(request, response, path, false);
+      } else if (
+        path === HANDOUTS_PATH ||
+        path.startsWith(`${HANDOUTS_PATH}/`)
+      ) {
+        // 강의 후 설문을 제출한 수강생에게 추가 자료를 전달한다.
+        return await handouts(request, response, path, mode);
       } else if (path !== "/api/health" && !path.startsWith("/api/student/")) {
         return sendJson(response, 404, { error: "Not found" });
       }
       if (dashboardApi) {
         if (path === "/api/dashboard/snapshot" && request.method === "GET") {
-          const query = new URL(request.url, "http://localhost").searchParams;
+          const query = requestUrl.searchParams;
           return sendJson(
             response,
             200,
@@ -672,7 +964,7 @@ export function createLectureServer({
           path === "/api/dashboard/screen-frame" &&
           request.method === "GET"
         ) {
-          const query = new URL(request.url, "http://localhost").searchParams;
+          const query = requestUrl.searchParams;
           const seatId = query.get("seatId");
           if (!seatId)
             return sendJson(response, 400, { error: "Seat ID required" });
@@ -683,6 +975,21 @@ export function createLectureServer({
           if (version === query.get("version")) {
             response.writeHead(204);
             return response.end();
+          }
+          if (
+            active &&
+            String(request.headers.accept ?? "")
+              .toLowerCase()
+              .includes("image/jpeg")
+          ) {
+            response.writeHead(200, {
+              "Content-Type": "image/jpeg",
+              "Content-Length": share.frame.length,
+              "X-LCT-Frame-Version": version,
+              "Cache-Control": "no-store",
+              "X-Content-Type-Options": "nosniff",
+            });
+            return response.end(share.frame);
           }
           return sendJson(response, 200, {
             seatId,
@@ -715,7 +1022,9 @@ export function createLectureServer({
     ? createHttpsServer(tlsOptions, withRequest(dispatch))
     : createServer(withRequest(dispatch));
   realtimeSockets.attach(server);
+  server.runId = activityLogs.run.id;
   server.closeEventStreams = () => {
+    reports.close();
     requestHandler.close();
     realtimeSockets.close();
     transport.close();
@@ -726,7 +1035,6 @@ export function createLectureServer({
     activityLogs.flushPending();
     for (const { student, reason } of pendingFinalizations.values())
       finalizeStudent(student, reason);
-    flushHelpActivity();
     void flushHelpLinks();
     let studentsChanged = false;
     for (const student of students.values()) {
@@ -775,11 +1083,19 @@ export function createLectureServer({
       }
     }
     if (studentsChanged) broadcastStudents();
+    let recoveryReleased = false;
     for (const [seatId, entry] of recoverableStudents) {
       if (entry.expiresAt <= now || !seatLayout.numberFor(seatId)) {
-        releaseRecovery(seatId, entry.student, "재접속 대기 시간 만료");
+        if (
+          releaseRecovery(seatId, entry.student, "재접속 대기 시간 만료", {
+            broadcast: false,
+          })
+        ) {
+          recoveryReleased = true;
+        }
       }
     }
+    if (recoveryReleased) broadcastStudents();
   }, 1000);
   cleanupTimer.unref();
   server.on("listening", () => {
@@ -795,16 +1111,29 @@ export function createLectureServer({
   server.on("close", () => {
     clearInterval(cleanupTimer);
     attachments.clear();
-    activityLogs.flushPending();
+    activityLogs.flushPending({ force: true });
     pendingFinalizations.clear();
     recoverableStudents.clear();
     students.clear();
+    server.closeEventStreams();
+    handouts.close?.();
+    closeAnalysisTokenWorkers();
+    closeJournalWorkers();
+    uploadWorkers.close();
+    survey?.close?.();
+    requestHandler.close?.();
+    errorAnalyzer.close?.();
     routeAction.close();
     telemetryStore.close();
-    requestHandler.close();
-    realtimeSockets.close();
-    transport.close();
+    if (developmentMode && scoped && activityLogs.runDirectory) {
+      cleanupEmptyDevelopmentRunDirectory(
+        activityLogs.runDirectory,
+        activityLogs,
+        helpRequests,
+      );
+    }
     log("info", "server_stopped");
+    runtimeJournal?.flushSync?.();
   });
   return server;
 }

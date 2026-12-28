@@ -1,28 +1,25 @@
 const { isChromeRunId } = require("./chromeRunId");
 
 const LOCAL_SERVER = "http://localhost:3000";
-const TUNNEL_ORIGIN =
-  /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
+const PRODUCTION_SERVER = "https://dslab-teaching-assistant.com";
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-// Quick Tunnel의 단일 HTTPS 호스트 또는 개발 환경의 고정 로컬 주소만 허용한다.
-function parseConnectionIdentity(query, development) {
+// 일반 창과 디버그 호스트 모두 두 고정 주소만 허용한다.
+function parseConnectionIdentity(query) {
   try {
     if (typeof query !== "string" || query.length > 4096) throw Error();
     const identity = JSON.parse(
       query.startsWith("identity=")
         ? new URLSearchParams(query).get("identity")
-        : query.startsWith("{") ? query : decodeURIComponent(query),
+        : query.startsWith("{")
+          ? query
+          : decodeURIComponent(query),
     );
     if (!identity || typeof identity !== "object" || Array.isArray(identity))
       throw Error();
     const { serverUrl, clientId, runId, seatId, ticket } = identity;
     if (
-      typeof serverUrl !== "string" ||
-      !(development
-        ? serverUrl === LOCAL_SERVER
-        : TUNNEL_ORIGIN.test(serverUrl)) ||
-      new URL(serverUrl).origin !== serverUrl ||
+      ![LOCAL_SERVER, PRODUCTION_SERVER].includes(serverUrl) ||
       typeof clientId !== "string" ||
       clientId.length !== 36 ||
       !UUID.test(clientId) ||
@@ -44,4 +41,4 @@ function parseConnectionIdentity(query, development) {
   }
 }
 
-module.exports = { parseConnectionIdentity };
+module.exports = { LOCAL_SERVER, PRODUCTION_SERVER, UUID, parseConnectionIdentity };

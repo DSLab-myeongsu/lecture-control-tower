@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { createLectureServer, fetch } from "../../test-support/studentAuth.js";
 import { readWorkDetails } from "../../test-support/workSnapshots.js";
 
+const CONNECTION_TEST_OPTIONS = { timeout: 10000 };
+
 async function setup(
   t,
   sessionTimeoutMs = 15000,
@@ -83,7 +85,7 @@ async function connectDashboard(t, baseUrl) {
 
 test(
   "registration, duplicate seat, dashboard ping, acknowledgement, disconnect",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const { nextSnapshot, post, baseUrl } = await setup(t);
     const student = {
@@ -121,7 +123,7 @@ test(
 
 test(
   "stale session expires and can be registered again",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const { nextSnapshot, post, disconnectStudent } = await setup(t, 100);
     const student = {
@@ -143,7 +145,7 @@ test(
 
 test(
   "help request lifecycle, duplicate calls, optional fields and WebSocket synchronization",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const { nextSnapshot, nextHistory, post } = await setup(t);
     const student = { seatId: "seat-1", clientId: randomUUID() };
@@ -260,7 +262,7 @@ test(
 
 test(
   "history survives a fresh server instance without entering the current WebSocket history",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "lct-test-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -308,9 +310,10 @@ test(
     );
     const archiveUrl = `${second.baseUrl}/api/dashboard/help-requests?runId=${currentRun.id}`;
     assert.equal((await fetch(archiveUrl)).status, 404);
+    // 과거 호출의 기록 수정은 별도 지원하지만, 상태 변경은 여전히 금지한다.
     assert.equal(
       (
-        await second.post("dashboard/help-requests/record", {
+        await second.post("dashboard/help-requests/requeue", {
           id,
           runId: currentRun.id,
           expectedRevision: completed.revision,
@@ -344,7 +347,7 @@ test(
 
 test(
   "activity logs persist connections without duplicate help events",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "lct-logs-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -423,7 +426,7 @@ test(
 
 test(
   "session timeout broadcasts offline status and records a disconnect log",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const { post, nextSnapshot, nextLogs, disconnectStudent } = await setup(
       t,
@@ -450,7 +453,7 @@ test(
 
 test(
   "all dashboards receive pending and accepted states; simultaneous acceptance succeeds once",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const firstDashboard = await setup(t);
     const secondDashboard = await connectDashboard(t, firstDashboard.baseUrl);
@@ -556,7 +559,7 @@ test(
 
 test(
   "numeric seat input follows reordered numbers and connected seats cannot move",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "lct-layout-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -653,7 +656,7 @@ test(
 
 test(
   "log query filters, bounded pages, JSON and notification-only WebSocket",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const { post, baseUrl } = await setup(t);
     const dashboard = await connectDashboard(t, baseUrl, true);
@@ -776,7 +779,7 @@ test("legacy logs are preserved without mixing them into new runs", async (t) =>
 
 test(
   "unfinished historical calls cannot affect the current run",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "lct-help-runs-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -855,7 +858,7 @@ test(
 
 test(
   "runtime logger reports live events once without private request details",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const entries = [];
     const server = createLectureServer({
@@ -920,7 +923,7 @@ test(
 
 test(
   "legacy combined history is preserved and archived once",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "lct-legacy-help-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -960,7 +963,7 @@ test(
 
 test(
   "current completed records can be written and edited with live synchronization",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const first = await setup(t);
     const second = await connectDashboard(t, first.baseUrl);
@@ -1065,7 +1068,7 @@ test("seat summary is minimal, authenticated, and not persisted", async (t) => {
 
 test(
   "work snapshots require student identity and local dashboard access and remain isolated by seat and connection",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const dashboard = await setup(t);
     const student = { seatId: "seat-1", clientId: randomUUID() };
@@ -1213,7 +1216,7 @@ test(
 
 test(
   "connected seats cannot be deleted, offline seats can be removed, and restart restores layout",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "lct-empty-layout-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -1312,7 +1315,7 @@ test(
 
 test(
   "repeated selected and full deletion save the latest layout and preserve increasing seat IDs",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const dashboard = await setup(t);
     let currentLayout = await dashboard.nextLayout();
@@ -1477,7 +1480,7 @@ test("online students do not block unified layout saves", async (t) => {
 
 test(
   "online seat 100 is delivered through initial WebSocket, updates, reconnect and disconnect",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const dashboard = await setup(t);
     const initial = await dashboard.nextLayout();
@@ -1535,7 +1538,7 @@ test(
 
 test(
   "online editing broadcasts local numbering and protects connected seats",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const dashboard = await setup(t);
     const original = await dashboard.nextLayout();
@@ -1636,7 +1639,7 @@ test(
 
 test(
   "recovering seats are reserved, protected from deletion and explicitly releasable by a TA",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const dashboard = await setup(t, 100);
     const layout = await dashboard.nextLayout();
@@ -1876,7 +1879,7 @@ test("support requeue permits another start and rejects stale completion or reco
 
 test(
   "help history and notifications are independent of the activity journal",
-  { timeout: 10000 },
+  CONNECTION_TEST_OPTIONS,
   async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "lct-help-outbox-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));

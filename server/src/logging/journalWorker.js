@@ -1,4 +1,5 @@
-import { parentPort, workerData } from "node:worker_threads";
+import { postWorkerResult } from "../workerMessages.js";
+import { parentPort } from "node:worker_threads";
 import {
   existsSync,
   writeFileSync,
@@ -10,24 +11,75 @@ import {
   closeSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { appendLargeJsonRecord, readJsonRecords } from "./jsonJournal.js";
+import { appendLargeJsonRecord, readJsonRecords } from "./jsonJournalIo.js";
+
+const MAX_INDEX_ENTRIES_PER_FILE = 10_000;
+
+function addBoundedKey(index, key) {
+  if (index.size >= MAX_INDEX_ENTRIES_PER_FILE && !index.has(key)) {
+    index.delete(index.keys().next().value);
+  }
+  index.add(key);
+}
+const helpLinkIndexByFile = new Map();
+const workSnapshotIndexByFile = new Map();
+
+function workSnapshotKey(record) {
+  return `${record.id ?? ""}\0${record.studentSessionId ?? ""}`;
+}
+
+function getWorkSnapshotIndex(filePath) {
+  let index = workSnapshotIndexByFile.get(filePath);
+  if (!index) {
+    index = new Set();
+    for (const record of readJsonRecords(filePath)) {
+      if (record.type === "work_snapshot") addBoundedKey(index, workSnapshotKey(record));
+    }
+    if (workSnapshotIndexByFile.size >= 16) {
+      workSnapshotIndexByFile.delete(
+        workSnapshotIndexByFile.keys().next().value,
+      );
+    }
+    workSnapshotIndexByFile.set(filePath, index);
+  }
+  return index;
+}
+
+function helpLinkKey(record) {
+  return `${record.helpRequestId ?? ""}\0${record.snapshotId ?? ""}\0${
+    record.snapshotRunId ?? record.runId ?? ""
+  }`;
+}
+
+function getHelpLinkIndex(filePath) {
+  let index = helpLinkIndexByFile.get(filePath);
+  if (!index) {
+    index = new Set();
+    for (const record of readJsonRecords(filePath)) {
+      if (record.type === "help_link") addBoundedKey(index, helpLinkKey(record));
+    }
+    if (helpLinkIndexByFile.size >= 16) {
+      helpLinkIndexByFile.delete(helpLinkIndexByFile.keys().next().value);
+    }
+    helpLinkIndexByFile.set(filePath, index);
+  }
+  return index;
+}
+
 function writeJournal(workerData) {
   try {
     const options = workerData.snapshotOptions;
     if (!options) {
       const entry = workerData.entry;
       // 저널 기록과 응답 사이에 중단되어도 링크를 중복 기록하지 않는다.
-      if (
-        entry.type !== "help_link" ||
-        !readJsonRecords(workerData.filePath).some(
-          (record) =>
-            record.type === "help_link" &&
-            record.helpRequestId === entry.helpRequestId &&
-            record.snapshotId === entry.snapshotId &&
-            (record.snapshotRunId ?? record.runId) ===
-              (entry.snapshotRunId ?? entry.runId),
-        )
-      ) {
+      if (entry.type === "help_link") {
+        const index = getHelpLinkIndex(workerData.filePath);
+        const key = helpLinkKey(entry);
+        if (!index.has(key)) {
+          appendLargeJsonRecord(workerData.filePath, entry);
+          addBoundedKey(index, key);
+        }
+      } else {
         appendLargeJsonRecord(workerData.filePath, entry);
       }
     } else {
@@ -56,27 +108,24 @@ function writeJournal(workerData) {
       }
       // 본문을 먼저 저장하여 메타데이터 실패 시 중복 없이 참조를 복구한다.
 
-      if (
-        options.journal &&
-        (!alreadyStored ||
-          !readJsonRecords(workerData.filePath).some(
-            (record) =>
-              record.type === "work_snapshot" &&
-              record.id === workerData.entry.id &&
-              record.studentSessionId === workerData.entry.studentSessionId,
-          ))
-      ) {
-        appendLargeJsonRecord(workerData.filePath, workerData.entry);
+      if (options.journal) {
+        const snapshotIndex = alreadyStored
+          ? getWorkSnapshotIndex(workerData.filePath)
+          : workSnapshotIndexByFile.get(workerData.filePath);
+        const snapshotKey = workSnapshotKey(workerData.entry);
+        if (!alreadyStored || !snapshotIndex.has(snapshotKey)) {
+          appendLargeJsonRecord(workerData.filePath, workerData.entry);
+          if (snapshotIndex) addBoundedKey(snapshotIndex, snapshotKey);
+        }
       }
     }
-    parentPort.postMessage({ ok: true });
+    postWorkerResult(parentPort, { ok: true });
   } catch (error) {
-    parentPort.postMessage({
+    postWorkerResult(parentPort, {
       ok: false,
       code: error.code,
       message: error.message,
     });
   }
 }
-if (workerData) writeJournal(workerData);
-else parentPort.on("message", writeJournal);
+parentPort.on("message", writeJournal);

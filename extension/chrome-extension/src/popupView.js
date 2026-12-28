@@ -104,3 +104,26 @@ export function createQuestionList(document, list) {
   };
   return render;
 }
+
+// 연결·설문 화면 전환 시에만 이전 화면의 스크롤 위치를 초기화한다.
+export function createPopupScrollReset(window) {
+  let previousView = "join";
+
+  return (data) => {
+    const nextView = !data.connected
+      ? "join"
+      : data.role === "instructor"
+        ? "instructor"
+        : data.surveyPending
+          ? "survey"
+          : data.state
+            ? "connected"
+            : null;
+    // 일시적인 실습 상태 조회 실패나 동일 화면의 주기적 갱신은 무시한다.
+    if (!nextView || nextView === previousView) return;
+    previousView = nextView;
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    });
+  };
+}

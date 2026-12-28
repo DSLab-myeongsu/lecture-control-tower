@@ -31,7 +31,7 @@ test(
     const tunnelUrl = localUrl;
     // cloudflared가 HTTPS 요청을 로컬 HTTP로 전달하는 형태를 재현한다.
     const proxyHeaders = {
-      Host: "lecture-test.trycloudflare.com",
+      Host: "dslab-teaching-assistant.com",
       "X-Forwarded-Proto": "https",
     };
     const student = { seatId: "online-1", clientId: randomUUID() };

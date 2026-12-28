@@ -6,20 +6,34 @@ import {
   nodeComponents,
   resolveNpmCli,
 } from "./project-paths.mjs";
+import {
+  configureConsole,
+  createConsoleLogger,
+  isVerbose,
+} from "./console.mjs";
+import { setupReports } from "./reports.mjs";
+
+const log = createConsoleLogger("Setup");
 
 function runStep(label, command, args, cwd) {
-  console.log(`\n=== ${label} ===`);
+  log.info(`${label} · 설치 시작`);
 
   const result = spawnSync(command, args, {
     cwd,
-    stdio: "inherit",
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
   });
 
   if (result.error || result.status !== 0) {
+    log.error([result.stdout, result.stderr].filter(Boolean).join("\n"));
     throw new Error(
       `${label}: ${result.error?.message ?? result.signal ?? `exit ${result.status}`}`,
     );
   }
+  if (isVerbose())
+    log.debug([result.stdout, result.stderr].filter(Boolean).join("\n"));
+  log.info(`${label} · 설치 완료`);
 }
 
 export async function setup({
@@ -57,10 +71,12 @@ export async function setup({
 
 if (import.meta.main) {
   try {
+    configureConsole();
     await setup();
-    console.log("\n설치가 완료되었습니다. server/.env의 STUDENT_ACCESS_CODE와 DASHBOARD_ACCESS_CODE를 서로 다른 값으로 설정하세요.");
+    await setupReports();
+    log.info("설치가 완료되었습니다. server/.env를 설정하세요.");
   } catch (error) {
-    console.error(`\n설치 실패: ${error.message}`);
+    log.error(`설치 실패: ${error.message}`);
     process.exitCode = 1;
   }
 }

@@ -180,9 +180,9 @@ test("authenticated student socket wakes for TA actions and closes on revocation
 test("WebSocket tunnel boundaries preserve role and HTTPS authentication", async (t) => {
   const [local, studentTunnel, dashboardTunnel] = await setup(t);
   const headers = {
-    Host: "lecture-ta.trycloudflare.com",
+    Host: "dslab-teaching-assistant.com",
     "X-Forwarded-Proto": "https",
-    Origin: "https://lecture-ta.trycloudflare.com",
+    Origin: "https://dslab-teaching-assistant.com",
   };
   const login = await tunnelRequest(dashboardTunnel + "/dashboard-login", {
     method: "POST",
@@ -469,4 +469,43 @@ test("oversized dashboard events switch to HTTP snapshot retrieval without closi
     initial.events.some((event) => event.event === "realtime:ready"),
     false,
   );
+});
+
+test("authenticated Chrome companion socket receives wake on TA actions", async (t) => {
+  const [local] = await setup(t);
+  const client = makeClient(t, local);
+  const student = { seatId: "online-1", clientId: randomUUID() };
+  const registration = await client.post("student/connect", {
+    seatNumber: 1,
+    attendanceMode: "online",
+    chromeOwner: true,
+    clientId: student.clientId,
+  });
+  assert.equal(registration.status, 200);
+  const { runId } = registration.data;
+  const headers = authHeaders("heartbeat", student, runId);
+  const { events } = connect(
+    t,
+    local,
+    "/api/student/companion-socket",
+    headers,
+  );
+  await waitForEvent(events, "wake");
+
+  const question = await client.post("student/questions/send", {
+    ...student,
+    text: "companion wake question",
+  });
+  assert.equal(question.status, 200);
+  const before = events.length;
+  assert.equal(
+    (
+      await client.post("dashboard/questions/answer", {
+        id: question.data.question.id,
+        text: "companion wake answer",
+      })
+    ).status,
+    200,
+  );
+  await waitForEvent(events, "wake", before);
 });

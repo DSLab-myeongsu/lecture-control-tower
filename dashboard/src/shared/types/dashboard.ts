@@ -117,7 +117,7 @@ export type ActivityLogType =
   | "help_capture"
   | "help_completed";
 
-export interface ActivityLogAnalysis {
+interface ActivityLogAnalysis {
   model?: string | null;
   errorType?: string | null;
   estimatedCause?: string | null;
@@ -128,14 +128,14 @@ export interface ActivityLogAnalysis {
   helpRequestId?: string;
 }
 
-export interface ActivityLogCaptureLabel {
+interface ActivityLogCaptureLabel {
   errorType: string;
   captureNote: string;
   labeledAt: string | null;
   labelUpdatedAt: string | null;
 }
 
-export interface ActivityLogSupportRecord {
+interface ActivityLogSupportRecord {
   errorRelated: boolean | null;
   reason: string;
   notes: string;
@@ -191,7 +191,7 @@ export interface HelpRequestRun {
   startedAt: string | null;
 }
 
-export interface DiagnosticCounts {
+interface DiagnosticCounts {
   errors: number;
 }
 

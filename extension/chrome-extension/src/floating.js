@@ -1,6 +1,12 @@
 const PANEL_ID = "lecture-control-floating";
 
-export function mountFloatingPanel(document, window, popupUrl, imageUrl, requestHelp) {
+export function mountFloatingPanel(
+  document,
+  window,
+  popupUrl,
+  imageUrl,
+  requestHelp,
+) {
   document.getElementById(PANEL_ID)?.remove();
   const host = document.createElement("div");
   host.id = PANEL_ID;
@@ -51,11 +57,11 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
   panel.className = "panel";
   panel.id = "lecture-control-panel";
   panel.hidden = true;
-  panel.setAttribute("aria-label", "Application Name");
+  panel.setAttribute("aria-label", "Lecture Control Tower");
   const toolbar = document.createElement("div");
   toolbar.className = "toolbar";
   const title = document.createElement("span");
-  title.textContent = "Application Name";
+  title.textContent = "Lecture Control Tower";
   title.className = "handle";
   const closeButton = document.createElement("button");
   closeButton.type = "button";
@@ -64,7 +70,7 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
   closeButton.setAttribute("aria-label", "접기");
   const frame = document.createElement("iframe");
   frame.src = popupUrl;
-  frame.title = "Application Name";
+  frame.title = "Lecture Control Tower";
   frame.referrerPolicy = "no-referrer";
   const launcher = document.createElement("button");
   launcher.type = "button";
@@ -94,14 +100,27 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
     quickHelp.hidden = !quickState?.available;
     quickHelp.disabled = requestingHelp;
     quickLabel.textContent = quickState?.active ? "호출 취소" : "조교 호출";
-    quickNote.textContent = quickState?.captureAllowed === true || quickState?.active ? "" : "화면 전송 동의를 확인해 주세요";
+    quickNote.textContent =
+      quickState?.captureAllowed === true || quickState?.active
+        ? ""
+        : "화면 전송 동의를 확인해 주세요";
     quickNote.hidden = !quickNote.textContent;
   }
   quickHelp.addEventListener("click", async (event) => {
     if (!event.isTrusted || requestingHelp || !quickState?.available) return;
     if ((!quickState.active && !quickState.captureAllowed) || !requestHelp) {
-      setExpanded(true);
-      frame.contentWindow?.postMessage({ showHelp: true }, popupOrigin);
+      if (
+        !quickState.active &&
+        !quickState.captureAllowed &&
+        frame.contentWindow
+      ) {
+        // 미동의 빠른 호출은 iframe이 모달 상태를 준비한 뒤 바로 모달로 연다.
+        pendingHelpModal = true;
+        frame.contentWindow.postMessage({ showHelp: true }, popupOrigin);
+      } else {
+        setExpanded(true);
+        frame.contentWindow?.postMessage({ showHelp: true }, popupOrigin);
+      }
       return;
     }
     const cancel = Boolean(quickState.active);
@@ -109,10 +128,19 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
     requestingHelp = true;
     renderQuickHelp();
     try {
-      const response = await requestHelp(cancel, requestId);
-      if (!response.ok || !response.result?.state) throw Error(response.error || "호출 상태를 확인해 주세요.");
+      const response = await requestHelp(
+        cancel,
+        requestId,
+        quickState.serverUrl,
+      );
+      if (!response.ok || !response.result?.state)
+        throw Error(response.error || "호출 상태를 확인해 주세요.");
       const activeRequestId = response.result.state.activeHelpRequestId;
-      quickState = { ...quickState, active: Boolean(activeRequestId), requestId: activeRequestId };
+      quickState = {
+        ...quickState,
+        active: Boolean(activeRequestId),
+        requestId: activeRequestId,
+      };
       if (response.result?.warning) setExpanded(true);
     } catch {
       setExpanded(true);
@@ -134,14 +162,28 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
     if (event.source !== frame.contentWindow || event.origin !== popupOrigin)
       return;
     if (typeof event.data?.helpExpanded === "boolean") {
-      if (event.data.helpExpanded && panel.hidden) {
-        frame.contentWindow?.postMessage({ closeHelp: true }, popupOrigin);
-        return;
+      if (event.data.helpExpanded) {
+        if (panel.hidden && !pendingHelpModal) {
+          frame.contentWindow?.postMessage({ closeHelp: true }, popupOrigin);
+          return;
+        }
+        const openingFromQuickHelp = pendingHelpModal;
+        pendingHelpModal = false;
+        helpExpanded = true;
+        panel.classList.toggle("help-expanded", true);
+        if (panel.hidden) setExpanded(true);
+        else syncQuestionsModal();
+        if (openingFromQuickHelp)
+          frame.contentWindow?.postMessage({ focusHelp: true }, popupOrigin);
+      } else {
+        const fallbackExpand = pendingHelpModal && panel.hidden;
+        pendingHelpModal = false;
+        helpExpanded = false;
+        panel.classList.toggle("help-expanded", false);
+        if (!questionsExpanded) resetModalPosition();
+        if (fallbackExpand) setExpanded(true);
+        else syncQuestionsModal();
       }
-      helpExpanded = event.data.helpExpanded;
-      panel.classList.toggle("help-expanded", helpExpanded);
-      if (!helpExpanded && !questionsExpanded) resetModalPosition();
-      syncQuestionsModal();
     }
     if (typeof event.data?.questionsExpanded === "boolean") {
       questionsExpanded = event.data.questionsExpanded;
@@ -157,7 +199,10 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
     ) {
       moveExpandedPanelBy(event.data.modalDrag.dx, event.data.modalDrag.dy);
     }
-    if (event.data?.quickHelp && typeof event.data.quickHelp.available === "boolean") {
+    if (
+      event.data?.quickHelp &&
+      typeof event.data.quickHelp.available === "boolean"
+    ) {
       quickState = event.data.quickHelp;
       renderQuickHelp();
     }
@@ -193,6 +238,7 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
 
   let questionsExpanded = false;
   let helpExpanded = false;
+  let pendingHelpModal = false;
   let dragging = false;
   let dragPointerId = null;
   let lastPointerX = 0;
@@ -257,7 +303,12 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
     backdrop.hidden = panel.hidden || !(questionsExpanded || helpExpanded);
   }
   function setExpanded(expanded) {
+    pendingHelpModal = false;
     panel.hidden = !expanded;
+    frame.contentWindow?.postMessage(
+      { panelExpanded: Boolean(expanded) },
+      popupOrigin,
+    );
     if (!expanded) {
       endDrag();
       if (helpExpanded) {
@@ -271,7 +322,7 @@ export function mountFloatingPanel(document, window, popupUrl, imageUrl, request
     launcher.setAttribute("aria-expanded", String(expanded));
     launcher.setAttribute(
       "aria-label",
-      expanded ? "Application Name 접기" : "Application Name 펼치기",
+      expanded ? "Lecture Control Tower 접기" : "Lecture Control Tower 펼치기",
     );
   }
   // Shadow DOM 내부 클릭은 유지하고 외부 페이지 클릭만 접는다.

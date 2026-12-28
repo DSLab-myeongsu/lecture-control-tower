@@ -1,3 +1,5 @@
+import { normalizeServer } from "./protocol.js";
+
 export function validSnapshot(value) {
   if (!value || !value.counts) return false;
   const counts = ["green", "yellow", "red"].map((level) => value.counts[level]);
@@ -7,6 +9,9 @@ export function validSnapshot(value) {
     ) &&
     counts.reduce((sum, count) => sum + count, 0) === value.responded &&
     value.responded <= value.connected &&
+    (value.surveyRevision === undefined ||
+      (Number.isSafeInteger(value.surveyRevision) &&
+        value.surveyRevision >= 0)) &&
     (value.questions === undefined ||
       (Array.isArray(value.questions) &&
         value.questions.length <= 500 &&
@@ -28,7 +33,9 @@ export function validSnapshot(value) {
 }
 
 export function socketUrl(serverUrl) {
-  return serverUrl.replace(/^http/, "ws") + "/api/instructor/socket";
+  return (
+    normalizeServer(serverUrl).replace(/^http/, "ws") + "/api/instructor/socket"
+  );
 }
 
 export async function instructorRequest(
@@ -37,7 +44,8 @@ export async function instructorRequest(
   { token, accessCode, body } = {},
   fetcher = fetch,
 ) {
-  const response = await fetcher(serverUrl + "/api/instructor/" + path, {
+  const baseUrl = normalizeServer(serverUrl);
+  const response = await fetcher(baseUrl + "/api/instructor/" + path, {
     method: accessCode === undefined && body === undefined ? "GET" : "POST",
     headers:
       accessCode === undefined
@@ -59,18 +67,22 @@ export async function instructorRequest(
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
+    const errorBody = await response.json().catch(() => ({}));
     const message =
       response.status === 401
         ? "강사 접속 코드 또는 인증을 확인하세요."
         : response.status === 429
           ? "잠시 후 다시 시도하세요."
           : response.status === 409
-            ? body?.error || "질문 상태가 변경되었습니다. 새로고침하세요."
-            : "강사 서버 연결 또는 접속 설정을 확인하세요.";
+            ? errorBody?.error || "질문 상태가 변경되었습니다. 새로고침하세요."
+            : errorBody?.code === "SURVEY_UNAVAILABLE"
+              ? "현재 서버에서 설문 기능을 사용할 수 없습니다."
+              : errorBody?.code === "SURVEY_COURSE_UNCONFIGURED"
+                ? "현재 서버에 설문 강의명이 설정되어 있지 않습니다."
+                : "강사 서버 연결 또는 접속 설정을 확인하세요.";
     throw Object.assign(new Error(message), {
       status: response.status,
-      code: body?.code,
+      code: errorBody?.code,
     });
   }
   return response.json();

@@ -20,6 +20,12 @@ export default defineConfig([
     },
   },
   {
+    files: ["vite.config.ts", "src/features/seminarAdmin/survey/views.ts"],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
+  {
     // 터미널 제어 문자를 명시적으로 제거하는 유틸리티에만 적용한다.
     files: ["src/features/studentWork/utils/terminalOutput.ts"],
     rules: { "no-control-regex": "off" },

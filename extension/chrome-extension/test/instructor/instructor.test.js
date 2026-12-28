@@ -282,3 +282,70 @@ test("instructor completion uses the instructor endpoint and preserves the priva
   });
   assert.equal(sent.headers.Authorization, "Bearer " + token);
 });
+
+test("instructor preserves last valid snapshot while reconnecting and recovers cleanly to WebSocket", async (t) => {
+  const snapshot1 = {
+    counts: { green: 2, yellow: 1, red: 0 },
+    connected: 3,
+    responded: 3,
+    questions: [
+      { id: "q-1", text: "첫 질문", presentedAt: "2026-01-01T00:00:00.000Z" },
+    ],
+  };
+  const snapshot2 = {
+    counts: { green: 3, yellow: 0, red: 0 },
+    connected: 3,
+    responded: 3,
+    questions: [],
+  };
+  const { controller, messages, sockets } = fixture(t, async (_url, path) => {
+    if (path === "login") return { token };
+    if (path === "signals") return snapshot1;
+    throw Error("unexpected");
+  });
+  await controller.login("code");
+  sockets[0].receive(snapshot1);
+  assert.deepEqual(messages.at(-1), {
+    status: "connected",
+    snapshot: snapshot1,
+  });
+
+  // WebSocket 연결 해제 시 reconnecting 전환 과정에서도 직전 스냅샷을 유실하지 않는다.
+  sockets[0].onclose();
+  assert.deepEqual(messages.at(-1), {
+    status: "reconnecting",
+    snapshot: snapshot1,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(messages.at(-1), {
+    status: "fallback",
+    snapshot: snapshot1,
+  });
+
+  await controller.logout();
+  assert.deepEqual(messages.at(-1), { status: "signed-out", snapshot: null });
+});
+
+test("instructor survey results are requested for the current run with a private token", async (t) => {
+  const { controller, messages, sockets } = fixture(
+    t,
+    async (url, path, body) => {
+      assert.equal(url, serverUrl);
+      if (path === "login") return { token };
+      assert.equal(path, "survey-results?phase=evaluation");
+      assert.deepEqual(body, { token });
+      return { selectedRunId: "run-one", count: 2 };
+    },
+  );
+  await controller.login("instructor-code");
+  sockets[0].receive({ ...snapshot, surveyRevision: 3 });
+  assert.equal(messages.at(-1).snapshot.surveyRevision, 3);
+  const result = await controller.surveyResults({
+    phase: "evaluation",
+    runId: "run-one",
+    course: "ai-agents",
+  });
+  assert.equal(result.count, 2);
+  await controller.logout();
+  await assert.rejects(controller.surveyResults({}), /강사 접속/);
+});

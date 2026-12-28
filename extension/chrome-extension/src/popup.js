@@ -1,14 +1,27 @@
+import { mountInstructorPanel } from "./instructorFloating.js";
 import {
   setText,
   setAttribute,
   createQuestionList,
+  createPopupScrollReset,
   editorConsentNote,
   renderSurveyConsents,
 } from "./popupView.js";
-import { hostPermission } from "./protocol.js";
-import { STUDENT_SERVER_URL } from "./server-config.js";
+import {
+  authorizeStudentServer,
+  ENVIRONMENT_KEY,
+  readEnvironment,
+  resolveStudentServer,
+} from "./server-config.js";
 if (window.parent !== window) document.body.classList.add("embedded");
 const element = (id) => document.getElementById(id);
+const environment = await readEnvironment();
+const serverUrl = resolveStudentServer(environment);
+// 모든 팝업에서 선택 환경을 동기화하고 이전 화면의 입력·캡처를 폐기한다.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[ENVIRONMENT_KEY]) location.reload();
+});
+const send = (message) => chrome.runtime.sendMessage({ ...message, serverUrl });
 let busy = false;
 let refreshInProgress = false;
 let actionRevision = 0;
@@ -16,11 +29,16 @@ let captureInProgress = false;
 let activeHelpId = null;
 let helpCaptureConsent;
 let editorConsent;
+let pendingEditorLaunch;
 let connected = false;
 let previousConnectionText;
 const renderQuestions = createQuestionList(document, element("questions"));
-element("instructor-questions").onclick = () =>
-  void run({ type: "instructor-questions-open" });
+const resetScrollForView = createPopupScrollReset(window);
+let disposeInstructorPanel;
+window.addEventListener("pagehide", () => {
+  disposeInstructorPanel?.();
+  disposeInstructorPanel = undefined;
+});
 let previouslyLinked = false;
 let capturedImage;
 let messageSource;
@@ -49,10 +67,13 @@ function setHelpExpanded(expanded) {
   if (window.parent !== window)
     window.parent.postMessage({ helpExpanded: expanded }, "*");
 }
-function closeAllModals() {
-  setHelpExpanded(false);
+function closeDialogs() {
   if (questionsDialog.open) questionsDialog.close();
   if (composeDialog.open) composeDialog.close();
+}
+function closeAllModals() {
+  setHelpExpanded(false);
+  closeDialogs();
 }
 function setDisabled(control, value) {
   if (control && control.disabled !== value) control.disabled = value;
@@ -202,21 +223,34 @@ element("compose-text").addEventListener("input", () => {
   target.value = element("compose-text").value;
   syncComposeCount();
 });
+function focusHelpControl() {
+  if (element("onsite").hidden || element("connected").hidden) return;
+  element("onsite").scrollIntoView({ block: "nearest" });
+  element(
+    helpCaptureConsent === true ? "help" : "help-capture-checkbox",
+  ).focus();
+}
+let panelExpanded = window.self === window.top;
 window.addEventListener("message", (event) => {
   if (event.source !== window.parent) return;
+  if (typeof event.data?.panelExpanded === "boolean") {
+    panelExpanded = event.data.panelExpanded;
+    if (panelExpanded && !document.hidden) {
+      if (!busy) void run({ type: "state" });
+      void readCapture().catch(() => {});
+    }
+  }
   if (event.data?.closeModal === true) closeAllModals();
   if (event.data?.closeHelp === true) setHelpExpanded(false);
-  if (
-    event.data?.showHelp === true &&
-    !element("onsite").hidden &&
-    !element("connected").hidden
-  ) {
-    closeAllModals();
-    if (helpCaptureConsent !== true && !activeHelpId) setHelpExpanded(true);
-    element("onsite").scrollIntoView({ block: "nearest" });
-    element(
-      helpCaptureConsent === true ? "help" : "help-capture-checkbox",
-    ).focus();
+  if (event.data?.focusHelp === true) focusHelpControl();
+  if (event.data?.showHelp === true) {
+    if (!element("onsite").hidden && !element("connected").hidden) {
+      closeDialogs();
+      setHelpExpanded(helpCaptureConsent !== true && !activeHelpId);
+      focusHelpControl();
+    } else {
+      setHelpExpanded(false);
+    }
   }
 });
 
@@ -250,7 +284,40 @@ function updateJoinMode() {
 }
 for (const option of document.querySelectorAll('input[name="mode"]'))
   option.addEventListener("change", updateJoinMode);
+function clearEditorLaunch() {
+  pendingEditorLaunch = undefined;
+  element("editor-open").hidden = true;
+}
+
+function openEditorUri() {
+  if (!pendingEditorLaunch || pendingEditorLaunch.expiresAt <= Date.now()) {
+    clearEditorLaunch();
+    showMessage("VS Code 연동 티켓이 만료되었습니다. 다시 연결하세요.");
+    return;
+  }
+  const editorLink = document.createElement("a");
+  editorLink.href = pendingEditorLaunch.uri;
+  editorLink.rel = "noreferrer";
+  document.body.append(editorLink);
+  editorLink.click();
+  editorLink.remove();
+}
+
+element("editor-open").onclick = openEditorUri;
+
 function render(data) {
+  renderView(data);
+  resetScrollForView(data);
+}
+
+function renderView(data) {
+  if (
+    !data.connected ||
+    data.role === "instructor" ||
+    data.state?.editorConnected ||
+    (pendingEditorLaunch && pendingEditorLaunch.expiresAt <= Date.now())
+  )
+    clearEditorLaunch();
   const instructor = data.connected && data.role === "instructor";
   if (window.parent !== window) {
     window.parent.postMessage(
@@ -266,6 +333,7 @@ function render(data) {
           ),
           active: Boolean(data.state?.activeHelpRequestId),
           requestId: data.state?.activeHelpRequestId,
+          serverUrl,
           captureAllowed: data.helpCaptureConsent === true,
         },
       },
@@ -274,7 +342,7 @@ function render(data) {
   }
   element("instructor").hidden = !instructor;
   if (instructor) {
-    // 강사는 좌석·설문·수강생 기능 없이 읽기 전용 화면만 사용
+    // 강사 연결에서는 수강생 전용 좌석 및 설문 제출 기능을 숨긴다.
     connected = false;
     helpCaptureConsent = undefined;
     element("help-capture-checkbox").checked = false;
@@ -287,22 +355,21 @@ function render(data) {
     const live = data.instructorStatus === "connected";
     setText(element("connection"), live ? "강사" : "강사 · 확인 중");
     setAttribute(element("connection"), "data-connected", String(live));
-    setText(
-      element("instructor-status"),
-      data.permissionRequired
-        ? "서버 접근 권한을 다시 허용해 주세요."
-        : live
-          ? "웹페이지 우측 하단에 실시간 수업 신호가 표시됩니다."
-          : data.instructorStatus === "fallback"
-            ? "HTTP 조회 중"
-            : "서버 연결 확인 중",
-    );
+    if (!disposeInstructorPanel)
+      disposeInstructorPanel = mountInstructorPanel(
+        document,
+        window,
+        element("instructor"),
+        send,
+      );
     element("editor-consent").hidden = true;
     clearCapture();
     closeAllModals();
     renderQuestions.reset();
     return;
   }
+  disposeInstructorPanel?.();
+  disposeInstructorPanel = undefined;
   surveyState = {
     surveyAvailable: Boolean(data.surveyAvailable),
     surveyCompleted: Boolean(data.surveyCompleted),
@@ -343,6 +410,8 @@ function render(data) {
   element("survey-panel").hidden = !showSurveyPanel;
   element("pre-survey-open").hidden = !data.surveyAvailable;
   element("post-survey-open").hidden = !data.postSurveyAvailable;
+  // 추가 자료는 강의 후 설문조사를 제출한 수강생에게만 제공한다.
+  element("handout-open").hidden = !data.postSurveyCompleted;
   setText(
     element("pre-survey-open"),
     data.surveyCompleted
@@ -525,11 +594,13 @@ async function run(message, onSuccess) {
   if (isBackgroundRefresh) refreshInProgress = true;
   else {
     busy = true;
+    if (["disconnect", "editor-ticket"].includes(message.type))
+      clearEditorLaunch();
     actionRevision += 1;
   }
   const requestRevision = actionRevision;
   try {
-    const response = await chrome.runtime.sendMessage(message);
+    const response = await send(message);
     if (isBackgroundRefresh && requestRevision !== actionRevision) return;
     if (!response.ok) {
       if (response.disconnected) render({ connected: false });
@@ -545,13 +616,13 @@ async function run(message, onSuccess) {
     if (message.type === "editor-ticket" && response.result.editorUri) {
       if (response.result.editorExpiresAt <= Date.now())
         throw Error("VS Code 연동 티켓이 만료되었습니다. 다시 연결하세요.");
-      // 현재 확장 화면에서 외부 프로토콜을 실행하며 별도 탭을 생성하지 않는다.
-      const editorLink = document.createElement("a");
-      editorLink.href = response.result.editorUri;
-      editorLink.rel = "noreferrer";
-      document.body.append(editorLink);
-      editorLink.click();
-      editorLink.remove();
+      // 브라우저가 비동기 외부 프로토콜 실행을 차단하면 직접 클릭으로 다시 실행할 수 있다.
+      pendingEditorLaunch = {
+        uri: response.result.editorUri,
+        expiresAt: response.result.editorExpiresAt,
+      };
+      element("editor-open").hidden = false;
+      openEditorUri();
     }
     onSuccess?.(response.result);
   } catch (error) {
@@ -565,14 +636,13 @@ async function run(message, onSuccess) {
     if (!isBackgroundRefresh) syncDisabledControls();
   }
 }
-async function authorize(serverUrl) {
-  if (!(await chrome.permissions.request(hostPermission(serverUrl))))
-    throw Error("서버 접근 권한이 필요합니다.");
+async function authorize() {
+  await authorizeStudentServer(chrome.permissions, environment);
 }
 element("restore-permission").onclick = async () => {
   if (busy) return;
   try {
-    await authorize(STUDENT_SERVER_URL);
+    await authorize();
     await run({ type: "permission-restored" });
   } catch (error) {
     showMessage(error.message);
@@ -581,8 +651,7 @@ element("restore-permission").onclick = async () => {
 element("connect").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const serverUrl = STUDENT_SERVER_URL;
-    await authorize(serverUrl);
+    await authorize();
     await run(
       {
         type: "connect",
@@ -602,7 +671,7 @@ element("cancel-registration").onclick = async () => {
   try {
     const code = element("code").value;
     if (!code) throw Error("접속 코드를 입력해 주세요.");
-    await authorize(STUDENT_SERVER_URL);
+    await authorize();
     await run({ type: "cancel-registration", code }, () => {
       element("code").value = "";
     });
@@ -667,6 +736,7 @@ element("post-survey-open").onclick = () => {
   if (surveyState.postSurveyCompleted) return;
   run({ type: "post-survey-open" });
 };
+element("handout-open").onclick = () => run({ type: "handout-open" });
 element("survey-skip").onclick = () => void run({ type: "survey-skip" });
 element("survey-next").onclick = () => void finishPreSurvey();
 element("help").onclick = () => {
@@ -773,7 +843,7 @@ async function removeQuestionCapture() {
   if (busy || captureInProgress) return;
   captureInProgress = true;
   try {
-    const response = await chrome.runtime.sendMessage({
+    const response = await send({
       type: "remove-capture",
     });
     if (!response.ok) throw Error(response.error);
@@ -795,7 +865,7 @@ async function attachQuestionCapture() {
       !(await chrome.permissions.request({ origins: ["<all_urls>"] }))
     )
       throw Error("화면 캡처 권한이 필요합니다.");
-    const response = await chrome.runtime.sendMessage({ type: "capture" });
+    const response = await send({ type: "capture" });
     if (!response.ok || !response.result.image)
       throw Error(response.error || "화면 캡처 실패");
     showCapture(response.result.image);
@@ -838,23 +908,37 @@ async function readCapture() {
   if (!connected || busy || captureInProgress) return;
   captureInProgress = true;
   try {
-    const response = await chrome.runtime.sendMessage({ type: "read-capture" });
+    const response = await send({ type: "read-capture" });
     if (!connected) return;
     if (response?.ok) showCapture(response.result.image);
   } finally {
     captureInProgress = false;
   }
 }
-setInterval(() => {
-  if (!document.hidden) void readCapture().catch(() => {});
+const captureIntervalId = setInterval(() => {
+  if (!document.hidden && panelExpanded) void readCapture().catch(() => {});
 }, 1000);
 updateJoinMode();
 void run({ type: "state" });
-setInterval(() => {
-  if (!document.hidden && !busy) void run({ type: "state" });
+const stateIntervalId = setInterval(() => {
+  if (connected && !document.hidden && panelExpanded && !busy)
+    void run({ type: "state" });
 }, 4000);
+window.addEventListener("pagehide", () => {
+  clearInterval(captureIntervalId);
+  clearInterval(stateIntervalId);
+});
 
 // 탭 이동 후 다른 플로팅 화면에서 변경된 연결 상태도 다시 조회한다.
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !busy) void run({ type: "state" });
+});
+
+// 실시간 설문 완료 또는 서버 상태 변경(wake) 이벤트를 받으면 팝업 상태를 즉시 갱신한다.
+chrome.runtime.onMessage?.addListener((message) => {
+  if (
+    (message?.type === "survey-updated" || message?.type === "state-updated") &&
+    !busy
+  )
+    void run({ type: "state" });
 });

@@ -78,6 +78,7 @@ export function createAgentToolBroker({
             ),
           duration,
         );
+        job.timer.unref?.();
         signal?.addEventListener("abort", job.abort, { once: true });
         onPending(student);
       });

@@ -1,3 +1,7 @@
+import {
+  verifyEvidence,
+  buildVerificationEvidence,
+} from "../../test-support/evidenceAssertions.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -5,8 +9,6 @@ import { createErrorAnalyzer } from "../../src/services/errorAnalysis.js";
 import {
   createEvidenceContext,
   registerEvidence,
-  verifyEvidence,
-  buildVerificationEvidence,
   buildVerificationSupplement,
 } from "../../src/services/analysisEvidence.js";
 
@@ -48,8 +50,7 @@ async function runCandidate({
   toolName = "get_workspace_info",
   toolData = { trusted: true, folders: [{ name: "UNCITED_FOLDER" }] },
 } = {}) {
-  const requests = [],
-    responses = [];
+  const requests = [];
   let toolInvocations = 0;
   const analyzer = createErrorAnalyzer({
     modelPreflight: async ({ analysisModel, verificationModel }) => ({
@@ -90,22 +91,21 @@ async function runCandidate({
       toolInvocations++;
       return { ok: true, data: toolData };
     },
-    journal: {
-      request: async () => {},
-      response: async (entry) => responses.push(entry),
-    },
   });
-  return { result, requests, responses, toolInvocations };
+  return { result, requests, toolInvocations };
 }
 
 test("semantic rejection preserves the original candidate with a rejection status", async () => {
-  const { result, requests, responses, toolInvocations } = await runCandidate({
+  const { result, requests, toolInvocations } = await runCandidate({
     verdict: { supported: false },
   });
   assert.equal(result.errorType, candidate.errorType);
   assert.equal(result.estimatedCause, candidate.estimatedCause);
   assert.equal(result.solution, candidate.solution);
-  assert.equal(result.reasoning, "검증 모델이 해당 분석 결과를 승인하지 않았습니다.");
+  assert.equal(
+    result.reasoning,
+    "검증 모델이 해당 분석 결과를 승인하지 않았습니다.",
+  );
   assert.equal(requests.length, 3);
   assert.equal(toolInvocations, 1);
   const verification = requests.at(-1);
@@ -118,11 +118,7 @@ test("semantic rejection preserves the original candidate with a rejection statu
   assert.equal(input.solution, candidate.solution);
   assert.match(JSON.stringify(input.additionalObservations), /UNCITED_SOURCE/);
   assert.match(JSON.stringify(input.additionalObservations), /UNCITED_FOLDER/);
-  assert.equal(responses[1].validationStatus, "pending_semantic_verification");
-  assert.equal(responses[1].response, null);
-  assert.equal(responses[2].validationStatus, "semantic_rejected");
-  assert.equal(responses[2].stage, "verification");
-  assert.deepEqual(responses[2].response, result);
+  assert.equal(result.validationStatus, "semantic_rejected");
 });
 
 test("only an affirmative, complete verifier verdict publishes the original candidate", async () => {
@@ -132,15 +128,14 @@ test("only an affirmative, complete verifier verdict publishes the original cand
     estimatedCause: "정의되지 않은 변수 x 참조",
     solution: "변수 x를 먼저 정의한 뒤 다시 실행하세요.",
   };
-  const { result, responses } = await runCandidate({
+  const { result } = await runCandidate({
     estimate,
     verdict: { supported: true },
   });
   assert.equal(result.errorType, estimate.errorType);
   assert.equal(result.estimatedCause, estimate.estimatedCause);
   assert.equal(result.solution, estimate.solution);
-  assert.equal(responses.at(-1).validationStatus, "verified");
-  assert.deepEqual(responses.at(-1).response, result);
+  assert.equal(result.validationStatus, "verified");
 });
 
 test("malformed, truncated, filtered, unexpected-tool and ambiguous verifications fail closed", async () => {
@@ -158,13 +153,12 @@ test("malformed, truncated, filtered, unexpected-tool and ambiguous verification
     () => new Response("unavailable", { status: 404 }),
   ];
   for (const verdict of verdicts) {
-    const { result, toolInvocations, responses } = await runCandidate({
+    const { result, toolInvocations } = await runCandidate({
       verdict,
     });
     assert.equal(result.estimatedCause, null);
     assert.equal(toolInvocations, 1);
-    assert.notEqual(responses.at(-1).validationStatus, "verified");
-    assert.ok(responses.every((entry) => !entry.response?.estimatedCause));
+    assert.notEqual(result.validationStatus, "verified");
   }
 });
 
@@ -179,7 +173,6 @@ test("analysis without any error anchor is rejected locally before verification"
     sources: [{ file: "main.py", content: "print(1)", startLine: 1 }],
   };
   const requests = [];
-  const responses = [];
   const analyzer = createErrorAnalyzer({
     modelPreflight: async ({ analysisModel, verificationModel }) => ({
       analysis: [analysisModel],
@@ -210,16 +203,10 @@ test("analysis without any error anchor is rejected locally before verification"
   const result = await analyzer.analyze(emptySnapshot, {
     eventSnapshot: emptySnapshot,
     invokeTool: async () => ({ ok: true, data: { trusted: true } }),
-    journal: {
-      request: async () => {},
-      response: async (entry) => responses.push(entry),
-    },
   });
   assert.equal(requests.length, 2);
-  assert.equal(responses.at(-1).validationStatus, "evidence_rejected");
   assert.equal(result.estimatedCause, null);
-  assert.equal(responses.at(-1).response.estimatedCause, null);
-  assert.equal(responses.at(-1).response.validationStatus, "evidence_rejected");
+  assert.equal(result.validationStatus, "evidence_rejected");
 });
 
 test("terminal error summaries cannot anchor an error but real failure lines still can", () => {
@@ -385,7 +372,10 @@ test("verification preserves event timing, collection and source limitations fro
         );
         assert.equal(input.eventTiming.observation, "later_snapshot");
         assert.equal(input.eventTiming.expectedEventAt, expectedEventAt);
-        assert.equal(input.eventTiming.snapshotCapturedAt, laterSnapshot.capturedAt);
+        assert.equal(
+          input.eventTiming.snapshotCapturedAt,
+          laterSnapshot.capturedAt,
+        );
         return completion({ content: '{"supported":false}' });
       }
       if (requests.length === 1)
@@ -497,46 +487,13 @@ test("semantic verifier receives the status and identity of the exact matching o
   const verification = requests.at(-1);
   const payload = JSON.parse(verification.messages[1].content);
   assert.doesNotMatch(JSON.stringify(verification), /OMIT_ME/);
-  assert.match(JSON.stringify(payload.additionalObservations), /third.extension/);
+  assert.match(
+    JSON.stringify(payload.additionalObservations),
+    /third.extension/,
+  );
   assert.equal(result.validationStatus, "semantic_rejected");
   assert.equal(result.estimatedCause, estimate.estimatedCause);
   assert.equal(result.solution, estimate.solution);
-});
-
-test("identical values retain every matching record without merging distinct fields", () => {
-  const registry = Object.create(null);
-  const context = createEvidenceContext(snapshot);
-  registerEvidence(registry, "S1", "snapshot", snapshot, context);
-  registerEvidence(
-    registry,
-    "T1",
-    "get_extension_info",
-    {
-      items: [
-        { id: "first.extension", version: "1.0", active: false },
-        { id: "second.extension", version: "2.0", active: false },
-        { id: "third.extension", version: "2.0", active: true },
-      ],
-    },
-    context,
-  );
-  const references = verifyEvidence(
-    [
-      { id: "S1", quote: "NameError: x is not defined" },
-      { id: "T1", quote: '"active":false' },
-      { id: "T1", quote: "second.extension" },
-    ],
-    registry,
-  );
-  const [, status, identity] = buildVerificationEvidence(references, registry);
-  assert.equal(status.recordMatchCount, 1);
-  assert.equal(status.recordMatchesLimited, false);
-  assert.deepEqual(
-    status.recordMatches.map((match) => match.fields.id),
-    ["second.extension"],
-  );
-  assert.equal(status.recordMatches[0].index, identity.recordMatches[0].index);
-  assert.equal(identity.recordMatches[0].fields.version, "2.0");
 });
 
 test("current schema passes repeated object observations to semantic verification", async () => {
@@ -556,46 +513,6 @@ test("current schema passes repeated object observations to semantic verificatio
   assert.equal(requests.length, 3);
   assert.equal(result.validationStatus, "semantic_rejected");
   assert.equal(result.estimatedCause, candidate.estimatedCause);
-});
-
-test("record context is bounded, allowlisted and indicates redaction and truncation", () => {
-  const registry = Object.create(null);
-  const context = createEvidenceContext(snapshot);
-  registerEvidence(registry, "S1", "snapshot", snapshot, context);
-  registerEvidence(
-    registry,
-    "T1",
-    "get_open_documents",
-    {
-      documents: [
-        {
-          file: "main.py",
-          language: "python",
-          dirty: false,
-          lines: 12,
-          privateField: "OMIT_ME",
-        },
-        {
-          file: "other.py",
-          language: "[REDACTED]" + "x".repeat(1200),
-          dirty: true,
-          lines: 15,
-        },
-      ],
-    },
-    context,
-  );
-  const references = verifyEvidence(
-    [{ id: "S1", quote: "NameError: x is not defined" }, { id: "T1", quote: '"dirty":true' }],
-    registry,
-  );
-  const [, evidence] = buildVerificationEvidence(references, registry);
-  assert.equal(evidence.recordMatches[0].fields.file, "other.py");
-  assert.equal(evidence.recordMatches[0].fields.language.length, 1000);
-  assert.equal(evidence.recordMatches[0].limited, true);
-  assert.equal(evidence.contextLimited, true);
-  assert.equal(evidence.redactionMarkerObserved, true);
-  assert.doesNotMatch(JSON.stringify(evidence), /OMIT_ME|main.py/);
 });
 
 test("independent verification sees uncited mid-execution recovery and later conflicting source", async () => {
@@ -761,9 +678,10 @@ test("configuration evidence refuses legacy or wrong-file scope", async () => {
       toolData: data,
     });
     const verificationInput = JSON.parse(requests.at(-1).messages[1].content);
-    const failedConfig = verificationInput.additionalObservations.observations.find(
-      (item) => item.source === "get_workspace_configuration",
-    );
+    const failedConfig =
+      verificationInput.additionalObservations.observations.find(
+        (item) => item.source === "get_workspace_configuration",
+      );
     assert.equal(failedConfig.status, "unavailable");
     assert.equal(failedConfig.failureReason, "configuration_scope_mismatch");
     assert.equal(result.validationStatus, "semantic_rejected");
@@ -993,7 +911,7 @@ test("notebook source and execution observations preserve page boundaries and un
 });
 
 test("an insufficient model answer cannot publish unverified claims through explanation or additional data", async () => {
-  const { result, requests, responses } = await runCandidate({
+  const { result, requests } = await runCandidate({
     estimate: {
       errorType: "unknown",
       estimatedCause: null,
@@ -1006,12 +924,13 @@ test("an insufficient model answer cannot publish unverified claims through expl
   assert.equal(result.estimatedCause, null);
   assert.deepEqual(result.evidence, []);
   assert.doesNotMatch(JSON.stringify(result), /GPU/);
-  assert.equal(result.reasoning, "현재 수강생의 실습 상황을 다시 확인해 주세요.");
+  assert.equal(
+    result.reasoning,
+    "현재 수강생의 실습 상황을 다시 확인해 주세요.",
+  );
   assert.deepEqual(result.additionalData, [
     "오류 재현 조건 및 원인 후보를 구분할 수 있는 추가 실행 결과",
   ]);
-  assert.equal(responses.at(-1).response.estimatedCause, null);
-  assert.equal(responses.at(-1).response.validationStatus, "insufficient");
 });
 
 test("failed tool observations are available to the verifier but cannot support a citation", async () => {

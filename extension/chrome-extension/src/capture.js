@@ -1,4 +1,4 @@
-export const MAX_CAPTURE_LENGTH = 1_500_000;
+const MAX_CAPTURE_LENGTH = 1_500_000;
 
 // 화면 선택 창을 열지 않고 현재 Chrome 창의 활성 탭만 캡처한다.
 export async function captureActiveTab(sender, chromeApi = chrome) {
@@ -35,9 +35,11 @@ export async function captureActiveTab(sender, chromeApi = chrome) {
         quality: 0.7,
       });
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      let binary = "";
-      for (const byte of bytes) binary += String.fromCharCode(byte);
-      image = "data:image/jpeg;base64," + btoa(binary);
+      const chunks = [];
+      for (let i = 0; i < bytes.length; i += 8192) {
+        chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+      }
+      image = "data:image/jpeg;base64," + btoa(chunks.join(""));
       if (image.length <= MAX_CAPTURE_LENGTH) return image;
     }
     throw Error("캡처 이미지가 너무 큽니다.");

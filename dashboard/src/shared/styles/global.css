@@ -113,7 +113,6 @@ dialog {
 /* 실시간 갱신 수치의 가로 흔들림을 방지한다. */
 .lct-stat strong,
 .lct-help-stat strong,
-.lct-badge,
 .lct-log-table time {
   font-variant-numeric: tabular-nums;
 }

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>화면 공유 | Application Name</title>
+    <title>화면 공유 | Lecture Control Tower</title>
     <style>
       :root {
         color-scheme: light;
@@ -445,6 +445,8 @@
                 peer.connection.close();
                 peers.delete(id);
               }
+            const batchedAnswers = [];
+            const batchedCandidateUpdates = [];
             const connectViewer = async (viewer) => {
               let peer = peers.get(viewer.viewerId);
               if (peer?.offerSdp !== viewer.offer.sdp) {
@@ -476,16 +478,30 @@
                 peers.set(viewer.viewerId, peer);
                 try {
                   await connection.setRemoteDescription(viewer.offer);
+                  if (finished) {
+                    connection.close();
+                    if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
+                    return;
+                  }
                   for (const track of captureStream.getTracks())
                     connection.addTrack(track, captureStream);
-                  await connection.setLocalDescription(
-                    await connection.createAnswer(),
-                  );
+                  const answer = await connection.createAnswer();
+                  if (finished) {
+                    connection.close();
+                    if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
+                    return;
+                  }
+                  await connection.setLocalDescription(answer);
                   if (!peer.trickle) await gather(connection);
+                  if (finished) {
+                    connection.close();
+                    if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
+                    return;
+                  }
                   peer.answer = connection.localDescription?.toJSON();
                 } catch (error) {
                   connection.close();
-                  peers.delete(viewer.viewerId);
+                  if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
                   return;
                 }
               }
@@ -505,16 +521,13 @@
                   peer.appliedIceComplete = true;
                 }
               }
-              if (!viewer.answered && peer.answer)
-                await call("signal", {
-                  answers: [
-                    {
-                      viewerId: viewer.viewerId,
-                      offerSdp: peer.offerSdp,
-                      answer: peer.answer,
-                    },
-                  ],
+              if (!viewer.answered && peer.answer) {
+                batchedAnswers.push({
+                  viewerId: viewer.viewerId,
+                  offerSdp: peer.offerSdp,
+                  answer: peer.answer,
                 });
+              }
               if (
                 peer.trickle &&
                 (peer.localCandidates.length > peer.sentCandidates ||
@@ -524,18 +537,15 @@
                   peer.sentCandidates,
                 );
                 const iceComplete = peer.localIceComplete;
-                await call("signal", {
-                  candidateUpdates: [
-                    {
-                      viewerId: viewer.viewerId,
-                      offerSdp: peer.offerSdp,
-                      candidates,
-                      iceComplete,
-                    },
-                  ],
+                batchedCandidateUpdates.push({
+                  peer,
+                  payload: {
+                    viewerId: viewer.viewerId,
+                    offerSdp: peer.offerSdp,
+                    candidates,
+                    iceComplete,
+                  },
                 });
-                peer.sentCandidates += candidates.length;
-                if (iceComplete) peer.sentIceComplete = true;
               }
             };
             // 한 조교의 ICE 수집 지연이 다른 조교의 연결을 막지 않도록 제한적으로 병렬 처리한다.
@@ -544,13 +554,26 @@
               index < viewers.length && !finished;
               index += 4
             ) {
-              const results = await Promise.allSettled(
+              await Promise.allSettled(
                 viewers.slice(index, index + 4).map(connectViewer),
               );
-              const failed = results.find(
-                (result) => result.status === "rejected",
-              );
-              if (failed) throw failed.reason;
+            }
+            if (
+              !finished &&
+              (batchedAnswers.length > 0 || batchedCandidateUpdates.length > 0)
+            ) {
+              const signalPayload = {};
+              if (batchedAnswers.length > 0)
+                signalPayload.answers = batchedAnswers;
+              if (batchedCandidateUpdates.length > 0)
+                signalPayload.candidateUpdates = batchedCandidateUpdates.map(
+                  (item) => item.payload,
+                );
+              await call("signal", signalPayload);
+              for (const { peer, payload } of batchedCandidateUpdates) {
+                peer.sentCandidates += payload.candidates.length;
+                if (payload.iceComplete) peer.sentIceComplete = true;
+              }
             }
             const connections = [...peers.values()].map(
               (peer) => peer.connection.connectionState,

@@ -484,11 +484,3 @@ export function completeWorkFiles(
   }
   return next;
 }
-
-export function completeWorkFile(
-  cache: WorkFileCache,
-  request: WorkFileEntry,
-  result: WorkFileCompletion["result"],
-): WorkFileCache {
-  return completeWorkFiles(cache, [{ request, result }]);
-}

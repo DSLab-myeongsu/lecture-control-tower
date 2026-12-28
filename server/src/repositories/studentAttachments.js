@@ -114,7 +114,11 @@ export function createAttachments({
     const filePath = resolveAttachmentFile(targetRunDirectory, relativePath);
     if (!filePath) return null;
     if (!existsSync(filePath)) {
-      const buffer = Buffer.from(image.slice(JPEG_PREFIX.length), "base64");
+      const buffer =
+        validatedCache?.image === image
+          ? validatedCache.buffer
+          : Buffer.from(image.slice(JPEG_PREFIX.length), "base64");
+      if (validatedCache?.image === image) validatedCache = null;
       writeAtomicFile(filePath, buffer);
     }
     return relativePath;
@@ -148,20 +152,25 @@ export function createAttachments({
     return null;
   }
 
+  let validatedCache = null;
+
   return {
     validate(image) {
       if (!image) return null;
       if (
         typeof image !== "string" ||
         image.length > MAX_BASE64_LENGTH ||
-        !/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/.test(image) ||
-        !Buffer.from(image.slice(JPEG_PREFIX.length), "base64")
-          .subarray(-2)
-          .equals(Buffer.from([255, 217]))
+        !/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/.test(image)
       )
         return "3MB 이하의 JPEG 화면만 첨부할 수 있어요.";
-      if (volatileBytes + image.length > maxMemoryBytes)
+      const decoded = Buffer.from(image.slice(JPEG_PREFIX.length), "base64");
+      if (!decoded.subarray(-2).equals(Buffer.from([255, 217])))
+        return "3MB 이하의 JPEG 화면만 첨부할 수 있어요.";
+      if (volatileBytes + image.length > maxMemoryBytes) {
+        validatedCache = null;
         return "화면 저장 공간이 부족해요. 화면을 제외하고 보내 주세요.";
+      }
+      validatedCache = { image, buffer: decoded };
       return null;
     },
     save(
@@ -268,6 +277,7 @@ export function createAttachments({
     },
     remove,
     clear() {
+      validatedCache = null;
       for (const id of [...images.keys()]) remove(id);
     },
     // 운영 모니터링·테스트용 메모리 사용량 확인

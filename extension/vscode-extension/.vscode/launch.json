@@ -2,11 +2,13 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "LCT: Ctrl+F5 수강생 테스트",
+      "name": "LCT: 개발 확장 디버깅",
       "type": "extensionHost",
       "request": "launch",
       "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
-      "runtimeExecutable": "${execPath}"
+      "runtimeExecutable": "${execPath}",
+      "outFiles": ["${workspaceFolder}/dist/extension/**/*.js"],
+      "preLaunchTask": "LCT: 개발 확장 컴파일"
     }
   ]
 }

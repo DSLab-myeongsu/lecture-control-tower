@@ -279,22 +279,6 @@ export function getExpandedGridSize(
   );
 }
 
-export function getAddedLinePositions(
-  axis: "row" | "column",
-  gridRows: number,
-  gridColumns: number,
-): GridPosition[] {
-  return axis === "row"
-    ? Array.from({ length: gridColumns - 1 }, (_, column) => ({
-        row: gridRows - 1,
-        column,
-      }))
-    : Array.from({ length: gridRows - 1 }, (_, row) => ({
-        row,
-        column: gridColumns - 1,
-      }));
-}
-
 /** 선택한 좌석 유형의 실제 배치 끝에만 행·열을 추가한다. */
 export function getAreaExpansionPositions(
   seats: readonly SeatPosition[],

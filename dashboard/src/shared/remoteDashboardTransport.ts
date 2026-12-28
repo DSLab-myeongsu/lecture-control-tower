@@ -5,25 +5,43 @@ type PollResponse = {
   reset: boolean;
   events: DashboardEvent[];
 };
-type ScreenFrame = { seatId: string; version: string; frame: string | null };
+type ScreenFrame = {
+  seatId: string;
+  version: string;
+  frame: string | null;
+  frameBlob?: Blob | null;
+};
 
 type PollCallbacks = {
   onEvents: (response: PollResponse) => void;
   onDisconnect: () => void;
 };
 
-const REQUEST_TIMEOUT_MS = 10_000;
+import { DASHBOARD_READ_TIMEOUT_MS } from "./dashboardReadTimeout.ts";
+
+const REQUEST_TIMEOUT_MS = DASHBOARD_READ_TIMEOUT_MS;
 const MAX_POLL_RETRY_MS = 30_000;
+
+export function parseRetryAfterMs(value: string | null) {
+  if (value == null) return 0;
+  const seconds = Number(value);
+  return (
+    Math.max(
+      0,
+      Number.isFinite(seconds)
+        ? seconds * 1000
+        : Date.parse(value) - Date.now(),
+    ) || 0
+  );
+}
 
 export function retryInterval(
   baseMs: number,
   failures: number,
   random = Math.random,
+  maxMs = MAX_POLL_RETRY_MS,
 ) {
-  const maximum = Math.min(
-    MAX_POLL_RETRY_MS,
-    baseMs * 2 ** Math.min(failures, 10),
-  );
+  const maximum = Math.min(maxMs, baseMs * 2 ** Math.min(failures, 10));
   return maximum * (0.75 + random() * 0.25);
 }
 
@@ -31,10 +49,12 @@ function pollRequest(
   path: string,
   params: URLSearchParams,
   signal: AbortSignal,
+  headers?: HeadersInit,
 ) {
   return fetch(`${path}?${params}`, {
     cache: "no-store",
     redirect: "error",
+    ...(headers ? { headers } : {}),
     signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
   });
 }
@@ -94,6 +114,23 @@ export function startDashboardSnapshotSync({
     onEvents(result);
   }, onDisconnect);
 }
+export async function decodeScreenFrameResponse(
+  seatId: string,
+  response: Response,
+  signal?: AbortSignal,
+): Promise<ScreenFrame | null> {
+  const contentType = response.headers?.get("content-type") ?? "";
+  if (contentType.toLowerCase().startsWith("image/jpeg")) {
+    const nextVersion = response.headers?.get("x-lct-frame-version") ?? "";
+    const frameBlob = await response.blob();
+    if (signal?.aborted) return null;
+    return { seatId, version: nextVersion, frame: null, frameBlob };
+  }
+  const frame: ScreenFrame = await response.json();
+  if (signal?.aborted) return null;
+  return frame;
+}
+
 export function startScreenSnapshotSync(
   seatId: string,
   onFrame: (frame: ScreenFrame) => void,
@@ -107,13 +144,14 @@ export function startScreenSnapshotSync(
       "/api/dashboard/screen-frame",
       params,
       signal,
+      { Accept: "image/jpeg, application/json" },
     );
     if (response.status === 204) return;
     if (!response.ok) throw Error("Screen frame failed");
-    const frame: ScreenFrame = await response.json();
-    if (signal.aborted) return;
-    version = frame.version;
-    onFrame(frame);
+    const decoded = await decodeScreenFrameResponse(seatId, response, signal);
+    if (!decoded) return;
+    version = decoded.version;
+    onFrame(decoded);
   }, onDisconnect);
   sync.refresh();
   return sync;

@@ -272,3 +272,80 @@ test("editor reconnect waits for server heartbeat confirmation before resuming u
   assert.equal(session.reconnecting, false);
   assert.equal(flushes, 1);
 });
+
+test("heartbeat falls back to HTTP with the same request ID when realtime socket drops mid-flight", async () => {
+  const { readFileSync } = require("node:fs");
+  const { join } = require("node:path");
+  const { runInNewContext } = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  let realtimePacket;
+  let httpPacket;
+  let terminated = false;
+  class FakeSocket extends EventEmitter {
+    readyState = 1;
+    send(payload, callback) {
+      const request = JSON.parse(payload);
+      realtimePacket = request.packet;
+      callback();
+      // 응답 전 소켓이 끊어지는 장애 상황을 재현한다.
+      this.readyState = 3;
+      this.emit("close");
+    }
+    terminate() {
+      terminated = true;
+    }
+  }
+  const socket = new FakeSocket();
+  const session = {
+    serverUrl: "https://lecture.example",
+    sessionToken: "token",
+    seatId: "seat-1",
+    clientId: "client",
+    runId: "run",
+    ready: true,
+    realtimeSocket: socket,
+    realtimeRpc: true,
+  };
+  const module = { exports: {} };
+  runInNewContext(
+    readFileSync(join(__dirname, "../../src/extension.js"), "utf8") +
+      "\nmodule.exports.sendRequest = sendRequest;",
+    {
+      module,
+      URL,
+      Buffer,
+      setTimeout,
+      clearTimeout,
+      require(name) {
+        if (name === "vscode") return {};
+        if (name === "./network/httpClient") {
+          return {
+            requestJson: async (url, options) => {
+              assert.equal(
+                url,
+                "https://lecture.example/api/student/heartbeat",
+              );
+              httpPacket = JSON.parse(options.body);
+              return {
+                ok: true,
+                status: 200,
+                json: async () => ({ ok: true }),
+              };
+            },
+          };
+        }
+        if (name.startsWith("./network/"))
+          return require("../../src/" + name.slice(2));
+        return require(name);
+      },
+    },
+  );
+  const result = await module.exports.sendRequest(session, "heartbeat");
+  assert.equal(result.ok, true);
+  assert.deepEqual(httpPacket, realtimePacket);
+  assert.equal(terminated, true);
+  assert.equal(session.realtimeSocket, null);
+  assert.equal(session.realtimeRpc, false);
+  assert.equal(session.realtimeFailures, 1);
+  assert.ok(session.realtimeRetryAt > Date.now());
+});

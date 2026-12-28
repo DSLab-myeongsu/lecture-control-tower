@@ -57,7 +57,7 @@ function normalizeLog({
     source: EVENT_SOURCES[type] ?? "connection",
     occurredAt,
     seatId,
-    seatNumber: seatNumber ?? Number(seatId.slice(5)),
+    seatNumber: seatNumber ?? Number(String(seatId ?? "").match(/(\d+)$/)?.[1]),
     detail,
     ...rest,
   };
@@ -99,8 +99,16 @@ export function createActivityLogStore(
   const runRoot = journalRunRoot(filePath);
   const runDirectory = runRoot && join(runRoot, storageKey, id);
   const journalPath = runDirectory && join(runDirectory, "activity.jsonl");
-  const logs = [];
+  const MAX_IN_MEMORY_LOGS = 50_000;
+  let logs = [];
+  let logHead = 0;
   const recordedIds = new Set();
+  const compactLogs = () => {
+    if (logHead > 0) {
+      logs = logs.slice(logHead);
+      logHead = 0;
+    }
+  };
   const pendingWrites = new Map();
   const pendingPath = (directory, entryId) =>
     join(
@@ -110,10 +118,17 @@ export function createActivityLogStore(
     );
   const historicalCache = new Map();
   const sessionMetadataCache = new Map();
+  let listRunsCacheKey = null;
+  let listRunsCache = null;
   const occurredAtMsCache = new WeakMap();
   let sortedCurrent = null;
-  let filterCache = null;
+  const MAX_FILTER_CACHE_ENTRIES = 16;
+  let filterCacheSource = null;
+  const filterCache = new Map();
   let directoryEnsured = false;
+  let lastFlushErrorAt = 0;
+  let flushRetryDelayMs = 1_000;
+  let nextFlushAttemptAt = 0;
 
   function occurredAtMs(log) {
     let timestamp = occurredAtMsCache.get(log);
@@ -161,7 +176,19 @@ export function createActivityLogStore(
     directoryEnsured = true;
   }
 
-  function flushPending() {
+  function reportFlushError(error) {
+    const now = Date.now();
+    if (now - lastFlushErrorAt >= 30_000) {
+      lastFlushErrorAt = now;
+      onWriteError(error);
+    }
+    nextFlushAttemptAt = now + flushRetryDelayMs;
+    flushRetryDelayMs = Math.min(30_000, flushRetryDelayMs * 2);
+  }
+
+  function flushPending({ force = false } = {}) {
+    if (!pendingWrites.size) return;
+    if (!force && Date.now() < nextFlushAttemptAt) return;
     for (const [entryId, pending] of pendingWrites) {
       try {
         ensureRunDirectory();
@@ -171,14 +198,8 @@ export function createActivityLogStore(
           pending.persisted = true;
         }
         if (pending.overwrite) {
-          const existing = readJsonRecords(journalPath);
-          const index = existing.findIndex((item) => item.id === entryId);
-          if (index !== -1) {
-            existing[index] = pending.log;
-            writeJsonRecords(journalPath, existing);
-          } else {
-            appendJsonRecord(journalPath, pending.log);
-          }
+          // 조회 시 deduplicateLogs()가 ID별 최신 레코드를 유지하므로 append-only로 기록한다.
+          appendJsonRecord(journalPath, pending.log);
           pending.attempted = true;
         } else {
           // 재시도 시에만 파일을 읽어 이미 기록된 ID의 중복 추가를 방지한다.
@@ -192,10 +213,13 @@ export function createActivityLogStore(
         }
         rmSync(path, { force: true });
         pendingWrites.delete(entryId);
+        flushRetryDelayMs = 1_000;
+        nextFlushAttemptAt = 0;
+        lastFlushErrorAt = 0;
       } catch (error) {
         directoryEnsured = false;
-        onWriteError(error);
-        break;
+        reportFlushError(error);
+        if (!force) break;
       }
     }
   }
@@ -254,15 +278,54 @@ export function createActivityLogStore(
     const exists = recordedIds.has(log.id);
     if (exists && !overwrite) return;
     if (exists && overwrite) {
-      const index = logs.findIndex((item) => item.id === log.id);
-      if (index !== -1) logs[index] = log;
-      else logs.push(log);
+      let found = false;
+      for (let i = logHead; i < logs.length; i += 1) {
+        if (logs[i].id === log.id) {
+          logs[i] = log;
+          found = true;
+          break;
+        }
+      }
+      if (!found) logs.push(log);
+      sortedCurrent = null;
     } else {
+      let evictedEntry = false;
       logs.push(log);
       recordedIds.add(log.id);
+      if (logs.length - logHead > MAX_IN_MEMORY_LOGS) {
+        const evicted = logs[logHead];
+        logs[logHead] = undefined;
+        logHead += 1;
+        evictedEntry = true;
+        if (evicted) recordedIds.delete(evicted.id);
+        if (logHead >= 1024 && logHead * 2 >= logs.length) compactLogs();
+      }
+      if (sortedCurrent) {
+        if (
+          !evictedEntry &&
+          (sortedCurrent.length === 0 ||
+            log.occurredAt.localeCompare(sortedCurrent[0].occurredAt) > 0)
+        ) {
+          sortedCurrent.unshift(log);
+        } else {
+          sortedCurrent = null;
+        }
+      }
     }
     if (journalPath) {
-      // 업무 이벤트는 유지하면서 디스크 쓰기 실패는 다음 주기에 재시도한다.
+      // 정상 경로에서는 임시 파일 이중 fsync 없이 저널에 직접 기록하고,
+      // 쓰기 실패 시에만 activity-pending에 영속화해 다음 주기에 재시도한다.
+      if (!pendingWrites.size) {
+        try {
+          ensureRunDirectory();
+          appendJsonRecord(journalPath, log, { flush: false });
+          filterCacheSource = null;
+          filterCache.clear();
+          return;
+        } catch {
+          directoryEnsured = false;
+        }
+      }
       const pending = { log, persisted: false, attempted: false, overwrite };
       pendingWrites.set(log.id, pending);
       try {
@@ -273,10 +336,10 @@ export function createActivityLogStore(
         directoryEnsured = false;
         onWriteError(error);
       }
-      flushPending();
+      flushPending({ force: true });
     }
-    sortedCurrent = null;
-    filterCache = null;
+    filterCacheSource = null;
+    filterCache.clear();
   }
 
   function recordConnection(student, type, detail = "") {
@@ -288,6 +351,35 @@ export function createActivityLogStore(
       occurredAt: new Date().toISOString(),
       detail,
     });
+  }
+
+  // 통합 저장소가 아닌 실행에서도 과거 설문 집계용 최종 좌석 배치를 보존한다.
+  function saveSurveySeatLayout(layout) {
+    if (!runDirectory) return;
+    try {
+      writeAtomicJson(join(runDirectory, "survey-seat-layout.json"), layout);
+    } catch (error) {
+      onWriteError(error);
+    }
+  }
+
+  function surveySeatRoster(runId, knownRuns = []) {
+    const selected = knownRuns.find((entry) => entry.id === runId);
+    if (!runRoot || !selected) return null;
+    const directory = join(runRoot, runStorageKey(selected), selected.id);
+    for (const name of ["survey-seat-layout.json", "seat-layout.json"]) {
+      try {
+        const layout = JSON.parse(readFileSync(join(directory, name), "utf8"));
+        if (Array.isArray(layout.seatPositions))
+          return layout.seatPositions.map(({ id, seatNumber }) => ({
+            seatId: id,
+            seatNumber,
+          }));
+      } catch {
+        // 과거 배치 파일이 없거나 손상되었다면 접속 기록으로 추정하지 않는다.
+      }
+    }
+    return null;
   }
 
   function recordQuestion(question, { attachmentPath = null } = {}) {
@@ -426,8 +518,35 @@ export function createActivityLogStore(
     );
   }
 
+  function computeRunsCacheKey() {
+    try {
+      const rootMtime = statSync(runRoot).mtimeMs;
+      const lectureEntries = listDirectories(runRoot)
+        .filter((entry) => entry.isDirectory())
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const parts = [String(rootMtime)];
+      for (const entry of lectureEntries) {
+        try {
+          parts.push(
+            `${entry.name}:${statSync(join(runRoot, entry.name)).mtimeMs}`,
+          );
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
+      }
+      return parts.join("|");
+    } catch (error) {
+      if (error.code === "ENOENT") return "ENOENT";
+      throw error;
+    }
+  }
+
   function listRuns() {
     if (!runRoot) return [run];
+    const cacheKey = computeRunsCacheKey();
+    if (listRunsCache && listRunsCacheKey === cacheKey) {
+      return listRunsCache.slice();
+    }
     const sessions = [run];
     for (const lectureEntry of listDirectories(runRoot)) {
       if (!lectureEntry.isDirectory()) continue;
@@ -456,9 +575,12 @@ export function createActivityLogStore(
         }
       }
     }
-    return sessions.sort((first, second) =>
+    const sorted = sessions.sort((first, second) =>
       second.startedAt.localeCompare(first.startedAt),
     );
+    listRunsCacheKey = cacheKey;
+    listRunsCache = sorted;
+    return sorted.slice();
   }
 
   function selectedRun(params) {
@@ -500,7 +622,13 @@ export function createActivityLogStore(
     );
 
   function sortedSnapshot(selected = run) {
-    if (selected.id === run.id) return (sortedCurrent ??= sortLogs(logs));
+    if (selected.id === run.id) {
+      if (!sortedCurrent) {
+        compactLogs();
+        sortedCurrent = sortLogs(logs);
+      }
+      return sortedCurrent;
+    }
     const directory =
       runRoot && join(runRoot, runStorageKey(selected), selected.id);
     const path = existsSync(join(directory, "activity.jsonl"))
@@ -544,8 +672,15 @@ export function createActivityLogStore(
     }
     const source = sortedSnapshot(selected);
     const key = JSON.stringify([type, level, seat, from, to]);
-    if (filterCache?.source === source && filterCache.key === key)
-      return filterCache.entries;
+    if (filterCacheSource !== source) {
+      filterCacheSource = source;
+      filterCache.clear();
+    } else if (filterCache.has(key)) {
+      const cached = filterCache.get(key);
+      filterCache.delete(key);
+      filterCache.set(key, cached);
+      return cached;
+    }
     const entries = source.filter((log) => {
       const time = occurredAtMs(log);
       return (
@@ -556,7 +691,10 @@ export function createActivityLogStore(
         time < toTime
       );
     });
-    filterCache = { source, key, entries };
+    if (filterCache.size >= MAX_FILTER_CACHE_ENTRIES) {
+      filterCache.delete(filterCache.keys().next().value);
+    }
+    filterCache.set(key, entries);
     return entries;
   }
 
@@ -610,16 +748,14 @@ export function createActivityLogStore(
     })();
   }
 
-  function exportJsonl(params) {
-    return [...exportJsonlChunks(params)].join("");
-  }
-
   return {
     run,
     runRoot,
     runDirectory,
     storageKey,
     recordConnection,
+    saveSurveySeatLayout,
+    surveySeatRoster,
     flushPending,
     recordQuestion,
     recordAnalysis,
@@ -628,11 +764,8 @@ export function createActivityLogStore(
     listRuns,
     selectedRun,
     getRunDirectory,
-    // 이전 호출 이벤트는 중복 기록하지 않고 처리 완료만 확인한다.
-    recordHelp: () => {},
     snapshot,
     query,
-    exportJsonl,
     exportJsonlChunks,
   };
 }

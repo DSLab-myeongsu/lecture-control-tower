@@ -14,6 +14,7 @@ const root = process.argv[2]
 let convertedCount = 0;
 function migrate(directory) {
   for (const item of readdirSync(directory, { withFileTypes: true })) {
+    if (item.isSymbolicLink()) continue;
     const source = join(directory, item.name);
     if (item.isDirectory()) {
       migrate(source);

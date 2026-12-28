@@ -14,7 +14,7 @@ import {
   countInputTokens,
   MAX_OUTPUT_TOKENS,
 } from "./analysisBudget.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   buildEventEvidence,
   buildVerificationSupplement,
@@ -37,31 +37,88 @@ function boundedInteger(value, fallback, minimum, maximum) {
     ? parsed
     : fallback;
 }
+const outboundContentCache = new Map();
+const MAX_OUTBOUND_CONTENT_CACHE = 256;
+const MAX_OUTBOUND_CONTENT_CACHE_BYTES = 4 * 1024 * 1024;
+const MAX_OUTBOUND_CACHE_ENTRY_BYTES = 256 * 1024;
+let outboundContentCacheBytes = 0;
+
+function outboundCacheKey(role, content) {
+  return createHash("sha256")
+    .update(role)
+    .update("\0")
+    .update(content)
+    .digest("hex");
+}
+
+function evictOutboundCacheEntry() {
+  const oldestKey = outboundContentCache.keys().next().value;
+  if (oldestKey === undefined) return;
+  const oldest = outboundContentCache.get(oldestKey);
+  outboundContentCacheBytes = Math.max(
+    0,
+    outboundContentCacheBytes - (oldest?.bytes ?? 0),
+  );
+  outboundContentCache.delete(oldestKey);
+}
+
 // JSON 구조를 유지하면서 외부 전송 직전 문자열 값을 재검사한다.
+// 원문 전체 문자열 대신 SHA-256 해시 키와 바이트 상한을 사용해 대용량 페이로드의 힙 누적을 방지한다.
 function sanitizeOutboundContent(content, role) {
   if (role === "system") return content;
+  const inputBytes = Buffer.byteLength(content, "utf8");
+  if (inputBytes > MAX_OUTBOUND_CACHE_ENTRY_BYTES) {
+    return sanitizeOutboundContentUncached(content);
+  }
+  const cacheKey = outboundCacheKey(role, content);
+  const cached = outboundContentCache.get(cacheKey);
+  if (cached !== undefined) {
+    outboundContentCache.delete(cacheKey);
+    outboundContentCache.set(cacheKey, cached);
+    return cached.value;
+  }
+  const result = sanitizeOutboundContentUncached(content);
+  const resultBytes = Buffer.byteLength(result, "utf8");
+  if (resultBytes <= MAX_OUTBOUND_CACHE_ENTRY_BYTES) {
+    while (
+      outboundContentCache.size > 0 &&
+      (outboundContentCache.size >= MAX_OUTBOUND_CONTENT_CACHE ||
+        outboundContentCacheBytes + resultBytes >
+          MAX_OUTBOUND_CONTENT_CACHE_BYTES)
+    ) {
+      evictOutboundCacheEntry();
+    }
+    outboundContentCache.set(cacheKey, { value: result, bytes: resultBytes });
+    outboundContentCacheBytes += resultBytes;
+  }
+  return result;
+}
+
+function scrubOutboundValue(value) {
+  return typeof value === "string"
+    ? safeText(value)
+    : Array.isArray(value)
+      ? value.map(scrubOutboundValue)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value).map(([key, item]) => [
+              key,
+              scrubOutboundValue(item),
+            ]),
+          )
+        : value;
+}
+
+function sanitizeOutboundContentUncached(content) {
   try {
-    const scrub = (value) =>
-      typeof value === "string"
-        ? safeText(value)
-        : Array.isArray(value)
-          ? value.map(scrub)
-          : value && typeof value === "object"
-            ? Object.fromEntries(
-                Object.entries(value).map(([key, item]) => [key, scrub(item)]),
-              )
-            : value;
-    return JSON.stringify(scrub(JSON.parse(content)));
+    return JSON.stringify(scrubOutboundValue(JSON.parse(content)));
   } catch {
-    // 초기 사용자 메시지는 설명과 JSON을 함께 포함한다.
+    // 초기 사용자 메시지는 설명과 JSON을 함께 포함한다. 재귀 호출로 캐시를 오염시키지 않는다.
     return content
       .split("\n")
       .map((line) => {
         try {
-          return sanitizeOutboundContent(
-            JSON.stringify(JSON.parse(line)),
-            "tool",
-          );
+          return JSON.stringify(scrubOutboundValue(JSON.parse(line)));
         } catch {
           return safeText(line);
         }
@@ -408,28 +465,43 @@ export function createErrorAnalyzer({
   // 승인 대기는 마스킹된 문맥만 메모리에 한시적으로 보존하고 한 번만 사용한다.
 
   const pendingApprovals = new Map();
+  let approvalSweeper = null;
+  function stopApprovalSweeperIfIdle() {
+    if (pendingApprovals.size === 0 && approvalSweeper) {
+      clearInterval(approvalSweeper);
+      approvalSweeper = null;
+    }
+  }
   function discardApproval(token) {
-    const pending = pendingApprovals.get(token);
-    if (pending) clearInterval(pending.timer);
     pendingApprovals.delete(token);
+    stopApprovalSweeperIfIdle();
+  }
+  function ensureApprovalSweeper() {
+    if (approvalSweeper) return;
+    approvalSweeper = setInterval(() => {
+      const now = Date.now();
+      for (const [token, pending] of pendingApprovals) {
+        if (now >= pending.expiresAt || !pending.isScopeValid()) {
+          pendingApprovals.delete(token);
+        }
+      }
+      stopApprovalSweeperIfIdle();
+    }, 1000);
+    approvalSweeper.unref();
   }
   function saveApproval(token, state, scopeKey, expiresAt, isScopeValid) {
     for (const [oldToken, pending] of pendingApprovals) {
-      if (pending.scopeKey === scopeKey) discardApproval(oldToken);
+      if (pending.scopeKey === scopeKey) pendingApprovals.delete(oldToken);
     }
     while (pendingApprovals.size >= 32)
-      discardApproval(pendingApprovals.keys().next().value);
-    const timer = setInterval(() => {
-      if (Date.now() >= expiresAt || !isScopeValid()) discardApproval(token);
-    }, 1000);
-    timer.unref();
+      pendingApprovals.delete(pendingApprovals.keys().next().value);
     pendingApprovals.set(token, {
       state,
       scopeKey,
       expiresAt,
       isScopeValid,
-      timer,
     });
+    ensureApprovalSweeper();
   }
   const scopeKeyFor = ({
     seatId = null,
@@ -440,6 +512,10 @@ export function createErrorAnalyzer({
 
   return {
     configured,
+    close() {
+      pendingApprovals.clear();
+      stopApprovalSweeperIfIdle();
+    },
     cancelApproval(token, scope) {
       if (
         typeof token === "string" &&
@@ -451,7 +527,6 @@ export function createErrorAnalyzer({
     async analyze(
       snapshotMetadata,
       {
-        journal,
         seatId = null,
         runId = null,
         sessionId = null,
@@ -872,33 +947,6 @@ ${eventEvidence ? JSON.stringify(eventEvidence) : "수집 근거 없음"}
           approvalForAttempt = undefined;
           ensureActive();
 
-          const attemptStartedAt = Date.now();
-
-          const identifiers = {
-            analysisId: randomUUID(),
-            agentAnalysisId: analysisId,
-            round,
-            stage: verifying ? "verification" : "analysis",
-            attempt: attempt + 1,
-            runId,
-            seatId,
-            snapshotId: snapshotMetadata.id ?? null,
-            requestedAt: new Date().toISOString(),
-            model: requestModel,
-          };
-
-          try {
-            await journal?.request({
-              ...identifiers,
-              requestBody,
-            });
-          } catch {
-            throw failure(
-              "analysis_log_write_failed",
-              "AI 요청 로그 저장 실패로 외부 전송을 중단했습니다.",
-            );
-          }
-
           let response,
             httpStatus = null,
             analysisError = null,
@@ -987,7 +1035,6 @@ ${eventEvidence ? JSON.stringify(eventEvidence) : "수집 근거 없음"}
 
           // 검증되지 않은 원인은 확정 결과로 기록하지 않는다.
 
-          let journalResult = null;
           finalCandidate = null;
           finalOutcome = null;
           validationStatus = verifying
@@ -1077,7 +1124,6 @@ ${eventEvidence ? JSON.stringify(eventEvidence) : "수집 근거 없음"}
                   truncated: choice?.finish_reason === "length",
                 };
             }
-            journalResult = finalOutcome;
           } else if (
             completed &&
             choice?.finish_reason === "stop" &&
@@ -1103,7 +1149,6 @@ ${eventEvidence ? JSON.stringify(eventEvidence) : "수집 근거 없음"}
                   ),
                   validationStatus,
                 };
-                journalResult = finalOutcome;
               } else {
                 if (
                   parsed.estimatedCause !== null &&
@@ -1127,48 +1172,11 @@ ${eventEvidence ? JSON.stringify(eventEvidence) : "수집 근거 없음"}
                     evidenceRegistry,
                     cumulativeInputTokens,
                   );
-                  journalResult = finalOutcome;
                 }
               }
             } catch {
               validationStatus = "invalid_format";
             }
-          }
-
-          try {
-            await journal?.response({
-              ...identifiers,
-              completedAt: new Date().toISOString(),
-              durationMs: Date.now() - attemptStartedAt,
-              status: analysisError ? "failed" : "completed",
-
-              httpStatus,
-
-              finishReason: choice?.finish_reason ?? null,
-
-              usage: data?.usage ?? null,
-              estimatedInputTokens: inputTokens,
-              cumulativeEstimatedInputTokens: cumulativeInputTokens,
-
-              validationStatus,
-              response: journalResult,
-
-              rawResponse: message
-                ? JSON.stringify(sanitizeToolResult(message))
-                : null,
-
-              error: analysisError
-                ? {
-                    code: analysisError.code,
-                    message: analysisError.publicMessage,
-                  }
-                : null,
-            });
-          } catch {
-            throw failure(
-              "analysis_log_write_failed",
-              "AI 응답 로그 저장 실패입니다.",
-            );
           }
 
           ensureActive();

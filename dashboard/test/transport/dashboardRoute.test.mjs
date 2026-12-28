@@ -11,13 +11,16 @@ test("menu routes survive navigation, reload and browser history restoration", (
     "help-requests",
     "online-questions",
     "activity-logs",
-    "lecture-analysis",
     "seminar-admin",
   ]) {
     const route = { menu, historySeat: null };
     assert.deepEqual(readDashboardRoute(formatDashboardRoute(route)), route);
   }
   assert.deepEqual(readDashboardRoute(""), {
+    menu: "dashboard",
+    historySeat: null,
+  });
+  assert.deepEqual(readDashboardRoute("#lecture-analysis"), {
     menu: "dashboard",
     historySeat: null,
   });

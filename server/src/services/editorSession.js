@@ -36,6 +36,16 @@ export function pair(student, ticket, host) {
   resetLiveWorkspace(student);
   return state.editor.token;
 }
+// 로컬 개발 창이 살아 있는 동안에는 다른 창의 자동 복원이 세션을 가져가지 못한다.
+export function editorResumeConflict(student, token, host) {
+  const editor = credentials.get(student)?.editor;
+  return Boolean(
+    editor &&
+    editor.host !== host &&
+    !editorExpired(student) &&
+    matchesSecret(token, editor.token),
+  );
+}
 // 기존 편집기 토큰으로 새 확장 호스트를 연결하고 이전 작업 공간을 무효화한다.
 export function resumeEditor(student, token, host) {
   const state = credentials.get(student);
@@ -136,7 +146,10 @@ export function editorMatches(student, token, host, { touch = true } = {}) {
   if (touch) editor.lastSeen = Date.now();
   return true;
 }
-export function detachEditor(student, { preserveSession = false } = {}) {
+export function detachEditor(
+  student,
+  { preserveSession = false, workspaceTransition = false } = {},
+) {
   const state = credentials.get(student);
   // 연결 만료 시에도 현재 Chrome 좌석의 재연동 토큰은 유지한다.
   if (preserveSession && state?.editor) {
@@ -145,13 +158,16 @@ export function detachEditor(student, { preserveSession = false } = {}) {
   } else credentials.delete(student);
   student.workSharingAllowed = false;
   student.aiAllowed = false;
-  for (const item of student.workSnapshots ?? [])
-    item.aiAllowedAtCapture = false;
-  for (const item of student.analysisEventReferences?.values() ?? [])
-    item.aiAllowedAtCapture = false;
-  student.aiResults?.clear();
-  student.diagnosisHistory?.clear();
-  student.pendingDiagnosisSnapshots?.clear();
+  // 창 전환은 Chrome 동의 철회가 아니므로 기존 진단 이력을 보존한다.
+  if (!workspaceTransition) {
+    for (const item of student.workSnapshots ?? [])
+      item.aiAllowedAtCapture = false;
+    for (const item of student.analysisEventReferences?.values() ?? [])
+      item.aiAllowedAtCapture = false;
+    student.aiResults?.clear();
+    student.diagnosisHistory?.clear();
+    student.pendingDiagnosisSnapshots?.clear();
+  }
   resetLiveWorkspace(student);
   // Chrome 공유는 편집기 연동 해제와 독립적으로 유지한다.
   if (!student.chromeOwner) {

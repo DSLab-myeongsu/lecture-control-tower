@@ -3,7 +3,7 @@ import {
   sortHelpRequests,
 } from "../../features/helpRequests/utils/helpQueue";
 import { dashboardEvents } from "../dashboardEvents";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   OnlineQuestion,
   HelpRequest,
@@ -37,11 +37,15 @@ export function useLiveDashboard() {
     let previousRequests: HelpRequest[] | null = null;
     let previousRunId: string | null = null;
     const noticeTimers = new Set<ReturnType<typeof setTimeout>>();
+    const onConnect = () => {
+      setConnectionStatus("connected");
+    };
     const onDisconnect = () => {
       setConnectionStatus("disconnected");
       // 기존 화면 공유 컴포넌트의 세션 키만 유지한다.
       // 다른 기능에는 연결이 확인된 상태만 전달한다.
     };
+    events.on("connect", onConnect);
     events.on("disconnect", onDisconnect);
 
     const onServerRun = (nextRun: ServerRun) => {
@@ -61,44 +65,37 @@ export function useLiveDashboard() {
       setServerRun(nextRun);
     };
     events.on("server-run", onServerRun);
-    events.on("seat-layout", (nextLayout: SeatLayoutSnapshot) => {
+    const onSeatLayout = (nextLayout: SeatLayoutSnapshot) => {
       setSeatLayout((current) =>
         current && current.revision > nextLayout.revision
           ? current
           : nextLayout,
       );
-    });
-    events.on(
-      "students",
-      (students: (StudentStatus & { seatId: string })[]) => {
-        setStudentStatuses(
-          Object.fromEntries(
-            students.map((student) => [student.seatId, student]),
-          ),
-        );
-        setConnectionStatus("connected");
-      },
-    );
-    events.on(
-      "students:delta",
-      (delta: {
-        upsert: (StudentStatus & { seatId: string })[];
-        remove: string[];
-      }) => {
-        setStudentStatuses((previous) => {
-          if (!delta.upsert.length && !delta.remove.length) return previous;
-          const next = { ...previous };
-          for (const seatId of delta.remove) delete next[seatId];
-          for (const student of delta.upsert) next[student.seatId] = student;
-          return next;
-        });
-      },
-    );
-    events.on("online-questions", (questions: OnlineQuestion[]) =>
-      setOnlineQuestions(questions),
-    );
-    events.on("question-tags", (tags: string[]) => setQuestionTags(tags));
-    events.on("online-question-changed", (question: OnlineQuestion) => {
+    };
+    const onStudents = (students: (StudentStatus & { seatId: string })[]) => {
+      setStudentStatuses(
+        Object.fromEntries(
+          students.map((student) => [student.seatId, student]),
+        ),
+      );
+      setConnectionStatus("connected");
+    };
+    const onStudentsDelta = (delta: {
+      upsert: (StudentStatus & { seatId: string })[];
+      remove: string[];
+    }) => {
+      setStudentStatuses((previous) => {
+        if (!delta.upsert.length && !delta.remove.length) return previous;
+        const next = { ...previous };
+        for (const seatId of delta.remove) delete next[seatId];
+        for (const student of delta.upsert) next[student.seatId] = student;
+        return next;
+      });
+    };
+    const onOnlineQuestions = (questions: OnlineQuestion[]) =>
+      setOnlineQuestions(questions);
+    const onQuestionTags = (tags: string[]) => setQuestionTags(tags);
+    const onOnlineQuestionChanged = (question: OnlineQuestion) => {
       setOnlineQuestions((previous) =>
         question.cancelled
           ? previous.filter((item) => item.id !== question.id)
@@ -108,8 +105,8 @@ export function useLiveDashboard() {
               )
             : [question, ...previous],
       );
-    });
-    events.on("help-requests", (nextRequests: HelpRequest[]) => {
+    };
+    const onHelpRequests = (nextRequests: HelpRequest[]) => {
       const previousPendingIds = new Set(
         previousRequests
           ?.filter((request) => request.status === "pending")
@@ -128,27 +125,26 @@ export function useLiveDashboard() {
           )
           .map((request) => request.id),
       );
-      if (noLongerAccepted.size)
-        setAcceptedNotices((notices) =>
-          notices.filter((request) => !noLongerAccepted.has(request.id)),
-        );
-      // 지원 완료가 알림 유지 시간 내 발생하면 기존 지원 시작 알림을 최신 상태로 바꾼다.
-      setAcceptedNotices((notices) =>
-        notices.map(
-          (notice) =>
-            nextRequests.find((request) => request.id === notice.id) ?? notice,
-        ),
-      );
+      const acceptedIds = new Set(newlyAccepted.map((request) => request.id));
+      // 취소/대기 제거, 최신 상태 반영, 신규 수락 알림 추가를 단일 업데이트로 합친다.
+      setAcceptedNotices((notices) => {
+        const updated = notices
+          .filter(
+            (notice) =>
+              !noLongerAccepted.has(notice.id) && !acceptedIds.has(notice.id),
+          )
+          .map(
+            (notice) =>
+              nextRequests.find((request) => request.id === notice.id) ??
+              notice,
+          );
+        return newlyAccepted.length ? [...newlyAccepted, ...updated] : updated;
+      });
       previousRequests = nextRequests;
       setHelpRequests(nextRequests);
 
       setConnectionStatus("connected");
       if (newlyAccepted.length > 0) {
-        const acceptedIds = new Set(newlyAccepted.map((request) => request.id));
-        setAcceptedNotices((notices) => [
-          ...newlyAccepted,
-          ...notices.filter((notice) => !acceptedIds.has(notice.id)),
-        ]);
         const acceptedStarts = new Map(
           newlyAccepted.map((request) => [request.id, request.startedAt]),
         );
@@ -165,24 +161,30 @@ export function useLiveDashboard() {
         }, ACCEPTED_NOTICE_DURATION_MS);
         noticeTimers.add(timer);
       }
-    });
-    events.on("activity-logs-changed", () => {
+    };
+    const onActivityLogsChanged = () => {
       setLogRevision((revision) => revision + 1);
-    });
+    };
+    events.on("seat-layout", onSeatLayout);
+    events.on("students", onStudents);
+    events.on("students:delta", onStudentsDelta);
+    events.on("online-questions", onOnlineQuestions);
+    events.on("question-tags", onQuestionTags);
+    events.on("online-question-changed", onOnlineQuestionChanged);
+    events.on("help-requests", onHelpRequests);
+    events.on("activity-logs-changed", onActivityLogsChanged);
     events.connect();
     return () => {
-      for (const event of [
-        "seat-layout",
-        "students",
-        "students:delta",
-        "help-requests",
-        "online-questions",
-        "online-question-changed",
-        "question-tags",
-        "activity-logs-changed",
-      ])
-        events.off(event);
+      events.off("seat-layout", onSeatLayout);
+      events.off("students", onStudents);
+      events.off("students:delta", onStudentsDelta);
+      events.off("help-requests", onHelpRequests);
+      events.off("online-questions", onOnlineQuestions);
+      events.off("online-question-changed", onOnlineQuestionChanged);
+      events.off("question-tags", onQuestionTags);
+      events.off("activity-logs-changed", onActivityLogsChanged);
       events.off("server-run", onServerRun);
+      events.off("connect", onConnect);
       events.off("disconnect", onDisconnect);
       events.disconnect();
       for (const timer of noticeTimers) clearTimeout(timer);
@@ -200,12 +202,19 @@ export function useLiveDashboard() {
 
   const verifiedStudentStatuses =
     connectionStatus === "connected" ? studentStatuses : EMPTY_STUDENT_STATUSES;
-  const pendingHelpRequests = sortHelpRequests(
-    helpRequests.filter(
-      (request) =>
-        request.status === "pending" &&
-        isCurrentHelpRequest(request, verifiedStudentStatuses[request.seatId]),
-    ),
+  const pendingHelpRequests = useMemo(
+    () =>
+      sortHelpRequests(
+        helpRequests.filter(
+          (request) =>
+            request.status === "pending" &&
+            isCurrentHelpRequest(
+              request,
+              verifiedStudentStatuses[request.seatId],
+            ),
+        ),
+      ),
+    [helpRequests, verifiedStudentStatuses],
   );
   return {
     onlineQuestions,

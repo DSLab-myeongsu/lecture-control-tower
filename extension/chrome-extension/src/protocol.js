@@ -65,23 +65,50 @@ export async function post(
       credentials: "omit",
     },
   );
-  const result = await response.json();
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    if (!response.ok)
+      throw Object.assign(Error("요청에 실패했습니다."), {
+        status: response.status,
+      });
+    throw Error("서버 응답을 해석할 수 없습니다.");
+  }
   if (!response.ok)
-    throw Object.assign(Error(result.error ?? "요청에 실패했습니다."), {
+    throw Object.assign(Error(result?.error ?? "요청에 실패했습니다."), {
       status: response.status,
-      code: result.code,
+      code: result?.code,
     });
   return result;
 }
 
 // 브라우저 세션을 유지하고 동일 RPC 연결을 재사용한다.
+const HEARTBEAT_WATCHDOG_MS = 45_000;
 let socket;
 let socketKey;
 let opening;
+let watchdogTimer;
+let reconnectTimer;
+let desiredSession;
+let desiredKey;
+let lastOpenedKey;
+let realtimeHandlers = {};
 const pending = new Map();
 let retryKey;
 let failures = 0;
 let retryAt = 0;
+
+export function setRealtimeHandlers(handlers = {}) {
+  realtimeHandlers = handlers ?? {};
+}
+export function isRealtimeConnected(session) {
+  return Boolean(
+    session &&
+      socketKey === realtimeKey(session) &&
+      socket?.readyState === WebSocket.OPEN,
+  );
+}
 function resetRetry(key) {
   retryKey = key;
   failures = 0;
@@ -90,17 +117,79 @@ function resetRetry(key) {
 function recordFailure(key) {
   if (retryKey !== key) resetRetry(key);
   failures++;
-  retryAt =
-    Date.now() + Math.min(60_000, 5_000 * 2 ** Math.min(failures - 1, 4));
+  const baseDelay = Math.min(60_000, 5_000 * 2 ** Math.min(failures - 1, 4));
+  retryAt = Date.now() + Math.round(baseDelay * (0.75 + Math.random() * 0.25));
+}
+function clearWatchdog() {
+  if (watchdogTimer !== undefined) {
+    clearTimeout(watchdogTimer);
+    watchdogTimer = undefined;
+  }
+}
+function clearReconnect() {
+  if (reconnectTimer !== undefined) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+}
+function scheduleReconnect() {
+  clearReconnect();
+  if (!desiredSession || !desiredKey) return;
+  const targetSession = desiredSession;
+  const targetKey = desiredKey;
+  const delay = Math.max(1_000, retryAt - Date.now());
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    if (desiredKey !== targetKey || !desiredSession) return;
+    void connectRealtime(targetSession, targetKey).catch(() => {});
+  }, delay);
+  reconnectTimer.unref?.();
+}
+function armWatchdog(connection, key, session) {
+  clearWatchdog();
+  // Cloudflare 터널 유휴 종료 전에 서버 하트비트 누락을 감지해 재연결한다.
+  watchdogTimer = setTimeout(() => {
+    watchdogTimer = undefined;
+    if (socket !== connection) return;
+    recordFailure(key);
+    disposeRealtime();
+    realtimeHandlers.onClose?.({ session });
+    scheduleReconnect();
+  }, HEARTBEAT_WATCHDOG_MS);
+  watchdogTimer.unref?.();
 }
 export function closeRealtime() {
+  desiredSession = undefined;
+  desiredKey = undefined;
+  lastOpenedKey = undefined;
+  clearReconnect();
   resetRetry(undefined);
   disposeRealtime();
 }
 function disposeRealtime() {
+  clearWatchdog();
   const previousSocket = socket;
   socket = undefined;
-  previousSocket?.close();
+  if (previousSocket) {
+    previousSocket.onopen = null;
+    previousSocket.onmessage = null;
+    previousSocket.onerror = null;
+    previousSocket.onclose = null;
+    const openState = typeof WebSocket === "function" ? WebSocket.OPEN : 1;
+    const connectingState =
+      typeof WebSocket === "function" ? WebSocket.CONNECTING : 0;
+    if (
+      previousSocket.readyState === undefined ||
+      previousSocket.readyState === openState ||
+      previousSocket.readyState === connectingState
+    ) {
+      try {
+        previousSocket.close();
+      } catch {
+        /* 이미 종료 중인 소켓은 무시한다. */
+      }
+    }
+  }
   opening = undefined;
   socketKey = undefined;
   for (const { reject, timer } of pending.values()) {
@@ -118,9 +207,23 @@ function realtimeKey(session) {
     session.sessionToken,
   ]);
 }
+export function ensureRealtime(session) {
+  if (!session?.sessionToken) return;
+  const key = realtimeKey(session);
+  desiredSession = session;
+  desiredKey = key;
+  if (socketKey === key && (socket?.readyState === WebSocket.OPEN || opening))
+    return;
+  if (retryKey === key && Date.now() < retryAt) {
+    scheduleReconnect();
+    return;
+  }
+  void connectRealtime(session, key).catch(() => {});
+}
 async function connectRealtime(session, key) {
   if (socketKey === key && socket?.readyState === WebSocket.OPEN) return socket;
   if (socketKey === key && opening) return opening;
+  clearReconnect();
   disposeRealtime();
   socketKey = key;
   const url = new URL(
@@ -141,6 +244,8 @@ async function connectRealtime(session, key) {
       if (socket === connection) {
         recordFailure(key);
         disposeRealtime();
+        realtimeHandlers.onClose?.({ session });
+        scheduleReconnect();
       }
       reject(Error("실시간 연결 시간 초과"));
     }, 5000);
@@ -152,7 +257,11 @@ async function connectRealtime(session, key) {
         return;
       }
       opening = undefined;
+      const reconnected = lastOpenedKey === key;
+      lastOpenedKey = key;
+      armWatchdog(connection, key, session);
       resolve(connection);
+      realtimeHandlers.onOpen?.({ session, reconnected });
     };
     connection.onclose = connection.onerror = () => {
       clearTimeout(timer);
@@ -160,14 +269,26 @@ async function connectRealtime(session, key) {
       if (socket === connection) {
         recordFailure(key);
         disposeRealtime();
+        realtimeHandlers.onClose?.({ session });
+        scheduleReconnect();
       }
     };
     connection.onmessage = ({ data }) => {
       if (socket !== connection) return;
+      armWatchdog(connection, key, session);
       try {
         const message = JSON.parse(data);
+        if (message.event === "realtime:heartbeat") {
+          resetRetry(key);
+          return;
+        }
+        if (message.event !== "rpc:result") {
+          if (typeof message.event === "string")
+            realtimeHandlers.onEvent?.(message.event, message.payload, session);
+          return;
+        }
         const entry = pending.get(message.requestId);
-        if (message.event !== "rpc:result" || !entry) return;
+        if (!entry) return;
         pending.delete(message.requestId);
         clearTimeout(entry.timer);
         if (message.status >= 200 && message.status < 300) {
@@ -175,10 +296,13 @@ async function connectRealtime(session, key) {
           entry.resolve(message.data);
         } else
           entry.reject(
-            Object.assign(Error(message.data.error), {
-              status: message.status,
-              code: message.data.code,
-            }),
+            Object.assign(
+              Error(message.data?.error ?? "요청에 실패했습니다."),
+              {
+                status: message.status,
+                code: message.data?.code,
+              },
+            ),
           );
       } catch {
         /* 잘못된 메시지는 무시 */
@@ -187,6 +311,20 @@ async function connectRealtime(session, key) {
   });
   return opening;
 }
+// 일반 조회·등록·수정·삭제, 파일 전송 및 세션 라이프사이클은 HTTP를 일관되게 사용한다.
+const HTTP_ONLY_ACTIONS = new Set([
+  "connect",
+  "chrome/cancel-registration",
+  "chrome/editor-ticket",
+  "chrome/disconnect",
+  "disconnect",
+  "chrome/screen-share/frame",
+  "questions/list",
+  "questions/send",
+  "help-request",
+  "help-cancel",
+]);
+
 export async function realtimePost(
   session,
   action,
@@ -194,20 +332,7 @@ export async function realtimePost(
   id = crypto.randomUUID(),
   code,
 ) {
-  if (
-    action === "chrome/screen-share/frame" ||
-    (["questions/send", "help-request"].includes(action) && body.image)
-  )
-    return post(session, action, body, id);
-  if (
-    [
-      "connect",
-      "chrome/cancel-registration",
-      "chrome/editor-ticket",
-      "chrome/disconnect",
-      "disconnect",
-    ].includes(action)
-  ) {
+  if (HTTP_ONLY_ACTIONS.has(action)) {
     if (["disconnect", "chrome/disconnect"].includes(action)) closeRealtime();
     return post(session, action, body, id, code);
   }
@@ -217,17 +342,19 @@ export async function realtimePost(
     runId: session.runId,
     body: { ...body, clientId: session.clientId, seatId: session.seatId },
   };
-  const readOnly = ["chrome/state", "questions/list"].includes(action);
+  const readOnly = action === "chrome/state";
+  const httpFallbackOnDisconnect = readOnly;
   const key = realtimeKey(session);
   if (retryKey !== key) resetRetry(key);
-  // 조회만 대체 통신을 유지하고 명시적인 변경 요청은 기존 전송 정책을 따른다.
-  if (readOnly && Date.now() < retryAt) return post(session, action, body, id);
+  // WebSocket 장애 쿨다운 중에는 실시간 상태 동기화 조회만 HTTP로 대체한다.
+  if (httpFallbackOnDisconnect && Date.now() < retryAt)
+    return post(session, action, body, id);
   let connection;
   try {
     connection = await connectRealtime(session, key);
   } catch (error) {
     if (retryKey === key && Date.now() >= retryAt) recordFailure(key);
-    if (readOnly) return post(session, action, body, id);
+    if (httpFallbackOnDisconnect) return post(session, action, body, id);
     throw error;
   }
   return new Promise((resolve, reject) => {
@@ -241,6 +368,7 @@ export async function realtimePost(
       if (socket === connection) {
         recordFailure(key);
         disposeRealtime();
+        scheduleReconnect();
       }
       reject(Error("실시간 응답 시간 초과"));
     }, 10000);
@@ -255,6 +383,7 @@ export async function realtimePost(
       if (socket === connection) {
         recordFailure(key);
         disposeRealtime();
+        scheduleReconnect();
       }
       reject(error);
     }
@@ -264,6 +393,7 @@ export async function realtimePost(
       if (socket === connection && retryKey === key) {
         recordFailure(key);
         disposeRealtime();
+        scheduleReconnect();
       }
       return post(session, action, body, id);
     }

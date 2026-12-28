@@ -133,6 +133,9 @@
             <span id="editor-status" role="status"></span>
           </div>
           <button id="editor-ticket" class="secondary">VS Code 연결</button>
+          <button id="editor-open" class="secondary" type="button" hidden>
+            VS Code 다시 열기
+          </button>
           <form id="editor-consent" hidden>
             <fieldset class="consents" aria-label="동의 항목">
               <label class="consent">
@@ -277,6 +280,9 @@
             <button id="post-survey-open" type="button" class="secondary">
               강의 후 설문조사 참여
             </button>
+            <button id="handout-open" type="button" hidden>
+              추가 자료 다운받기
+            </button>
           </div>
         </section>
         <section class="feature-card">
@@ -285,13 +291,12 @@
           </button>
         </section>
       </section>
-      <section id="instructor" class="feature-card" hidden>
-        <button id="instructor-questions" type="button">
-          교수님 질문 페이지 열기
-        </button>
-        <h2>수업 신호</h2>
-        <p id="instructor-status" role="status"></p>
-      </section>
+      <section
+        id="instructor"
+        class="instructor-popup"
+        aria-label="강사 화면"
+        hidden
+      ></section>
       <div id="connection-actions" class="actions" hidden>
         <button id="restore-permission" type="button" hidden>
           서버 접근 권한 허용

@@ -1,26 +1,27 @@
 {
   "manifest_version": 3,
-  "name": "Application Name",
-  "version": "0.0.1",
-  "description": "현장·온라인 수강생 지원 및 강사 수업 신호 집계",
+  "name": "Lecture Control Tower",
+  "version": "1.0.0",
+  "description": "현장·온라인 수강생의 실습 지원 및 원활한 강의 운영을 위한 통합 도구",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "alarms", "activeTab", "notifications"],
   "optional_host_permissions": [
     "<all_urls>",
-    "https://*/*",
-    "http://localhost/*",
-    "http://127.0.0.1/*"
+    "https://dslab-teaching-assistant.com/*",
+    "http://localhost/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Application Name",
+    "default_title": "Lecture Control Tower",
     "default_popup": "popup.html"
   },
   "commands": {
     "_execute_action": {
-      "suggested_key": { "default": "Alt+Shift+L" }
+      "suggested_key": {
+        "default": "Alt+Shift+L"
+      }
     }
   },
   "content_scripts": [

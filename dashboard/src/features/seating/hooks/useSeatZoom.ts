@@ -124,13 +124,13 @@ export function useSeatZoom(
       );
     };
     updateFitZoom();
-    const observer = new ResizeObserver(updateFitZoom);
-    observer.observe(viewport);
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(updateFitZoom);
+      observer.observe(viewport);
+      return () => observer.disconnect();
+    }
     window.addEventListener("resize", updateFitZoom);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", updateFitZoom);
-    };
+    return () => window.removeEventListener("resize", updateFitZoom);
   }, [canvasWidth, gridHeight, canvasPadding, isEditing]);
 
   useLayoutEffect(() => {

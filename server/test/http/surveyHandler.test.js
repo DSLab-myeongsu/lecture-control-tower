@@ -30,7 +30,10 @@ test("survey handler preserves routing and Node.js survey responses", async () =
       404,
     );
     assert.equal((await fetch(surveyUrl, { method: "PUT" })).status, 405);
+    handler.close();
+    assert.equal((await fetch(surveyUrl)).status, 503);
   } finally {
+    handler.close();
     await new Promise((resolve) => server.close(resolve));
     await rm(directory, { recursive: true, force: true });
   }

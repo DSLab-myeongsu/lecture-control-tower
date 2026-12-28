@@ -22,19 +22,34 @@ test("unpacked output uses the existing Chrome load path", () => {
   assert.equal(extensionOutput, resolve(extensionRoot, ".output/chrome-mv3"));
 });
 
-test("Vite creates complete MV3 bundles and keeps the current connection settings across rebuilds", async (context) => {
+test("Vite creates complete MV3 bundles with one manifest and both fixed server settings", async (context) => {
   const directory = await mkdtemp(resolve(tmpdir(), "lct-chrome-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const outputDirectory = resolve(directory, ".output/chrome-mv3");
-  const settingsPath = resolve(directory, ".cache/chrome-build.json");
-
-  const rebuild = (environment) =>
-    buildChromeExtension({ outputDirectory, settingsPath, environment });
+  const rebuild = (options = {}) =>
+    buildChromeExtension({ outputDirectory, ...options });
   const read = (file) => readFile(resolve(outputDirectory, file), "utf8");
 
-  async function checkOutput(publicUrl, launchToken = "", forbidden = []) {
+  async function checkOutput(
+    publicUrl,
+    forbidden = [],
+    directory = outputDirectory,
+  ) {
+    const read = (file) => readFile(resolve(directory, file), "utf8");
     const manifest = JSON.parse(await read("manifest.json"));
     assert.equal(manifest.manifest_version, 3);
+    assert.equal(manifest.options_ui, undefined);
+    assert.equal(manifest.options_page, undefined);
+    assert.ok(!existsSync(resolve(directory, "options.html")));
+    assert.doesNotMatch(manifest.name, /\(Dev\)$/);
+    assert.ok(
+      manifest.optional_host_permissions.includes("http://localhost/*"),
+    );
+    assert.ok(
+      manifest.optional_host_permissions.includes(
+        "https://dslab-teaching-assistant.com/*",
+      ),
+    );
     for (const file of [
       manifest.background.service_worker,
       manifest.action.default_popup,
@@ -45,7 +60,7 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
       "share.html",
       "instructor.html",
     ]) {
-      assert.ok(existsSync(resolve(outputDirectory, file)), file);
+      assert.ok(existsSync(resolve(directory, file)), file);
     }
 
     const background = await read(manifest.background.service_worker);
@@ -56,9 +71,11 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
       assert.doesNotMatch(script, /import\.meta|@vite\/client|eval\(/);
     }
     assert.ok(background.includes(publicUrl));
+    assert.ok(background.includes("http://localhost:3000"));
+    const marker = JSON.parse(await read("build-id.json"));
+    assert.ok(background.includes(marker.id));
     assert.ok(content.includes("popup.html"));
     assert.ok(content.includes("assistant.webp"));
-    if (launchToken) assert.ok(background.includes(launchToken));
 
     for (const page of ["popup.html", "share.html", "instructor.html"]) {
       const html = await read(page);
@@ -70,20 +87,19 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
       assert.ok(assets.some((asset) => asset.endsWith(".css")));
       for (const asset of assets) {
         assert.match(asset, /^\.\//);
-        assert.ok(existsSync(resolve(outputDirectory, asset)), asset);
+        assert.ok(existsSync(resolve(directory, asset)), asset);
         if (!asset.endsWith(".js")) continue;
         const javascript = await read(asset);
         assert.doesNotMatch(
           javascript,
           /import\.meta\.env|@vite\/client|eval\(/,
         );
-        if (launchToken) assert.ok(!javascript.includes(launchToken));
         for (const value of forbidden) assert.ok(!javascript.includes(value));
       }
     }
     // 여러 페이지가 서버 설정 모듈을 공유하면 Vite가 공통 청크로 분리한다.
     const scripts = await Promise.all(
-      (await readdir(resolve(outputDirectory, "assets")))
+      (await readdir(resolve(directory, "assets")))
         .filter((name) => name.endsWith(".js"))
         .map((name) => read("assets/" + name)),
     );
@@ -96,62 +112,60 @@ test("Vite creates complete MV3 bundles and keeps the current connection setting
     }
   }
 
-  await rebuild({});
-  await checkOutput("http://localhost:3000");
+  const productionUrl = "https://dslab-teaching-assistant.com";
+  const developmentToken = "obsolete-development-token";
+  await rebuild();
+  await checkOutput(productionUrl, [developmentToken, "trycloudflare.com"]);
   const originalDirectory = await stat(outputDirectory);
-  const developmentToken = "current-development-token";
-  await rebuild({
-    VITE_STUDENT_SERVER_URL: "",
-    VITE_DEV_LAUNCH_TOKEN: developmentToken,
-    VITE_UNRELATED_SECRET: "must-not-be-bundled",
-  });
-  await checkOutput("http://localhost:3000", developmentToken, [
-    "must-not-be-bundled",
-  ]);
+  const originalBackground = await read("background.js");
+  const originalBackgroundStat = await stat(
+    resolve(outputDirectory, "background.js"),
+  );
+
+  // 이전 실행의 빌드 토큰을 환경에 남겨도 번들에 포함하지 않는다.
+  const previousToken = process.env.VITE_DEV_LAUNCH_TOKEN;
+  process.env.VITE_DEV_LAUNCH_TOKEN = developmentToken;
+  try {
+    await rebuild();
+  } finally {
+    if (previousToken === undefined) delete process.env.VITE_DEV_LAUNCH_TOKEN;
+    else process.env.VITE_DEV_LAUNCH_TOKEN = previousToken;
+  }
+  assert.equal(await read("background.js"), originalBackground);
+  assert.equal(
+    (await stat(resolve(outputDirectory, "background.js"))).mtimeMs,
+    originalBackgroundStat.mtimeMs,
+  );
+  await checkOutput(productionUrl, [developmentToken, "trycloudflare.com"]);
+
   await writeFile(resolve(outputDirectory, "stale.js"), "obsolete");
-  await rebuild({});
+  await writeFile(resolve(outputDirectory, "options.html"), "obsolete");
+
+  await rebuild();
   assert.ok(!existsSync(resolve(outputDirectory, "stale.js")));
   const rebuiltDirectory = await stat(outputDirectory);
   assert.equal(rebuiltDirectory.ino, originalDirectory.ino);
   assert.equal(rebuiltDirectory.dev, originalDirectory.dev);
-  assert.deepEqual(await readdir(resolve(directory, ".output")), [
+  assert.deepEqual((await readdir(resolve(directory, ".output"))).sort(), [
     "chrome-mv3",
   ]);
-  await checkOutput("http://localhost:3000", developmentToken);
-
-  const publicUrl = "https://first.trycloudflare.com";
-  await rebuild({
-    VITE_STUDENT_SERVER_URL: publicUrl,
-    VITE_DEV_LAUNCH_TOKEN: developmentToken,
-  });
-  await checkOutput(publicUrl, "", [developmentToken]);
-  await rebuild({});
-  await checkOutput(publicUrl, "", [developmentToken]);
-
-  const nextUrl = "https://second.trycloudflare.com";
-  await rebuild({
-    VITE_STUDENT_SERVER_URL: nextUrl,
-    VITE_DEV_LAUNCH_TOKEN: "",
-  });
-  await checkOutput(nextUrl, "", [publicUrl, developmentToken]);
-
-  await assert.rejects(
-    rebuild({ VITE_STUDENT_SERVER_URL: "http://insecure.example.com" }),
-    /Cloudflare Tunnel/,
-  );
-  await checkOutput(nextUrl, "", [publicUrl]);
-  await rebuild({
-    VITE_STUDENT_SERVER_URL: "",
-    VITE_DEV_LAUNCH_TOKEN: "new-token",
-  });
-  await checkOutput("http://localhost:3000", "new-token", [nextUrl]);
+  await checkOutput(productionUrl, [developmentToken, "trycloudflare.com"]);
+  assert.equal(await read("background.js"), originalBackground);
 });
 
 test("a failed script build leaves the registered extension unchanged", async (context) => {
   const fixtureParent = resolve(extensionRoot, ".cache");
   await mkdir(fixtureParent, { recursive: true });
-  const fixture = await mkdtemp(resolve(fixtureParent, "reload-test-"));
-  context.after(() => rm(fixture, { recursive: true, force: true }));
+  const fixtureRoot = await mkdtemp(resolve(fixtureParent, "reload-test-"));
+  context.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  // 공통 모듈의 상대 경로까지 실제 프로젝트 구조와 동일하게 재현한다.
+  const fixture = resolve(fixtureRoot, "extension/chrome-extension");
+  await mkdir(fixture, { recursive: true });
+  await cp(
+    resolve(extensionRoot, "../../shared"),
+    resolve(fixtureRoot, "shared"),
+    { recursive: true },
+  );
 
   for (const name of [
     "build.mjs",
@@ -172,11 +186,10 @@ test("a failed script build leaves the registered extension unchanged", async (c
     pathToFileURL(resolve(fixture, "build.mjs")).href
   );
   const outputDirectory = resolve(fixture, ".output/chrome-mv3");
-  const settingsPath = resolve(fixture, ".cache/chrome-build.json");
-  const rebuild = (environment) =>
-    buildFixture({ outputDirectory, settingsPath, environment });
+  const rebuild = (options = {}) =>
+    buildFixture({ outputDirectory, ...options });
 
-  await rebuild({ VITE_STUDENT_SERVER_URL: "https://first.trycloudflare.com" });
+  await rebuild();
   const readBundle = (file) => readFile(resolve(outputDirectory, file));
   const files = [
     "manifest.json",
@@ -185,17 +198,13 @@ test("a failed script build leaves the registered extension unchanged", async (c
     "content-scripts/floating.js",
   ];
   const previousBundles = await Promise.all(files.map(readBundle));
-  const previousSettings = await readFile(settingsPath);
 
   // 페이지 번들 생성 이후 콘텐츠 스크립트 빌드에서 실패하도록 구성한다.
   await writeFile(
     resolve(fixture, "entrypoints/floating.js"),
     "import './missing.js';",
   );
-  await assert.rejects(
-    rebuild({ VITE_STUDENT_SERVER_URL: "https://second.trycloudflare.com" }),
-  );
+  await assert.rejects(rebuild());
   assert.deepEqual(await Promise.all(files.map(readBundle)), previousBundles);
-  assert.deepEqual(await readFile(settingsPath), previousSettings);
   assert.deepEqual(await readdir(resolve(fixture, ".output")), ["chrome-mv3"]);
 });

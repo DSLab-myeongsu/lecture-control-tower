@@ -14,6 +14,7 @@ import {
 import { useEffect, useState } from "react";
 import HelpRequestActions from "./components/HelpRequestActions";
 import type { useLiveDashboard } from "../../shared/hooks/useLiveDashboard";
+import { dashboardReadSignal } from "../../shared/dashboardReadTimeout";
 import type {
   HelpRequest,
   HelpRequestRun,
@@ -55,7 +56,6 @@ export default function HelpRequestsPage({
   studentStatuses,
   seatLayout,
   serverRun,
-  logRevision,
   historySeat,
   onShowAll,
   onBack,
@@ -72,10 +72,12 @@ export default function HelpRequestsPage({
   const [runsError, setRunsError] = useState("");
   const isArchive = Boolean(selectedRunId);
 
+  const serverRunId = serverRun?.id ?? "";
+
   useEffect(() => {
-    if (connectionStatus !== "connected" || !serverRun) return;
+    if (connectionStatus !== "connected" || !serverRunId) return;
     const controller = new AbortController();
-    fetch("/api/dashboard/help-requests/runs", { signal: controller.signal })
+    fetch("/api/dashboard/help-requests/runs", { signal: dashboardReadSignal(controller.signal) })
       .then(async (response) => {
         if (!response.ok) throw new Error("실행 목록을 불러올 수 없습니다.");
         return response.json();
@@ -91,14 +93,14 @@ export default function HelpRequestsPage({
           setRunsError("실행 목록을 불러올 수 없습니다.");
       });
     return () => controller.abort();
-  }, [connectionStatus, serverRun]);
+  }, [connectionStatus, serverRunId]);
 
   useEffect(() => {
     if (!selectedRunId || connectionStatus !== "connected") return;
     const controller = new AbortController();
     const params = new URLSearchParams({ runId: selectedRunId });
     fetch(`/api/dashboard/help-requests?${params}`, {
-      signal: controller.signal,
+      signal: dashboardReadSignal(controller.signal),
     })
       .then(async (response) => {
         if (!response.ok)
@@ -116,7 +118,7 @@ export default function HelpRequestsPage({
           setArchiveError("이전 호출 이력을 불러올 수 없습니다.");
       });
     return () => controller.abort();
-  }, [selectedRunId, connectionStatus, logRevision]);
+  }, [selectedRunId, connectionStatus]);
 
   const archiveReady = archive?.runId === selectedRunId;
   const displayedRequests = isArchive

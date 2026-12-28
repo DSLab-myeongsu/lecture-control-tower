@@ -84,8 +84,7 @@ test("registry rejects arbitrary execution and unknown argument keys", () => {
 });
 test("agent does not send unselected snapshot content, then selects additional tools based on results", async () => {
   const requests = [],
-    invoked = [],
-    journal = [];
+    invoked = [];
   const agent = createErrorAnalyzer({
     modelPreflight: async ({ analysisModel, verificationModel }) => ({
       analysis: [analysisModel],
@@ -118,10 +117,6 @@ test("agent does not send unselected snapshot content, then selects additional t
               : { file: "main.py", content: "print(missing)" },
         };
       },
-      journal: {
-        request: async (entry) => journal.push(entry.requestBody),
-        response: async () => {},
-      },
     },
   );
   assert.equal(result.estimatedCause, final.estimatedCause);
@@ -131,7 +126,6 @@ test("agent does not send unselected snapshot content, then selects additional t
   assert.ok(!JSON.stringify(requests[0]).includes("NameError"));
   assert.equal(requests[1].messages.at(-1).tool_call_id, "call-1");
   assert.match(requests[2].messages.at(-1).content, /print\(missing\)/);
-  assert.equal(journal.length, 4);
 });
 test("unknown tool is never invoked; no successful evidence means no conclusion", async () => {
   let count = 0;
@@ -401,7 +395,10 @@ test(
       if (next.name === "read_source_file") {
         await student("agent:result", {
           toolId: next.id,
-          result: { ok: true, data: { file: "main.py", content: "print(missing)" } },
+          result: {
+            ok: true,
+            data: { file: "main.py", content: "print(missing)" },
+          },
         });
         continue;
       }
@@ -553,7 +550,6 @@ test("HTTP 404 classifies routing errors without exposing external response text
     ["not a valid model ID. PRIVATE_STUDENT_DATA", /OPENROUTER_MODEL/],
     ["PRIVATE_STUDENT_DATA", /사용 가능한 제공업체/],
   ]) {
-    const responses = [];
     const agent = createErrorAnalyzer({
       modelPreflight: async ({ analysisModel, verificationModel }) => ({
         analysis: [analysisModel],
@@ -570,10 +566,6 @@ test("HTTP 404 classifies routing errors without exposing external response text
         { id: "snapshot" },
         {
           invokeTool: () => assert.fail("unexpected invocation"),
-          journal: {
-            request: async () => {},
-            response: async (entry) => responses.push(entry),
-          },
         },
       ),
       (error) => {
@@ -583,8 +575,6 @@ test("HTTP 404 classifies routing errors without exposing external response text
         return true;
       },
     );
-    assert.equal(responses[0].httpStatus, 404);
-    assert.doesNotMatch(JSON.stringify(responses), /PRIVATE_STUDENT_DATA/);
   }
 });
 
@@ -707,9 +697,8 @@ test("broker deadlines and lost acknowledgement retries distinguish accepted and
   assert.equal(broker.next(student), null);
 });
 
-test("OpenRouter transient retry respects Retry-After and journals each physical attempt", async () => {
+test("OpenRouter transient retry respects Retry-After and repeats only the failed request", async () => {
   const requests = [],
-    responses = [],
     waits = [];
   let calls = 0;
   const analyzer = createErrorAnalyzer({
@@ -723,6 +712,7 @@ test("OpenRouter transient retry respects Retry-After and journals each physical
     },
     fetchImpl: async (_url, options) => {
       calls++;
+      requests.push(JSON.parse(options.body));
       if (!JSON.parse(options.body).tools) return verificationReply();
       if (calls === 1)
         return new Response("{}", {
@@ -738,20 +728,14 @@ test("OpenRouter transient retry respects Retry-After and journals each physical
     { id: "snapshot" },
     {
       invokeTool: async () => ({ ok: true, data: diagnosticData() }),
-      journal: {
-        request: async (entry) => requests.push(entry),
-        response: async (entry) => responses.push(entry),
-      },
     },
   );
   assert.equal(result.estimatedCause, final.estimatedCause);
   assert.deepEqual(waits, [2000]);
-  assert.deepEqual(
-    requests.map((entry) => entry.attempt),
-    [1, 2, 1, 1],
-  );
-  assert.equal(new Set(requests.map((entry) => entry.analysisId)).size, 4);
-  assert.equal(responses[0].httpStatus, 429);
+  assert.equal(calls, 4);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.notDeepEqual(requests[1].messages, requests[2].messages);
+  assert.equal(requests[3].tools, undefined);
 });
 
 test("abort during OpenRouter request prevents retries and tool dispatch", async () => {

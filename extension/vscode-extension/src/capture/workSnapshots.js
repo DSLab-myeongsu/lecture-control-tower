@@ -33,6 +33,7 @@ function createWorkSnapshots({
   shareEnvironment = false,
   liveUpdates = false,
   aiAnalysisAllowed = false,
+  deliveryRecoveryBaseMs = 5000,
 } = {}) {
   if (!deliveryQueue) throw new Error("Snapshot delivery queue required");
   const subscriptions = [],
@@ -187,7 +188,7 @@ function createWorkSnapshots({
       if (disposed || !vscode.workspace.isTrusted) return;
       if (deliveryQueue.canRecover?.() === false || !capture("connected", null, null, null, [], null, [...recoveryFiles].slice(0, MAX_DASHBOARD_SOURCE_FILES)))
         scheduleDeliveryRecovery();
-    }, Math.min(60000, 5000 * 2 ** Math.min(deliveryRecoveryAttempts++, 4)));
+    }, Math.min(60000, deliveryRecoveryBaseMs * 2 ** Math.min(deliveryRecoveryAttempts++, 4)));
   }
   // 수집기 재생성 이후의 변경 순번은 이전 수집기의 순번과 독립적이다.
   const collectorGenerationId = randomUUID();

@@ -5,7 +5,7 @@ import {
   RotateCcw,
   Search,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { StudentAttachment } from "../../shared/components/StudentAttachment";
 import {
   dashboardReadSignal,
@@ -39,17 +39,16 @@ const EMPTY_SUMMARY = {
   warnings: 0,
 };
 
-const DEFAULT_FILTERS = { type: "all", level: "all", seat: "" };
+const DEFAULT_FILTERS = { type: "all", seat: "" };
 
 type Props = Pick<
   ReturnType<typeof useLiveDashboard>,
   "logRevision" | "connectionStatus" | "serverRun"
->;
+> & { active?: boolean };
 
 function createFilterParams(filters: typeof DEFAULT_FILTERS) {
   const params = new URLSearchParams({
     type: filters.type,
-    level: filters.level,
   });
   if (filters.seat) params.set("seat", String(Number(filters.seat)));
   return params;
@@ -234,8 +233,10 @@ export default function ActivityLogsPage({
   logRevision,
   connectionStatus,
   serverRun,
+  active = true,
 }: Props) {
   const [availableRuns, setAvailableRuns] = useState<ServerRun[]>([]);
+  const [runsError, setRunsError] = useState("");
   const [chosenRunId, setChosenRunId] = useState("");
   const currentRunId = serverRun?.id || "";
   const selectedRunId =
@@ -245,6 +246,7 @@ export default function ActivityLogsPage({
   const selectedRun =
     availableRuns.find((item) => item.id === selectedRunId) ?? serverRun;
   const isCurrentRun = Boolean(selectedRunId && selectedRunId === currentRunId);
+  const effectiveLogRevision = isCurrentRun ? logRevision : 0;
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState(DEFAULT_FILTERS);
   const [page, setPage] = useState(1);
@@ -255,6 +257,28 @@ export default function ActivityLogsPage({
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
+  const exportControllerRef = useRef<AbortController | null>(null);
+  const revokeTimerRef = useRef<number | null>(null);
+  const activeExportUrlRef = useRef<string | null>(null);
+
+  const revokeActiveExportUrl = () => {
+    if (revokeTimerRef.current !== null) {
+      window.clearTimeout(revokeTimerRef.current);
+      revokeTimerRef.current = null;
+    }
+    if (activeExportUrlRef.current !== null) {
+      URL.revokeObjectURL(activeExportUrlRef.current);
+      activeExportUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      exportControllerRef.current?.abort();
+      exportControllerRef.current = null;
+      revokeActiveExportUrl();
+    };
+  }, []);
   const validFilters =
     !filters.seat ||
     (/^\d{1,9}$/.test(filters.seat) && Number(filters.seat) > 0);
@@ -264,24 +288,38 @@ export default function ActivityLogsPage({
     appliedFilters.type !== DEFAULT_FILTERS.type ||
     appliedFilters.seat !== DEFAULT_FILTERS.seat;
 
+  const serverRunId = serverRun?.id ?? "";
+
   useEffect(() => {
-    if (connectionStatus !== "connected" || !serverRun) return;
+    if (!active || connectionStatus !== "connected" || !serverRunId) return;
     const controller = new AbortController();
     fetch("/api/dashboard/logs/runs", {
       signal: dashboardReadSignal(controller.signal),
     })
-      .then((response) => (response.ok ? response.json() : null))
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
       .then((data: { runs?: ServerRun[] } | null) => {
         if (!controller.signal.aborted && Array.isArray(data?.runs)) {
           setAvailableRuns(data.runs);
+          setRunsError("");
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setRunsError("이전 서버 실행 목록을 불러오지 못했습니다.");
+        }
+      });
     return () => controller.abort();
-  }, [connectionStatus, serverRun, refreshRevision]);
+  }, [active, connectionStatus, serverRunId, refreshRevision]);
+
+  const previousFiltersRef = useRef(appliedFilters);
 
   useEffect(() => {
-    if (connectionStatus !== "connected" || !serverRun) return;
+    if (!active || connectionStatus !== "connected" || !serverRunId) return;
+    const filtersChanged = previousFiltersRef.current !== appliedFilters;
+    previousFiltersRef.current = appliedFilters;
     const controller = new AbortController();
     const params = createFilterParams(appliedFilters);
     params.set("runId", selectedRunId);
@@ -290,6 +328,7 @@ export default function ActivityLogsPage({
     }
     params.set("page", String(page));
     params.set("pageSize", String(pageSize));
+    const delayMs = filtersChanged ? 100 : 0;
     const timer = window.setTimeout(async () => {
       setLoading(true);
       setError("");
@@ -307,7 +346,7 @@ export default function ActivityLogsPage({
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
-    }, 100);
+    }, delayMs);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
@@ -316,12 +355,13 @@ export default function ActivityLogsPage({
     appliedFilters,
     page,
     pageSize,
-    logRevision,
+    effectiveLogRevision,
     refreshRevision,
     connectionStatus,
-    serverRun,
+    serverRunId,
     selectedRunId,
     selectedRun?.lectureName,
+    active,
   ]);
 
   // 서버 재실행 직후 이전 실행의 결과를 표시하지 않는다.
@@ -333,6 +373,9 @@ export default function ActivityLogsPage({
     setFilters((previous) => ({ ...previous, [key]: value }));
 
   async function exportLogs() {
+    exportControllerRef.current?.abort();
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
     setExporting(true);
     setExportError("");
     try {
@@ -342,24 +385,41 @@ export default function ActivityLogsPage({
         params.set("lectureName", selectedRun.lectureName);
       }
       const response = await fetch(`/api/dashboard/logs/export?${params}`, {
-        signal: dashboardReadSignal(undefined, LOG_EXPORT_TIMEOUT_MS),
+        signal: dashboardReadSignal(controller.signal, LOG_EXPORT_TIMEOUT_MS),
       });
       if (!response.ok) throw new Error("JSONL export failed");
-      const url = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      revokeActiveExportUrl();
+      const url = URL.createObjectURL(blob);
+      activeExportUrlRef.current = url;
       const link = document.createElement("a");
       link.href = url;
       link.download =
         response.headers
           .get("Content-Disposition")
-          ?.match(/filename=([^;]+)/)?.[1] ?? "lecture-activity-logs.jsonl";
+          ?.match(/filename="?([^";]+)"?/i)?.[1] ?? "lecture-activity-logs.jsonl";
       document.body.appendChild(link);
       link.click();
       link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      revokeTimerRef.current = window.setTimeout(() => {
+        if (activeExportUrlRef.current === url) {
+          activeExportUrlRef.current = null;
+        }
+        URL.revokeObjectURL(url);
+        revokeTimerRef.current = null;
+      }, 1000);
     } catch {
-      setExportError("JSONL 내보내기에 실패했습니다.");
+      if (!controller.signal.aborted) {
+        setExportError("JSONL 내보내기에 실패했습니다.");
+      }
     } finally {
-      setExporting(false);
+      if (exportControllerRef.current === controller) {
+        exportControllerRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setExporting(false);
+      }
     }
   }
 
@@ -379,6 +439,11 @@ export default function ActivityLogsPage({
       {connectionStatus !== "connected" && (
         <p role="status" className="lct-card">
           서버 연결 대기 중 · 표시된 로그는 최신 상태가 아닐 수 있습니다.
+        </p>
+      )}
+      {runsError && connectionStatus === "connected" && (
+        <p role="status" className="lct-card">
+          {runsError}
         </p>
       )}
       <section className="lct-summary" aria-label="조회 결과 요약">

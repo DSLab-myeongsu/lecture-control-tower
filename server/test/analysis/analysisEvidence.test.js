@@ -1,3 +1,4 @@
+import { verifyEvidence, buildVerificationEvidence } from "../../test-support/evidenceAssertions.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -252,7 +253,7 @@ test("only an error of the targeted event can anchor an analysis, not a warning 
     },
     { items: [{ file: "main.py", message: "NameError: missing" }] },
   ];
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const baseContext = createEvidenceContext(buildEventEvidence(snapshot));
   for (const data of otherCases) {
@@ -277,7 +278,7 @@ test("only an error of the targeted event can anchor an analysis, not a warning 
 });
 
 test("the trigger file takes precedence over other captured errors", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const event = buildEventEvidence({
     ...snapshot,
@@ -299,7 +300,7 @@ test("the trigger file takes precedence over other captured errors", async () =>
 });
 
 test("source text alone cannot anchor an error, but can support a cited diagnostic", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const event = buildEventEvidence(snapshot);
   const registry = Object.create(null);
@@ -330,7 +331,7 @@ test("terminal evidence matches the failed execution, not normal or unrelated ru
       output: "ValueError: invalid number",
     },
   };
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const context = createEvidenceContext(buildEventEvidence(terminalSnapshot));
   for (const record of [
@@ -384,7 +385,7 @@ test("notebook execution must actually fail in the target cell", async () => {
     diagnostics: [],
     notebooks: [{ file: "main.ipynb", cells: [failedCell] }],
   };
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const context = createEvidenceContext(buildEventEvidence(notebookSnapshot));
   for (const cell of [
@@ -435,7 +436,7 @@ test("typed diagnostic identity rejects another error with the same file and mes
   });
   assert.equal(normalized.analysisTarget.id, target.id);
   assert.equal(buildEventEvidence(normalized).diagnostics.length, 1);
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const context = createEvidenceContext(buildEventEvidence(normalized));
   const registry = Object.create(null);
@@ -502,7 +503,7 @@ test("Notebook error MIME is evidence without a completion summary; ordinary std
   };
   const normalized = normalizeWorkSnapshot({ ...event, id: randomUUID() });
   assert.equal(buildEventEvidence(normalized).notebooks.length, 1);
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const evidence = buildEventEvidence(normalized),
     context = createEvidenceContext(evidence),
@@ -539,7 +540,7 @@ test("Notebook error MIME is evidence without a completion summary; ordinary std
 });
 
 test("debug exception evidence must match the occurrence; task exit status alone cannot establish a cause", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const target = {
     id: randomUUID(),
@@ -632,7 +633,7 @@ test("task evidence accepts only the correlated failed terminal execution and pr
   assert.equal(normalized.terminalErrorExecution.executionId, executionId);
   const event = buildEventEvidence(normalized);
   assert.equal(event.terminalExecutions.length, 1);
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const context = createEvidenceContext(event),
     registry = Object.create(null);
@@ -684,7 +685,7 @@ test("task evidence accepts only the correlated failed terminal execution and pr
 });
 
 test("ordinary output from the exact failed command is only supporting evidence", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
   const failedExecution = {
@@ -746,7 +747,7 @@ test("ordinary output from the exact failed command is only supporting evidence"
 });
 
 test("Windows shell and TypeScript compiler failure messages identify the exact failed command", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
   const context = createEvidenceContext({
@@ -774,7 +775,7 @@ test("Windows shell and TypeScript compiler failure messages identify the exact 
 });
 
 test("a correct primary citation cannot legitimize evidence from a different failed execution or diagnostic", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
   const context = createEvidenceContext({
@@ -823,7 +824,7 @@ test("a correct primary citation cannot legitimize evidence from a different fai
 });
 
 test("a later snapshot is not described as the original error event", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const event = buildEventEvidence(snapshot, "2026-12-19T09:59:00.000Z");
   assert.equal(event.observation, "later_snapshot");
@@ -844,7 +845,7 @@ test("a later snapshot is not described as the original error event", async () =
 });
 
 test("pytest failure lines and message-less Python traceback exceptions can anchor the exact failure", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
   const context = createEvidenceContext({
@@ -882,7 +883,7 @@ test("pytest failure lines and message-less Python traceback exceptions can anch
 });
 
 test("path-prefixed shell/interpreter and SQL client errors anchor only the matching failed execution", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
   const messages = [
@@ -964,7 +965,7 @@ test("path-prefixed shell/interpreter and SQL client errors anchor only the matc
 });
 
 test("documented tool context supports an error citation but can never establish the error by itself", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const registry = Object.create(null);
   const context = createEvidenceContext(snapshot);
@@ -1155,8 +1156,6 @@ test("normalization and event projection preserve reported diagnostic, notebook 
   const {
     createEvidenceContext,
     registerEvidence,
-    verifyEvidence,
-    buildVerificationEvidence,
   } = await import("../../src/services/analysisEvidence.js");
   const normalizedDiagnostic = normalizeWorkSnapshot({
     ...snapshot,
@@ -1269,8 +1268,6 @@ test("event projection preserves observed terminal cwd and same-file related dia
   const {
     createEvidenceContext,
     registerEvidence,
-    verifyEvidence,
-    buildVerificationEvidence,
     buildVerificationSupplement,
   } = await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
@@ -1364,7 +1361,7 @@ test("event projection preserves observed terminal cwd and same-file related dia
 });
 
 test("Node.js coded errors and linker failures anchor only the matching failed execution", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
   const context = createEvidenceContext({
@@ -1405,8 +1402,6 @@ test("event normalization and projection retain early and middle terminal failur
   const {
     createEvidenceContext,
     registerEvidence,
-    verifyEvidence,
-    buildVerificationEvidence,
   } = await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID();
   const early = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'express'";
@@ -1470,7 +1465,7 @@ test("event normalization and projection retain early and middle terminal failur
 });
 
 test("an omitted terminal gap cannot connect a traceback to a bare exception", async () => {
-  const { createEvidenceContext, registerEvidence, verifyEvidence } =
+  const { createEvidenceContext, registerEvidence } =
     await import("../../src/services/analysisEvidence.js");
   const executionId = randomUUID(),
     registry = Object.create(null);
@@ -1672,32 +1667,6 @@ test("multiline credentials are masked before transmission", () => {
   );
 });
 
-test("ambiguous citations across files cannot anchor an error", async () => {
-  const { verifyEvidence } =
-    await import("../../src/services/analysisEvidence.js");
-  const registry = {
-    T1: {
-      entries: [
-        {
-          kind: "diagnostic",
-          file: "a.py",
-          text: "NameError: missing",
-          anchor: true,
-        },
-        {
-          kind: "diagnostic",
-          file: "b.py",
-          text: "NameError: missing",
-          anchor: false,
-        },
-      ],
-    },
-  };
-  assert.equal(
-    verifyEvidence([{ id: "T1", quote: "NameError: missing" }], registry),
-    null,
-  );
-});
 
 test("snapshot anchor supports verification without live tools", async () => {
   const agent = createErrorAnalyzer({
@@ -1727,42 +1696,6 @@ test("snapshot anchor supports verification without live tools", async () => {
   assert.equal(result.estimatedCause, cause.estimatedCause);
 });
 
-test("explicit record index disambiguates repeated structured evidence", async () => {
-  const { verifyEvidence } =
-    await import("../../src/services/analysisEvidence.js");
-  const registry = {
-    S1: {
-      source: "snapshot",
-      entries: [{ text: "NameError: missing", anchor: true }],
-    },
-    T1: {
-      source: "tool",
-      entries: [1, 2].map((index) => ({
-        text: "shared value",
-        record: { index, fields: {} },
-      })),
-    },
-  };
-  const anchor = { id: "S1", quote: "NameError: missing" };
-  assert.equal(
-    verifyEvidence([anchor, { id: "T1", quote: "shared value" }], registry),
-    null,
-  );
-  assert.equal(
-    verifyEvidence(
-      [anchor, { id: "T1", quote: "shared value", recordIndex: 2 }],
-      registry,
-    )[1].recordIndex,
-    2,
-  );
-  assert.equal(
-    verifyEvidence(
-      [anchor, { id: "T1", quote: "shared value", recordIndex: 3 }],
-      registry,
-    ),
-    null,
-  );
-});
 
 test("additional signing and webhook credentials are masked", () => {
   for (const secret of [

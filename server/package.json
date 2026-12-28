@@ -1,13 +1,15 @@
 {
   "name": "lecture-control-server",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node --use-system-ca --env-file-if-exists=.env src/index.js",
-    "test": "node --test --test-concurrency=2 \"test/**/*.test.js\"",
+    "test": "node --test --test-concurrency=2 --test-timeout=60000 \"test/**/*.test.js\"",
     "logs:migrate": "node scripts/migrate-json-logs.mjs",
-    "telemetry:prune": "node --env-file-if-exists=.env scripts/prune-telemetry.mjs"
+    "telemetry:prune": "node --env-file-if-exists=.env scripts/prune-telemetry.mjs",
+    "telemetry:prune:with-logs": "node --env-file-if-exists=.env scripts/prune-telemetry.mjs --include-runtime-logs",
+    "telemetry:prune:all": "node --env-file-if-exists=.env scripts/prune-telemetry.mjs --include-runtime-logs --include-attachments"
   },
   "engines": {
     "node": ">=24"

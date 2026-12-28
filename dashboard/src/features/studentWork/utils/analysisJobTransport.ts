@@ -1,20 +1,13 @@
+import { createRandomId } from "../../../shared/dashboardEvents.ts";
+import {
+  parseRetryAfterMs,
+  retryInterval,
+} from "../../../shared/remoteDashboardTransport.ts";
+
 const ANALYSIS_ENDPOINT = "/api/dashboard/error-analysis";
 const JOB_ENDPOINT = `${ANALYSIS_ENDPOINT}/job`;
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const RECOVERY_WINDOW_MS = 50_000;
-
-function retryAfterMs(value: string | null) {
-  if (value === null) return 0;
-  const seconds = Number(value);
-  return (
-    Math.max(
-      0,
-      Number.isFinite(seconds)
-        ? seconds * 1000
-        : Date.parse(value) - Date.now(),
-    ) || 0
-  );
-}
 
 function waitForPoll(delayMs: number, signal: AbortSignal): Promise<boolean> {
   signal.throwIfAborted();
@@ -47,7 +40,7 @@ function waitForPoll(delayMs: number, signal: AbortSignal): Promise<boolean> {
 
 // 요청 ID를 유지하여 응답 유실 시에도 동일 분석을 중복 실행하지 않는다.
 export async function runAnalysisJob(payload: object, signal: AbortSignal) {
-  const jobId = crypto.randomUUID();
+  const jobId = createRandomId();
   const deadline = Date.now() + 610_000;
   let accepted = false;
   let terminal = false;
@@ -70,6 +63,7 @@ export async function runAnalysisJob(payload: object, signal: AbortSignal) {
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({ ...payload, jobId }),
                 }),
+            redirect: "error",
             signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
           },
         );
@@ -78,7 +72,7 @@ export async function runAnalysisJob(payload: object, signal: AbortSignal) {
           RETRYABLE_STATUS.has(response.status) &&
           response.headers.get("X-LCT-Analysis-State") !== "completed"
         ) {
-          retryAfter = retryAfterMs(response.headers.get("Retry-After"));
+          retryAfter = parseRetryAfterMs(response.headers.get("Retry-After"));
           await response.body?.cancel();
           throw Error(`AI 분석 통신 오류: HTTP ${response.status}`);
         }
@@ -100,9 +94,8 @@ export async function runAnalysisJob(payload: object, signal: AbortSignal) {
         deadline - Date.now(),
         failures ? RECOVERY_WINDOW_MS - (Date.now() - lastContact) : Infinity,
       );
-      const backoff = Math.min(1000 * 2 ** Math.min(failures, 3), 8000);
       const delay = failures
-        ? Math.max(retryAfter, backoff * (0.75 + Math.random() * 0.25))
+        ? Math.max(retryAfter, retryInterval(1000, Math.min(failures, 3), Math.random, 8000))
         : 1000;
       // 서버의 조회 lease보다 먼저 복구 또는 취소를 결정한다.
       if (remaining <= 0 || (failures && delay >= remaining))

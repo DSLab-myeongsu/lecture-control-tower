@@ -7,17 +7,21 @@ const manifest = JSON.parse(read("../../public/manifest.json"));
 test("MV3 manifest keeps the approved Chrome permissions and toolbar entry", () => {
   assert.equal(manifest.manifest_version, 3);
   assert.deepEqual(manifest.background, { service_worker: "background.js" });
-  assert.deepEqual(manifest.permissions, ["storage", "alarms", "activeTab", "notifications"]);
+  assert.deepEqual(manifest.permissions, [
+    "storage",
+    "alarms",
+    "activeTab",
+    "notifications",
+  ]);
   assert.deepEqual(manifest.optional_host_permissions, [
     "<all_urls>",
-    "https://*/*",
+    "https://dslab-teaching-assistant.com/*",
     "http://localhost/*",
-    "http://127.0.0.1/*",
   ]);
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.content_security_policy, undefined);
   assert.deepEqual(manifest.action, {
-    default_title: "Application Name",
+    default_title: "Lecture Control Tower",
     default_popup: "popup.html",
   });
   assert.deepEqual(manifest.commands, {
@@ -53,9 +57,20 @@ test("join form uses configured server and does not offer reverse pairing", () =
   const popup = read("../../popup.html");
   assert.doesNotMatch(popup, /id="(?:server|pair|pairing)"/);
   assert.match(popup, /id="editor-ticket"/);
+  assert.doesNotMatch(
+    popup,
+    /id="(?:environment|environment-address|switch-environment|previous-disconnect)"/,
+  );
+  assert.equal(manifest.options_ui, undefined);
+  assert.equal(manifest.options_page, undefined);
+  assert.ok(
+    !manifest.web_accessible_resources
+      .flatMap(({ resources }) => resources)
+      .includes("options.html"),
+  );
   assert.match(
     read("../../src/background.js"),
-    /serverUrl = STUDENT_SERVER_URL/,
+    /serverUrl = resolveStudentServer\(environment\)/,
   );
 });
 

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { writeAtomicJson } from "../storage/atomicFile.js";
 
 export const DEFAULT_MAX_INPUT_TOKENS = 100_000;
-export const DEFAULT_MAX_TOTAL_INPUT_TOKENS = 300_000;
+const DEFAULT_MAX_TOTAL_INPUT_TOKENS = 300_000;
 export const validTokenLimit = (value) =>
   Number.isSafeInteger(value) && value > 0;
 
@@ -23,6 +23,8 @@ export function createAnalysisSettings(filePath = null) {
         throw new Error("Invalid saved AI cumulative token limit");
       maxTotalInputTokens =
         saved.maxTotalInputTokens ?? DEFAULT_MAX_TOTAL_INPUT_TOKENS;
+      if (maxInputTokens > maxTotalInputTokens)
+        throw new Error("Invalid saved AI token limit");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
@@ -30,7 +32,7 @@ export function createAnalysisSettings(filePath = null) {
   return {
     get: () => ({ maxInputTokens, maxTotalInputTokens }),
     set(value, total = maxTotalInputTokens) {
-      if (!validTokenLimit(value) || !validTokenLimit(total))
+      if (!validTokenLimit(value) || !validTokenLimit(total) || value > total)
         throw new RangeError("Invalid AI token limit");
       if (filePath) {
         writeAtomicJson(filePath, {

@@ -26,12 +26,7 @@
 .lct-legend i.in_progress {
   background: var(--support-accent);
 }
-.lct-legend i.empty-add {
-  background: var(--color-primary);
-}
-.lct-legend i.expansion-add {
-  background: #7c3aed;
-}
+
 .lct-legend i.error {
   background: #dc2626;
 }
@@ -174,76 +169,6 @@
   text-overflow: ellipsis;
 }
 
-.lct-layout-editor {
-  display: grid;
-  gap: 16px;
-
-  margin-top: 16px;
-  padding: 16px;
-
-  background: #f8fafc;
-
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-}
-
-.lct-layout-editor h4 {
-  margin: 0;
-  font-size: 14px;
-}
-
-.lct-seat-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.lct-seat-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-
-  padding: 9px 12px;
-
-  background: white;
-  color: var(--color-text);
-
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-
-  font-size: 13px;
-}
-
-.lct-line-delete {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.lct-line-delete select {
-  padding: 8px;
-  background: white;
-  color: var(--color-text);
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  font: inherit;
-  font-size: 13px;
-}
-
-.lct-seat-actions button:hover:not(:disabled) {
-  background: #f1f5f9;
-}
-
-.lct-seat-actions button.danger {
-  color: #b91c1c;
-}
-
-.lct-layout-editor button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
 .lct-zoom-toolbar {
   display: flex;
   align-items: center;
@@ -287,18 +212,6 @@
 .lct-zoom-controls button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-
-.lct-layout-info {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
-
-  margin-top: 12px;
-
-  color: var(--color-text-secondary);
-  font-size: 12px;
 }
 
 .lct-seat-grid.editing .lct-seat:hover {
@@ -367,11 +280,6 @@
   font-size: 13px;
 }
 
-.lct-editor-subtitle {
-  margin: 5px 0 0;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-}
 .lct-editor-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -833,15 +741,7 @@
   gap: 9px;
   min-width: 0;
 }
-.lct-seat-area-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 36px;
-  height: 36px;
-  color: var(--area-accent);
-  background: var(--area-tint);
-  border-radius: 9px;
-}
+
 .lct-seat-area-identity h4 {
   font-size: 15px;
   margin: 0;
@@ -956,14 +856,7 @@
   flex-wrap: wrap;
   font-size: 11px;
 }
-.lct-dirty-indicator {
-  font-size: 10px;
-  font-weight: 650;
-  color: #92400e;
-  background: #fef3c7;
-  border-radius: 4px;
-  padding: 1px 5px;
-}
+
 .lct-seat-area .lct-zoom-controls {
   gap: 3px;
   flex-wrap: nowrap;

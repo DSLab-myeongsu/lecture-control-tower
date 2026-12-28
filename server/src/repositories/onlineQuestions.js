@@ -85,6 +85,8 @@ export function createOnlineQuestions(
     }
     indexQuestion(question);
     snapshotCache = null;
+    instructorCache = null;
+    instructorHistoryCache = null;
     studentSnapshotCache.delete(ownerKey(question));
     return true;
   }
@@ -103,6 +105,8 @@ export function createOnlineQuestions(
     );
   // 변경이 없으면 전체 질문의 공개 형태를 다시 생성하지 않는다.
   let snapshotCache = null;
+  let instructorCache = null;
+  let instructorHistoryCache = null;
   const studentSnapshotCache = new Map();
   const MAX_CACHED_QUESTIONS = 500;
   function cachedStudentSnapshot(student) {
@@ -136,8 +140,8 @@ export function createOnlineQuestions(
     tags: () =>
       [...tagOptions.values()].sort((a, b) => a.localeCompare(b, "ko")),
     // 강사에게는 조교가 선택한 질문 본문만 전달하고 좌석·태그·인증 정보는 제외한다.
-    forInstructor: () =>
-      [...questions.values()]
+    forInstructor: () => {
+      instructorCache ??= [...questions.values()]
         .filter(
           (q) =>
             q.kind === "professor" &&
@@ -150,9 +154,11 @@ export function createOnlineQuestions(
             a.presentedAt.localeCompare(b.presentedAt) ||
             (a.presentationOrder ?? 0) - (b.presentationOrder ?? 0),
         )
-        .map(({ id, text, presentedAt }) => ({ id, text, presentedAt })),
-    instructorHistory: () =>
-      [...questions.values()]
+        .map(({ id, text, presentedAt }) => ({ id, text, presentedAt }));
+      return instructorCache.map((item) => ({ ...item }));
+    },
+    instructorHistory: () => {
+      instructorHistoryCache ??= [...questions.values()]
         .filter((q) => q.kind === "professor" && q.presentedAt && !q.cancelled)
         .sort(
           (a, b) =>
@@ -167,7 +173,9 @@ export function createOnlineQuestions(
             answeredAt,
             presentationRevision = 0,
           }) => ({ id, text, presentedAt, answeredAt, presentationRevision }),
-        ),
+        );
+      return instructorHistoryCache.map((item) => ({ ...item }));
+    },
     completeProfessor(id, expectedRevision) {
       const question = questions.get(id);
       if (!question) return { status: 404, error: "질문을 찾을 수 없습니다." };

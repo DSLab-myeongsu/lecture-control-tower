@@ -1,12 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  nextFileRefresh,
   nextFileRefreshBatch,
   resetExhaustedFileRefreshFailures,
   nextFileRefreshFailure,
   nextFileRefreshTime,
 } from "../../src/features/studentWork/utils/fileRefreshRetry.ts";
+
+const nextFileRefresh = (cache, failures, now) =>
+  nextFileRefreshBatch(cache, failures, now)[0];
 
 test("failed full file reads back off, allow other pending files and retry the same version", () => {
   const first = {

@@ -14,7 +14,7 @@ import { makeClient } from "../../test-support/httpClient.js";
 import { loadConfig } from "../../src/config.js";
 
 const accessCode = "2027-TA";
-const host = "lecture-ta.trycloudflare.com";
+const host = "dslab-teaching-assistant.com";
 const proxyHeaders = { Host: host, "X-Forwarded-Proto": "https" };
 
 async function setup(t, configuredAccessCode = accessCode) {

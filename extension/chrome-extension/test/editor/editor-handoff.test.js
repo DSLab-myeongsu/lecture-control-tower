@@ -1,37 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { initializeBackground } from "../../src/background.js";
 
-for (const [
-  name,
-  serverUrl,
-  developmentLaunchToken,
-  expectsLocalLaunch,
-  launchStatus = 204,
-] of [
-  ["local build", "http://localhost:3000", "development-token", true],
-  [
-    "local launch failure",
-    "http://localhost:3000",
-    "development-token",
-    true,
-    503,
-  ],
-  [
-    "local stale launch token",
-    "http://localhost:3000",
-    "development-token",
-    true,
-    403,
-  ],
-  ["local missing launch token", "http://localhost:3000", "", false],
-  ["production build", "https://current-lecture.trycloudflare.com", "", false],
-  [
-    "remote session with stale local token",
-    "https://current-lecture.trycloudflare.com",
-    "development-token",
-    false,
-  ],
+const editorManifest = JSON.parse(
+  readFileSync(
+    new URL("../../../vscode-extension/package.json", import.meta.url),
+    "utf8",
+  ),
+);
+
+for (const [name, serverUrl, expectsLocalLaunch, launchStatus = 204] of [
+  ["local environment", "http://localhost:3000", true],
+  ["local launch failure", "http://localhost:3000", true, 503],
+  ["local rejected ticket", "http://localhost:3000", true, 403],
+  ["production environment", "https://dslab-teaching-assistant.com", false],
 ]) {
   test(`${name}: VS Code handoff uses scoped ticket without exposing browser token`, async (t) => {
     const session = {
@@ -93,7 +76,16 @@ for (const [
       permissions: { contains: async () => true },
       storage: {
         local: {
-          get: async (key) => (key === "session" ? { session } : {}),
+          get: async (key) =>
+            key === "lectureEnvironment"
+              ? {
+                  lectureEnvironment: expectsLocalLaunch
+                    ? "development"
+                    : "production",
+                }
+              : key === (expectsLocalLaunch ? "development:session" : "session")
+                ? { [key]: session }
+                : {},
           set: async () => {},
           setAccessLevel: async () => {},
         },
@@ -129,10 +121,7 @@ for (const [
       if (String(url).endsWith("/dashboard/dev-editor")) {
         assert.equal(expectsLocalLaunch, true);
         assert.equal(String(url), serverUrl + "/dashboard/dev-editor");
-        assert.equal(
-          options.headers.Authorization,
-          "Bearer " + developmentLaunchToken,
-        );
+        assert.equal(options.headers.Authorization, "Bearer " + ticket);
         localIdentity = JSON.parse(options.body);
         return new Response(null, { status: launchStatus });
       }
@@ -148,8 +137,6 @@ for (const [
       return Response.json({ ticket, expiresAt });
     });
     initializeBackground({
-      developmentLaunchToken,
-      serverUrl,
       clock: () => now,
     });
     const dispatch = (message, sender) =>
@@ -160,17 +147,11 @@ for (const [
       { type: "editor-ticket", workSharingAllowed: true },
       { id: "test", url: popupUrl },
     );
-    if (serverUrl === "http://localhost:3000" && !developmentLaunchToken) {
-      assert.equal(result.ok, false);
-      assert.match(result.error, /npm run dev/);
-      assert.equal(launcherUrl, undefined);
-      return;
-    }
     if (launchStatus !== 204) {
       assert.equal(result.ok, false);
       assert.match(
         result.error,
-        launchStatus === 403 ? /새로고침/ : /실행에 실패/,
+        launchStatus === 403 ? /티켓이 유효하지 않습니다/ : /실행에 실패/,
       );
       assert.equal(launcherUrl, undefined);
       return;
@@ -191,10 +172,16 @@ for (const [
       assert.equal(launcherUrl, undefined);
       const editorUri = new URL(result.result.editorUri);
       assert.equal(editorUri.protocol, "vscode:");
-      assert.equal(editorUri.hostname, "lecture-control-local.lecture-control-student");
+      assert.equal(
+        editorUri.hostname,
+        `${editorManifest.publisher}.${editorManifest.name}`,
+      );
       assert.equal(editorUri.pathname, "/connect");
-      assert.equal(editorUri.searchParams.get("windowId"), "_blank");
-      assert.deepEqual(JSON.parse(editorUri.searchParams.get("identity")), expectedIdentity);
+      assert.equal(editorUri.searchParams.has("windowId"), false);
+      assert.deepEqual(
+        JSON.parse(editorUri.searchParams.get("identity")),
+        expectedIdentity,
+      );
       assert.ok(!result.result.editorUri.includes(session.sessionToken));
       assert.equal(result.result.editorExpiresAt, expiresAt);
     }

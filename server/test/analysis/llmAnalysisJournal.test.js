@@ -3,12 +3,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLectureServer, fetch } from "../../test-support/studentAuth.js";
 import { createErrorAnalyzer } from "../../src/services/errorAnalysis.js";
-import { createLlmAnalysisJournal } from "../../test-support/llmAnalysisJournal.js";
 import { loadConfig } from "../../src/config.js";
 
 const snapshot = () => ({
@@ -18,11 +17,6 @@ const snapshot = () => ({
   trigger: "terminal_error",
   execution: { exitCode: 1 },
 });
-const readRecords = (directory, name) =>
-  readFileSync(join(directory, name), "utf8")
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
 function temporaryRoot(t) {
   const root = mkdtempSync(join(tmpdir(), "lct-llm-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -139,63 +133,3 @@ test("HTTP analysis caches the result and retains only business logs, not raw AI
   assert.ok(!JSON.stringify(requests).includes("print(2)"));
 });
 
-test("failed requests persist paired errors without raw error bodies", async (t) => {
-  const root = temporaryRoot(t);
-  const journal = createLlmAnalysisJournal(root, { id: "test-run" });
-  const analyzer = createErrorAnalyzer({
-    modelPreflight: async ({ analysisModel, verificationModel }) => ({
-      analysis: [analysisModel],
-      verification: [verificationModel],
-    }),
-    apiKey: "key",
-    model: "test/model",
-    verificationModel: "openai/gpt-5.4",
-    retrySleep: async () => {},
-    fetchImpl: async () =>
-      new Response("private-provider-data", { status: 429 }),
-  });
-  await assert.rejects(
-    analyzer.analyze(snapshot(), {
-      journal,
-      runId: "test-run",
-      invokeTool: async () => ({ ok: true }),
-    }),
-    { code: "http_429" },
-  );
-  const directory = join(root, "test-run");
-  const requests = readRecords(directory, "requests.jsonl");
-  const responses = readRecords(directory, "responses.jsonl");
-  assert.equal(requests[0].analysisId, responses[0].analysisId);
-  assert.equal(responses[0].status, "failed");
-  assert.equal(responses[0].httpStatus, 429);
-  assert.equal(responses[0].error.code, "http_429");
-  assert.ok(!JSON.stringify(responses).includes("private-provider-data"));
-});
-
-test("request journal failure prevents any external request", async () => {
-  let called = false;
-  const analyzer = createErrorAnalyzer({
-    modelPreflight: async ({ analysisModel, verificationModel }) => ({
-      analysis: [analysisModel],
-      verification: [verificationModel],
-    }),
-    apiKey: "key",
-    model: "test/model",
-    verificationModel: "openai/gpt-5.4",
-    fetchImpl: async () => {
-      called = true;
-    },
-  });
-  await assert.rejects(
-    analyzer.analyze(snapshot(), {
-      invokeTool: async () => ({ ok: true }),
-      journal: {
-        request() {
-          throw new Error("disk full");
-        },
-      },
-    }),
-    { code: "analysis_log_write_failed" },
-  );
-  assert.equal(called, false);
-});

@@ -1,5 +1,7 @@
+import { ENVIRONMENT_KEY } from "./server-config.js";
 const element = (id) => document.getElementById(id);
 const invite = location.hash.slice(1);
+const serverUrl = new URL(location.href).searchParams.get("server");
 const preview = element("preview");
 const selectButton = element("select");
 const startButton = element("start");
@@ -15,6 +17,20 @@ let relayActive = false;
 let relayTimer = null;
 let relayInFlight = false;
 let relayCanvas = null;
+let cancelTransmitSleep = null;
+function waitTransmit(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      cancelTransmitSleep = null;
+      resolve();
+    }, ms);
+    cancelTransmitSleep = () => {
+      clearTimeout(timer);
+      cancelTransmitSleep = null;
+      resolve();
+    };
+  });
+}
 let sharePort = null;
 function bindSharePort() {
   if (!chrome.runtime.connect) return;
@@ -38,6 +54,7 @@ function status(message) {
 async function call(action, body = {}) {
   const response = await chrome.runtime.sendMessage({
     type: "share-control",
+    serverUrl,
     action,
     invite,
     shareId,
@@ -92,7 +109,8 @@ function scheduleRelay() {
     } catch (error) {
       if ([400, 401, 403, 404, 409, 410].includes(error?.status)) {
         stopRelay();
-        if (!finished) status(error.message || "화면 중계 전송에 실패했습니다.");
+        if (!finished)
+          status(error.message || "화면 중계 전송에 실패했습니다.");
         return;
       }
       // 시그널링 루프에서 세션 종료 여부를 판단하므로 일시적 단일 프레임 실패는 무시한다.
@@ -110,6 +128,12 @@ function setRelay(enabled) {
 }
 function releaseCapture() {
   stopRelay();
+  cancelTransmitSleep?.();
+  if (relayCanvas) {
+    relayCanvas.width = 0;
+    relayCanvas.height = 0;
+    relayCanvas = null;
+  }
   for (const peer of peers.values()) peer.connection.close();
   peers.clear();
   stream?.getTracks().forEach((track) => {
@@ -190,8 +214,16 @@ async function transmit(iceServers) {
   let consecutiveFailures = 0;
   while (!finished) {
     try {
-      const { viewers, relayRequested } = await call("signal");
+      const {
+        viewers,
+        relayRequested,
+        iceServers: nextIceServers,
+      } = await call("signal");
       if (finished) return;
+      if (Array.isArray(nextIceServers) && nextIceServers.length) {
+        const nextUrls = extractStunUrls(nextIceServers);
+        if (nextUrls.length) iceServers = [{ urls: nextUrls }];
+      }
       setRelay(relayRequested === true);
       for (const [id, peer] of peers) {
         if (!viewers.some((viewer) => viewer.viewerId === id)) {
@@ -237,7 +269,7 @@ async function transmit(iceServers) {
             peer.answer = connection.localDescription?.toJSON();
           } catch {
             connection.close();
-            peers.delete(viewer.viewerId);
+            if (peers.get(viewer.viewerId) === peer) peers.delete(viewer.viewerId);
             return;
           }
         }
@@ -257,16 +289,13 @@ async function transmit(iceServers) {
             peer.appliedIceComplete = true;
           }
         }
-        if (!viewer.answered && peer.answer)
-          await call("signal", {
-            answers: [
-              {
-                viewerId: viewer.viewerId,
-                offerSdp: peer.offerSdp,
-                answer: peer.answer,
-              },
-            ],
+        if (!viewer.answered && peer.answer) {
+          pendingAnswers.push({
+            viewerId: viewer.viewerId,
+            offerSdp: peer.offerSdp,
+            answer: peer.answer,
           });
+        }
         if (
           peer.trickle &&
           (peer.localCandidates.length > peer.sentCandidates ||
@@ -274,27 +303,38 @@ async function transmit(iceServers) {
         ) {
           const candidates = peer.localCandidates.slice(peer.sentCandidates);
           const iceComplete = peer.localIceComplete;
-          await call("signal", {
-            candidateUpdates: [
-              {
-                viewerId: viewer.viewerId,
-                offerSdp: peer.offerSdp,
-                candidates,
-                iceComplete,
-              },
-            ],
+          pendingCandidateUpdates.push({
+            peer,
+            payload: {
+              viewerId: viewer.viewerId,
+              offerSdp: peer.offerSdp,
+              candidates,
+              iceComplete,
+            },
           });
-          peer.sentCandidates += candidates.length;
-          if (iceComplete) peer.sentIceComplete = true;
         }
       };
-      // 한 조교의 ICE 수집 지연이 다른 조교의 연결을 막지 않도록 제한적으로 병렬 처리한다.
+      const pendingAnswers = [];
+      const pendingCandidateUpdates = [];
+      // 한 조교의 ICE 수집 지연이나 실패가 다른 조교의 연결을 막지 않도록 제한적으로 병렬 처리한다.
       for (let index = 0; index < viewers.length && !finished; index += 4) {
-        const results = await Promise.allSettled(
+        await Promise.allSettled(
           viewers.slice(index, index + 4).map(connectViewer),
         );
-        const failed = results.find((result) => result.status === "rejected");
-        if (failed) throw failed.reason;
+      }
+      if (!finished && (pendingAnswers.length > 0 || pendingCandidateUpdates.length > 0)) {
+        const signalPayload = {};
+        if (pendingAnswers.length > 0) signalPayload.answers = pendingAnswers;
+        if (pendingCandidateUpdates.length > 0) {
+          signalPayload.candidateUpdates = pendingCandidateUpdates.map(
+            (entry) => entry.payload,
+          );
+        }
+        await call("signal", signalPayload);
+        for (const { peer, payload } of pendingCandidateUpdates) {
+          peer.sentCandidates += payload.candidates.length;
+          if (payload.iceComplete) peer.sentIceComplete = true;
+        }
       }
       if (finished) return;
       failureSince = null;
@@ -319,12 +359,9 @@ async function transmit(iceServers) {
         throw error;
       consecutiveFailures++;
       status("화면 공유 연결을 복구하는 중입니다.");
-      await new Promise((resolve) =>
-        setTimeout(
-          resolve,
-          Math.min(1000 * 2 ** Math.min(consecutiveFailures, 3), 8000) *
-            (0.75 + Math.random() * 0.25),
-        ),
+      await waitTransmit(
+        Math.min(1000 * 2 ** Math.min(consecutiveFailures, 3), 8000) *
+          (0.75 + Math.random() * 0.25),
       );
       continue;
     }
@@ -333,11 +370,15 @@ async function transmit(iceServers) {
       [...peers.values()].every(
         (peer) => peer.connection.connectionState === "connected",
       );
-    await new Promise((resolve) =>
-      setTimeout(resolve, allConnected ? 2000 : 800),
-    );
+    await waitTransmit(allConnected ? 2000 : 800);
   }
 }
+function extractStunUrls(servers) {
+  return (servers ?? [])
+    .flatMap(({ urls }) => (Array.isArray(urls) ? urls : [urls]))
+    .filter((url) => typeof url === "string" && /^stuns?:[^\s]+$/i.test(url));
+}
+
 startButton.onclick = async () => {
   if (starting || selecting || finished || !stream) return;
   starting = true;
@@ -352,9 +393,7 @@ startButton.onclick = async () => {
     const { iceServers } = await startRequest;
     if (finished) return;
     // 기존 정책과 동일하게 서버에서 제공한 STUN만 허용한다.
-    const urls = (iceServers ?? [])
-      .flatMap(({ urls }) => (Array.isArray(urls) ? urls : [urls]))
-      .filter((url) => typeof url === "string" && /^stuns?:[^\s]+$/i.test(url));
+    const urls = extractStunUrls(iceServers);
     if (!urls.length) throw Error("STUN 서버 설정을 확인하세요.");
     selectButton.hidden = startButton.hidden = true;
     stopButton.textContent = "공유 중단";
@@ -368,4 +407,9 @@ startButton.onclick = async () => {
 stopButton.onclick = () => void finish();
 window.addEventListener("pagehide", () => {
   void finish();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[ENVIRONMENT_KEY])
+    void finish("접속 환경이 변경되었습니다. 화면 공유가 종료되었습니다.");
 });

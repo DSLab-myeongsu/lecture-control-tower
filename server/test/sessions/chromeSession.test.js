@@ -510,9 +510,8 @@ test("Chrome student share request reaches dashboard; approval gates browser sha
 test("development launch accepts only a current seat and unused editor ticket", async (t) => {
   const launches = [];
   let launchFails = true;
-  const developmentLaunchToken = randomUUID();
   const { serverUrl, call, connect } = await setup(t, {
-    developmentLaunchToken,
+    developmentMode: true,
     developmentLaunch: (identity) => {
       if (launchFails) throw Error("VS Code not installed");
       launches.push(identity);
@@ -530,7 +529,7 @@ test("development launch accepts only a current seat and unused editor ticket", 
     runId: browser.runId,
     ticket,
   };
-  const launch = (changes = {}, token = developmentLaunchToken) =>
+  const launch = (changes = {}, token = ticket) =>
     fetch(serverUrl + "/dashboard/dev-editor", {
       method: "POST",
       headers: {
@@ -541,7 +540,7 @@ test("development launch accepts only a current seat and unused editor ticket", 
     });
   assert.equal((await launch({}, "wrong-token")).status, 403);
   for (const changes of [
-    { serverUrl: "https://other.trycloudflare.com" },
+    { serverUrl: "https://dslab-teaching-assistant.com" },
     { seatId: "online-999" },
     { clientId: randomUUID() },
     { runId: randomUUID() },
@@ -672,4 +671,16 @@ test("Chrome authentication limits isolate devices behind a shared IP without di
   await assert.rejects(register(blocked, randomUUID(), TEST_ACCESS_CODE), {
     status: 429,
   });
+});
+
+test("invalid browser disconnect credentials are terminal without disconnecting the valid owner", async (t) => {
+  const { call, connect } = await setup(t);
+  const browser = await connect("onsite", true);
+  const invalid = { ...browser, sessionToken: "A".repeat(43) };
+  await assert.rejects(call(invalid, "disconnect"), {
+    status: 403,
+    code: "SESSION_AUTH_FAILED",
+  });
+  assert.equal((await call(browser, "chrome/state")).seatNumber, 1);
+  assert.equal((await call(browser, "disconnect")).ok, true);
 });

@@ -55,10 +55,11 @@ async function runAgentTool(
       }),
       executionSignal,
     );
-    const json = JSON.stringify(data);
+    const normalizedData = data === undefined ? null : data;
+    const json = JSON.stringify(normalizedData);
     result =
       Buffer.byteLength(json) <= 96000
-        ? { ok: true, data, observedAt: new Date().toISOString() }
+        ? { ok: true, data: normalizedData, observedAt: new Date().toISOString() }
         : {
             ok: false,
             error: "Tool result exceeds size limit; request a narrower range.",

@@ -74,19 +74,6 @@
   background: #fff5de;
 }
 
-.lct-work-toolbar .help-snapshot-button {
-  padding: 8px 12px;
-  font-weight: 600;
-  background: var(--brand-soft);
-  color: var(--color-primary);
-  border: 1px solid var(--brand-line);
-  border-radius: 9px;
-}
-.lct-work-toolbar .help-snapshot-button[aria-pressed="true"] {
-  background: var(--color-primary);
-  color: white;
-}
-
 /* 모달 너비에 따라 캡처와 입력 영역의 배치를 전환한다. */
 .floating-attachment dialog {
   container-type: inline-size;

@@ -1,5 +1,14 @@
 import { stunIceServers } from "../utils/stunIceServers";
-import { dashboardMutation } from "../../../shared/dashboardEvents";
+import {
+  decodeScreenFrameResponse,
+  retryInterval,
+} from "../../../shared/remoteDashboardTransport";
+import {
+  createRandomId,
+  dashboardEvents,
+  dashboardMutation,
+  subscribeScreen,
+} from "../../../shared/dashboardEvents";
 import { useEffect, useRef, useState } from "react";
 import { Maximize2, MonitorUp } from "lucide-react";
 
@@ -19,9 +28,15 @@ export default function ScreenSharePanel({
   const [frame, setFrame] = useState<MediaStream | null>(null);
   const [relayFrame, setRelayFrame] = useState<string | null>(null);
   const [relayMode, setRelayMode] = useState(false);
+  const requestShareControllerRef = useRef<AbortController | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   useEffect(() => {
-    if (videoRef.current) videoRef.current.srcObject = frame;
+    const video = videoRef.current;
+    if (!video) return;
+    video.srcObject = frame;
+    return () => {
+      if (video.srcObject === frame) video.srcObject = null;
+    };
   }, [frame]);
   const viewerRef = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useState("");
@@ -30,7 +45,7 @@ export default function ScreenSharePanel({
   const [retryVersion, setRetryVersion] = useState(0);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!available) return;
+    if (!available || !controlConnected) return;
     let cancelled = false;
     // 좌석 변경 시 진행 중인 시그널링 조회와 대기 중인 재시도를 함께 취소한다.
     const signalingController = new AbortController();
@@ -38,7 +53,7 @@ export default function ScreenSharePanel({
     let shareId: string | null = null;
     let timer: ReturnType<typeof setTimeout>;
     let offer: RTCSessionDescriptionInit | null = null;
-    let connectionId = crypto.randomUUID();
+    let connectionId = createRandomId();
     let trickle = false;
     let localCandidates: RTCIceCandidateInit[] = [];
     let appliedCandidates = 0;
@@ -48,6 +63,7 @@ export default function ScreenSharePanel({
     let appliedIceComplete = false;
     let offeredAt = 0;
     let attempts = 0;
+    let relayRetryBackoffLevel = 0;
     let signalingFailures = 0;
     let lastConfirmedAt = Date.now();
     let idleSignaling = true;
@@ -58,46 +74,132 @@ export default function ScreenSharePanel({
     let relayWanted = false;
     let relayVersion = "";
     let relayTimer: ReturnType<typeof setTimeout> | undefined;
+    let relaySubscribed = false;
+    let relayObjectUrl: string | null = null;
     let stopIceGathering: (() => void) | undefined;
+    const updateRelayFrame = (nextUrl: string | null, isObjectUrl = false) => {
+      const previousObjectUrl = relayObjectUrl;
+      relayObjectUrl = isObjectUrl ? nextUrl : null;
+      setRelayFrame(nextUrl);
+      if (previousObjectUrl && previousObjectUrl !== relayObjectUrl) {
+        URL.revokeObjectURL(previousObjectUrl);
+      }
+    };
+    const onRelayFrame = (payload: unknown) => {
+      if (cancelled || !relayWanted) return;
+      const data = payload as {
+        version?: string;
+        frame?: string | null;
+        frameBlob?: Blob | null;
+      } | null;
+      if (data?.version) relayVersion = data.version;
+      if (data?.frameBlob instanceof Blob) {
+        updateRelayFrame(URL.createObjectURL(data.frameBlob), true);
+      } else {
+        updateRelayFrame(
+          data?.frame ? `data:image/jpeg;base64,${data.frame}` : null,
+        );
+      }
+    };
+    const onRelayDisconnect = () => {
+      if (!relaySubscribed) return;
+      dashboardEvents.off("screen:frame", onRelayFrame);
+      dashboardEvents.off("disconnect", onRelayDisconnect);
+      relaySubscribed = false;
+      if (!cancelled && relayWanted && shareId) startRelayPoll();
+    };
     const stopRelayPoll = () => {
       if (relayTimer) {
         clearTimeout(relayTimer);
         relayTimer = undefined;
       }
+      if (relaySubscribed) {
+        dashboardEvents.off("screen:frame", onRelayFrame);
+        dashboardEvents.off("disconnect", onRelayDisconnect);
+        subscribeScreen(null);
+        relaySubscribed = false;
+      }
       relayVersion = "";
-      setRelayFrame(null);
+      updateRelayFrame(null);
       setRelayMode(false);
     };
+    const subscribeRelay = () => {
+      relaySubscribed = true;
+      dashboardEvents.on("screen:frame", onRelayFrame);
+      dashboardEvents.on("disconnect", onRelayDisconnect);
+      subscribeScreen(seatId);
+    };
     const startRelayPoll = () => {
-      if (relayTimer || cancelled || !shareId) return;
+      if (relayTimer || relaySubscribed || cancelled || !shareId) return;
       const activeShareId = shareId;
       setRelayMode(true);
+      // WebSocket 연결 시에는 서버 푸시 알림(screen:frame-available) 기반으로만 프레임을 조회한다.
+      if (dashboardEvents.socketConnected) {
+        subscribeRelay();
+        return;
+      }
+      let pollFailures = 0;
       const tick = async () => {
         relayTimer = undefined;
+        let succeeded = false;
         if (cancelled || !relayWanted || shareId !== activeShareId) return;
+        if (dashboardEvents.socketConnected) {
+          subscribeRelay();
+          return;
+        }
         try {
           const params = new URLSearchParams({ seatId });
           if (relayVersion) params.set("version", relayVersion);
           const response = await fetch(
             `/api/dashboard/screen-frame?${params.toString()}`,
-            { signal: signalingController.signal, cache: "no-store" },
+            {
+              headers: { Accept: "image/jpeg, application/json" },
+              signal: AbortSignal.any([
+                signalingController.signal,
+                AbortSignal.timeout(5000),
+              ]),
+              cache: "no-store",
+              redirect: "error",
+            },
           );
           if (cancelled || !relayWanted || shareId !== activeShareId) return;
           if (response.status === 200) {
-            const data = (await response.json()) as {
-              version?: string;
-              frame?: string | null;
-            };
-            if (data.version) relayVersion = data.version;
-            setRelayFrame(
-              data.frame ? `data:image/jpeg;base64,${data.frame}` : null,
+            succeeded = true;
+            const decoded = await decodeScreenFrameResponse(
+              seatId,
+              response,
+              signalingController.signal,
             );
+            if (
+              !decoded ||
+              cancelled ||
+              !relayWanted ||
+              shareId !== activeShareId
+            )
+              return;
+            if (decoded.version) relayVersion = decoded.version;
+            if (decoded.frameBlob) {
+              updateRelayFrame(URL.createObjectURL(decoded.frameBlob), true);
+            } else {
+              updateRelayFrame(
+                decoded.frame ? `data:image/jpeg;base64,${decoded.frame}` : null,
+              );
+            }
+          } else if (response.status === 204) {
+            succeeded = true;
           }
         } catch {
-          // 다음 주기에 다시 조회한다.
+          // 다음 주기에 지수 백오프로 다시 조회한다.
         } finally {
-          if (!cancelled && relayWanted && shareId === activeShareId) {
-            relayTimer = setTimeout(() => void tick(), 500);
+          pollFailures = succeeded ? 0 : Math.min(pollFailures + 1, 3);
+          const nextDelayMs = succeeded ? 500 : 500 * 2 ** pollFailures;
+          if (
+            !cancelled &&
+            relayWanted &&
+            !relaySubscribed &&
+            shareId === activeShareId
+          ) {
+            relayTimer = setTimeout(() => void tick(), nextDelayMs);
           }
         }
       };
@@ -107,11 +209,12 @@ export default function ScreenSharePanel({
       stopIceGathering?.();
       const previousConnection = connection;
       const previousConnectionId = connectionId;
-      const nextConnectionId = crypto.randomUUID();
+      const nextConnectionId = createRandomId();
+      let relayRegistration: Promise<void> | null = null;
       if (shareId) {
         if (keepRelay && relayWanted) {
           // 중계 모드에서 P2P를 재시도할 때는 새 connectionId를 먼저 등록한 뒤 이전 시청자(P2P/중계)를 정리한다.
-          const registerNext = dashboardMutation(
+          relayRegistration = dashboardMutation(
             "screen-share/signal",
             {
               seatId,
@@ -120,16 +223,18 @@ export default function ScreenSharePanel({
               relayRequested: true,
             },
             { signal: signalingController.signal },
-          ).catch(() => {});
-          void registerNext.finally(() => {
-            void dashboardMutation("screen-share/signal", {
-              seatId,
-              sessionId,
-              shareId,
-              connectionId: previousConnectionId,
-              close: true,
-            }).catch(() => {});
-          });
+          )
+            .then((response) => {
+              if (response.status < 200 || response.status >= 300) return;
+              void dashboardMutation("screen-share/signal", {
+                seatId,
+                sessionId,
+                shareId,
+                connectionId: previousConnectionId,
+                close: true,
+              }).catch(() => {});
+            })
+            .catch(() => {});
         } else if (previousConnection || relayWanted) {
           void dashboardMutation("screen-share/signal", {
             seatId,
@@ -151,6 +256,7 @@ export default function ScreenSharePanel({
       trickle = false;
       disconnectedAt = 0;
       setFrame(null);
+      return relayRegistration;
     };
     async function poll() {
       try {
@@ -233,6 +339,7 @@ export default function ScreenSharePanel({
           relayWanted = false;
           shareId = result.data.shareId;
           attempts = 0;
+          relayRetryBackoffLevel = 0;
           exhausted = false;
           nextAttemptAt = 0;
           setFailed(false);
@@ -262,23 +369,32 @@ export default function ScreenSharePanel({
           if (attempts >= 3) {
             reset();
             exhausted = true;
-            nextAttemptAt = Date.now() + 60000;
+            const retryDelayMs = Math.min(
+              60000 * 2 ** relayRetryBackoffLevel,
+              300000,
+            );
+            relayRetryBackoffLevel = Math.min(relayRetryBackoffLevel + 1, 4);
+            nextAttemptAt = Date.now() + retryDelayMs;
             relayWanted = true;
+            const failedShareId = shareId;
             void dashboardMutation(
               "screen-share/signal",
               {
                 seatId,
                 sessionId,
+                shareId: failedShareId,
                 connectionId,
                 relayRequested: true,
               },
               { signal: signalingController.signal },
-            ).catch(() => {});
-            startRelayPoll();
+            )
+              .catch(() => {})
+              .finally(() => {
+                if (!cancelled && relayWanted && shareId === failedShareId) {
+                  startRelayPoll();
+                }
+              });
             setFailed(true);
-            console.warn(
-              "LCT: WebRTC direct connection failed after 3 attempts; falling back to server relay",
-            );
             setMessage(
               "직접 연결 실패로 서버 중계 모드(P2P 대체)로 전환합니다.",
             );
@@ -286,7 +402,7 @@ export default function ScreenSharePanel({
           }
           attempts++;
           nextAttemptAt = Date.now() + 1000 * 2 ** attempts;
-          reset({ keepRelay: relayWanted });
+          const relayRegistration = reset({ keepRelay: relayWanted });
           const peer = new RTCPeerConnection({
             iceServers: stunIceServers(result.data.iceServers),
           });
@@ -309,6 +425,7 @@ export default function ScreenSharePanel({
               peer.connectionState === "connected"
             ) {
               attempts = 0;
+              relayRetryBackoffLevel = 0;
               disconnectedAt = 0;
               relayWanted = false;
               stopRelayPoll();
@@ -340,6 +457,7 @@ export default function ScreenSharePanel({
               peer.addEventListener("icegatheringstatechange", check);
               stopIceGathering = done;
             });
+          if (relayRegistration) await relayRegistration;
           if (cancelled || connection !== peer) return;
           offer = peer.localDescription?.toJSON() ?? null;
           const sent = await dashboardMutation(
@@ -382,7 +500,7 @@ export default function ScreenSharePanel({
             appliedIceComplete = true;
           }
         }
-      } catch {
+      } catch (error) {
         if (!cancelled) {
           signalingFailures++;
           // 제어 채널 단절은 잠시 허용하되 인증 상태를 장시간 확인할 수 없으면 종료한다.
@@ -393,15 +511,19 @@ export default function ScreenSharePanel({
             (connection !== null || !relayWanted)
           )
             reset({ keepRelay: relayWanted });
-          if (!exhausted) setMessage("화면 공유 연결을 복구하는 중입니다.");
+          const stunError =
+            error instanceof Error && error.message.includes("STUN")
+              ? error.message
+              : null;
+          if (!exhausted)
+            setMessage(stunError ?? "화면 공유 연결을 복구하는 중입니다.");
         }
       } finally {
         if (!cancelled)
           timer = setTimeout(
             poll,
             signalingFailures
-              ? Math.min(1000 * 2 ** Math.min(signalingFailures, 4), 10000) *
-                  (0.75 + Math.random() * 0.25)
+              ? retryInterval(1000, Math.min(signalingFailures, 4), Math.random, 10000)
               : exhausted
                 ? 10000
                 : idleSignaling
@@ -416,22 +538,34 @@ export default function ScreenSharePanel({
     return () => {
       cancelled = true;
       signalingController.abort();
+      requestShareControllerRef.current?.abort();
+      requestShareControllerRef.current = null;
       clearTimeout(timer);
       stopRelayPoll();
       reset();
       relayWanted = false;
+      setFailed(false);
+      setMessage("");
     };
-  }, [seatId, sessionId, available, retryVersion]);
+  }, [seatId, sessionId, available, controlConnected, retryVersion]);
   async function requestShare(reject = false) {
     if (!controlConnected || !incomingRequest) return;
+    requestShareControllerRef.current?.abort();
+    const controller = new AbortController();
+    requestShareControllerRef.current = controller;
     setRequesting(true);
     try {
-      const response = await dashboardMutation("screen-share/request", {
-        seatId,
-        sessionId,
-        cancel: reject,
-        accept: !reject,
-      });
+      const response = await dashboardMutation(
+        "screen-share/request",
+        {
+          seatId,
+          sessionId,
+          cancel: reject,
+          accept: !reject,
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
       if (response.status < 200 || response.status >= 300)
         throw Error(response.data.error || "공유 요청 실패");
       setMessage(
@@ -440,13 +574,19 @@ export default function ScreenSharePanel({
           : "요청을 수락했습니다. 수강생이 화면을 선택하면 표시됩니다.",
       );
     } catch (error) {
+      if (controller.signal.aborted) return;
       setMessage(
         error instanceof Error
           ? error.message
           : "공유 요청 실패. 연결 상태를 확인하세요.",
       );
     } finally {
-      setRequesting(false);
+      if (requestShareControllerRef.current === controller) {
+        requestShareControllerRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setRequesting(false);
+      }
     }
   }
   async function toggleFullscreen() {

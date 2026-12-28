@@ -29,11 +29,18 @@ test("navigation cancels request immediately with original cancellation reason",
 test("request timeout does not cancel the caller's lifecycle controller", async () => {
   const controller = new AbortController();
   const requestSignal = dashboardReadSignal(controller.signal, 10);
-  // AbortSignal.timeout의 타이머와 별도로 테스트가 종료되지 않도록 유지한다.
-  await Promise.race([
-    once(requestSignal, "abort"),
-    delay(1000).then(() => assert.fail("Deadline not enforced")),
-  ]);
+  // AbortSignal.timeout의 타이머와 별도로 테스트가 종료되지 않도록 유지하되, 완료 즉시 타이머를 정리한다.
+  const deadlineGuard = new AbortController();
+  try {
+    await Promise.race([
+      once(requestSignal, "abort"),
+      delay(1000, undefined, { signal: deadlineGuard.signal }).then(() =>
+        assert.fail("Deadline not enforced"),
+      ),
+    ]);
+  } finally {
+    deadlineGuard.abort();
+  }
   assert.equal(requestSignal.reason.name, "TimeoutError");
   assert.equal(controller.signal.aborted, false);
 });

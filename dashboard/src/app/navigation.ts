@@ -1,6 +1,7 @@
 import {
+  BookOpen,
+  FileCheck,
   LayoutDashboard,
-  ChartNoAxesCombined,
   Bell,
   ClipboardList,
   MessageSquare,
@@ -35,14 +36,19 @@ export const NAVIGATION_ITEMS = [
     icon: ClipboardList,
   },
   {
-    id: "lecture-analysis",
-    label: "강의 분석",
-    icon: ChartNoAxesCombined,
-  },
-  {
     id: "seminar-admin",
     label: "설문·평가 관리",
     icon: ShieldCheck,
+  },
+  {
+    id: "report-approval",
+    label: "리포트 승인",
+    icon: FileCheck,
+  },
+  {
+    id: "lecture-materials",
+    label: "강의 자료 관리",
+    icon: BookOpen,
   },
 ] as const;
 

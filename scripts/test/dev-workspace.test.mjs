@@ -3,12 +3,11 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { openDevelopmentWorkspace } from "../dev-workspace.mjs";
 import { projectRoot } from "../project-paths.mjs";
 
 for (const platform of ["win32", "darwin", "linux"]) {
-  test(`${platform}: opens the repository test workspace without a separate profile`, async () => {
+  test(`${platform}: opens a new practice window without placing the ticket in CLI arguments`, async () => {
     const childProcess = new EventEmitter();
     let unreferenced = false;
     childProcess.unref = () => {
@@ -28,22 +27,30 @@ for (const platform of ["win32", "darwin", "linux"]) {
       DASHBOARD_ACCESS_CODE: "server-only",
       INSTRUCTOR_ACCESS_CODE: "server-only",
       OPENROUTER_API_KEY: "server-only",
+      REPORT_OPENROUTER_API_KEY: "server-only",
+      TAVILY_API_KEY: "server-only",
+      REPORT_TAVILY_API_KEY: "server-only",
+      CLOUDFLARE_TUNNEL_TOKEN: "server-only",
+      TUNNEL_TOKEN: "server-only",
     };
     const launch = openDevelopmentWorkspace({
       projectRoot,
       platform,
       environment,
       connectionIdentity,
+      prepareLaunch(root, identity) {
+        assert.equal(root, projectRoot);
+        assert.deepEqual(identity, connectionIdentity);
+        return { workspace: resolve(root, "test-workspace"), cancel() {} };
+      },
       pathExists: () => false,
       spawnProcess(command, args, options) {
         assert.equal(command, platform === "win32" ? "code.cmd" : "code");
         assert.deepEqual(args, [
           "--new-window",
-          `--extensionDevelopmentPath=${resolve(projectRoot, "extension/vscode-extension")}`,
-          `--extensionEnvironment=${JSON.stringify({ LCT_DEV_CONNECTION: JSON.stringify(connectionIdentity) })}`,
-          "--folder-uri",
-          pathToFileURL(resolve(projectRoot, "test-workspace")).href,
+          resolve(projectRoot, "test-workspace"),
         ]);
+        assert.ok(!args.join(" ").includes(connectionIdentity.ticket));
         for (const key of [
           "LCT_DEV_CONNECTION",
           "LCT_DEV_LAUNCH_TOKEN",
@@ -51,6 +58,11 @@ for (const platform of ["win32", "darwin", "linux"]) {
           "DASHBOARD_ACCESS_CODE",
           "INSTRUCTOR_ACCESS_CODE",
           "OPENROUTER_API_KEY",
+          "REPORT_OPENROUTER_API_KEY",
+          "TAVILY_API_KEY",
+          "REPORT_TAVILY_API_KEY",
+          "CLOUDFLARE_TUNNEL_TOKEN",
+          "TUNNEL_TOKEN",
         ])
           assert.equal(options.env[key], undefined);
         assert.equal(options.env.VSCODE_IPC_HOOK_CLI, undefined);
@@ -74,6 +86,11 @@ test("VS Code launch failures are reported without stopping the server", async (
   const errors = [];
   const launch = openDevelopmentWorkspace({
     projectRoot,
+    connectionIdentity: { ticket: "test-ticket" },
+    prepareLaunch: (root) => ({
+      workspace: resolve(root, "test-workspace"),
+      cancel() {},
+    }),
     environment: { LCT_CODE_EXE: "custom-code" },
     spawnProcess(command) {
       assert.equal(command, "custom-code");
@@ -91,6 +108,11 @@ test("CLI failure after spawn rejects the development launch request", async () 
   childProcess.unref = () => {};
   const launch = openDevelopmentWorkspace({
     projectRoot,
+    connectionIdentity: { ticket: "test-ticket" },
+    prepareLaunch: (root) => ({
+      workspace: resolve(root, "test-workspace"),
+      cancel() {},
+    }),
     spawnProcess: () => childProcess,
     reportError: () => {},
   });
@@ -107,6 +129,11 @@ test("a missing VS Code executable reports a real process startup failure", asyn
   await assert.rejects(
     openDevelopmentWorkspace({
       projectRoot,
+      connectionIdentity: { ticket: "test-ticket" },
+      prepareLaunch: (root) => ({
+        workspace: resolve(root, "test-workspace"),
+        cancel() {},
+      }),
       environment: { ...process.env, LCT_CODE_EXE: invalidExecutable },
       reportError: () => {},
     }),

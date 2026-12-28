@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 import {
@@ -207,20 +206,6 @@ test("Ctrl+F5 snapshot without debugger execution data is accepted and invalid t
   assert.equal(data.items[0].sources[0].content, "print(42)");
   assert.equal(data.items[0].execution, undefined);
 });
-
-test("server dev command does not restart a live lecture on source file saves", () => {
-  const { scripts } = JSON.parse(requireFile("package.json"));
-  assert.ok(!scripts.start.includes("--watch"));
-  const launcher = requireFile("../scripts/start.mjs");
-  assert.match(launcher, /\["--use-system-ca", "--env-file-if-exists=\.env", "src\/index\.js"\],\s*"server"/);
-});
-
-function requireFile(relativePath) {
-  return readFileSync(
-    new URL(`../../${relativePath}`, import.meta.url),
-    "utf8",
-  );
-}
 
 test("a representative project survives extension disk queue, upload, journal, WebSocket notification and dashboard detail", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "lct-project-regression-"));

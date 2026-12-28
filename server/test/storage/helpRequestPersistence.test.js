@@ -20,7 +20,6 @@ test("help history persists independently without duplicate activity logs", (t) 
     telemetrySessionId: "session",
   };
   const call = previousStore.create(student);
-  assert.equal(call.pendingEvents?.length ?? 0, 0);
   previousStore.transition(
     call.id,
     "start",
@@ -30,7 +29,6 @@ test("help history persists independently without duplicate activity logs", (t) 
   );
   const currentLogs = createActivityLogStore(activityFile);
   const currentStore = createHelpRequestStore(historyFile, currentLogs.run);
-  currentStore.flushActivity(currentLogs.recordHelp);
   assert.equal(currentStore.snapshot(previousLogs.run.id).length, 1);
   assert.deepEqual(
     currentLogs.query(new URLSearchParams({ runId: previousLogs.run.id }))
@@ -179,6 +177,8 @@ test("durable link intent survives failure and restart without duplicate links",
 });
 
 test("failed link does not block unrelated calls or prematurely acknowledge restored links", async (t) => {
+  let currentTime = Date.now();
+  t.mock.method(Date, "now", () => currentTime);
   const directory = mkdtempSync(join(tmpdir(), "lct-link-isolation-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const history = join(directory, "help.json");
@@ -212,6 +212,12 @@ test("failed link does not block unrelated calls or prematurely acknowledge rest
   });
   assert.deepEqual(attempted, [original.id, unrelated.id]);
   attempted.length = 0;
+  // 백오프 기간에는 실패한 연결을 재시도하지 않고 복원된 연결도 보류한다.
+  await second.flushLinks(async (_, request) => {
+    attempted.push(request.id);
+  });
+  assert.deepEqual(attempted, []);
+  currentTime += 1_000;
   await second.flushLinks(async (_, request) => {
     attempted.push(request.id);
   });
@@ -228,11 +234,18 @@ test("capture labels remain independent of support completion", () => {
   const store = createHelpRequestStore(null, run);
   const student = { seatId: "seat-1", clientId: "student", telemetrySessionId: "session" };
   const call = store.create(student, null, 1, null, true);
-  const label = store.transition(call.id, "label", { errorType: "TypeError", captureNote: "비고" }, run.id, call.revision);
+  // 라벨은 호출 상태와 별도의 revision을 사용한다.
+  const label = store.transition(call.id, "label", { errorType: "TypeError", captureNote: "비고" }, run.id, 0);
   assert.equal(label.status, 200);
-  const started = store.transition(call.id, "start", {}, run.id, label.request.revision, () => true);
+  assert.equal(label.request.labelRevision, 1);
+  assert.equal(label.request.revision, call.revision);
+  const started = store.transition(call.id, "start", {}, run.id, call.revision, () => true);
   const completed = store.transition(call.id, "complete", {}, run.id, started.request.revision);
   assert.equal(completed.request.errorType, "TypeError");
   assert.equal(completed.request.captureNote, "비고");
-  assert.equal(store.transition(call.id, "label", { errorType: "", captureNote: "수정" }, run.id, completed.request.revision).status, 200);
+  const edited = store.transition(call.id, "label", { errorType: "", captureNote: "수정" }, run.id, completed.request.labelRevision);
+  assert.equal(edited.status, 200);
+  assert.equal(edited.request.status, "completed");
+  assert.equal(edited.request.revision, completed.request.revision);
+  assert.equal(edited.request.labelRevision, 2);
 });

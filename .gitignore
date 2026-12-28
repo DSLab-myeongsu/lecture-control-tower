@@ -22,9 +22,14 @@ coverage/
 
 # 실행 데이터 및 로그
 /server/data/
+/report/output/
 logs/
+*-runs/
 *.log
 *.jsonl
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 
 # 캐시 및 임시 파일
 .cache/

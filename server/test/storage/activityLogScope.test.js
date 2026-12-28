@@ -20,7 +20,6 @@ test("activity history is isolated by lecture and run, with only business events
     const student = { seatId: "seat-1", seatNumber: 1 };
     first.recordConnection(student, "student_connected");
     first.recordConnection(student, "student_disconnected");
-    first.recordHelp({}, "requested");
     const question = {
       ...student,
       id: "q1",
@@ -45,15 +44,15 @@ test("activity history is isolated by lecture and run, with only business events
     assert.equal(second.snapshot().length, 0);
     assert.equal(third.query(params).summary.total, 4);
     assert.equal(third.query(params).summary.questions, 1);
-    assert.equal(
-      [...third.exportJsonlChunks(params)].join(""),
-      third.exportJsonl(params),
-    );
     assert.throws(() =>
       third.exportJsonlChunks(new URLSearchParams({ type: "invalid" })),
     );
     assert.equal(
-      third.exportJsonl(params).trim().split("\n").map(JSON.parse).length,
+      [...third.exportJsonlChunks(params)]
+        .join("")
+        .trim()
+        .split("\n")
+        .map(JSON.parse).length,
       4,
     );
     assert.throws(() =>
@@ -108,7 +107,7 @@ test("lecture names are exact folder names and log filters include legacy named 
       runId: first.run.id,
     });
     assert.equal(third.query(params).summary.connected, 1);
-    assert.equal(third.exportJsonl(params).trim().split("\n").length, 1);
+    assert.equal([...third.exportJsonlChunks(params)].join("").trim().split("\n").length, 1);
     assert.equal(
       second.query(
         new URLSearchParams({ lectureName: "AI_Agent", runId: "legacy-run" }),
@@ -234,8 +233,14 @@ test("help capture, question attachment, analysis fields, and help completion ov
 
     const analysisLog = result.items.find((l) => l.type === "error_analysis");
     assert.ok(analysisLog.detail.includes("오류 유형: SyntaxError"));
-    assert.ok(analysisLog.detail.includes("추정 오류 원인: 닫는 괄호가 누락되었습니다."));
-    assert.ok(analysisLog.detail.includes("해결 방법: 함수 호출 끝에 )를 추가하세요."));
+    assert.ok(
+      analysisLog.detail.includes(
+        "추정 오류 원인: 닫는 괄호가 누락되었습니다.",
+      ),
+    );
+    assert.ok(
+      analysisLog.detail.includes("해결 방법: 함수 호출 끝에 )를 추가하세요."),
+    );
 
     const completedLog = result.items.find((l) => l.type === "help_completed");
     assert.equal(completedLog.supportRecord.errorRelated, false);
@@ -244,8 +249,8 @@ test("help capture, question attachment, analysis fields, and help completion ov
     assert.equal(completedLog.supportRecord.recordUpdatedAt, updatedAt);
 
     // JSONL 내보내기에도 중복 없이 1건만 존재해야 함
-    const exported = store
-      .exportJsonl(params)
+    const exported = [...store.exportJsonlChunks(params)]
+      .join("")
       .trim()
       .split("\n")
       .map(JSON.parse);
@@ -330,4 +335,45 @@ test("help capture label saves label metadata and overwrites cleanly on edit", (
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("survey roster preserves the last full seat layout for each run", (context) => {
+  const root = mkdtempSync(join(tmpdir(), "lct-survey-roster-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "activity.json");
+  const first = createActivityLogStore(file);
+  first.saveSurveySeatLayout({
+    seatPositions: [{ id: "seat-1", seatNumber: 1 }],
+  });
+  first.recordConnection(
+    { seatId: "seat-1", seatNumber: 1 },
+    "student_connected",
+  );
+  first.saveSurveySeatLayout({
+    seatPositions: [
+      { id: "seat-1", seatNumber: 1 },
+      { id: "online-1", seatNumber: 1 },
+      { id: "seat-2", seatNumber: 2 },
+    ],
+  });
+  const olderUnified = createActivityLogStore(file);
+  writeFileSync(
+    join(olderUnified.runDirectory, "seat-layout.json"),
+    JSON.stringify({
+      seatPositions: [{ id: "seat-5", seatNumber: 1 }],
+    }),
+  );
+  const missingLayout = createActivityLogStore(file);
+  const current = createActivityLogStore(file);
+  const runs = current.listRuns();
+  assert.deepEqual(current.surveySeatRoster(first.run.id, runs), [
+    { seatId: "seat-1", seatNumber: 1 },
+    { seatId: "online-1", seatNumber: 1 },
+    { seatId: "seat-2", seatNumber: 2 },
+  ]);
+  assert.deepEqual(current.surveySeatRoster(olderUnified.run.id, runs), [
+    { seatId: "seat-5", seatNumber: 1 },
+  ]);
+  assert.equal(current.surveySeatRoster(missingLayout.run.id, runs), null);
+  assert.equal(current.surveySeatRoster("legacy", runs), null);
 });

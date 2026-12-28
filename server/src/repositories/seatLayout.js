@@ -325,8 +325,17 @@ export function createSeatLayoutStore(
     };
     persist(updated);
     layout = updated;
+    rebuildSeatIndex();
     return { status: 200, layout };
   }
+
+  let seatNumberById = new Map();
+  function rebuildSeatIndex() {
+    seatNumberById = new Map(
+      layout.seatPositions.map((seat) => [seat.id, seat.seatNumber]),
+    );
+  }
+  rebuildSeatIndex();
 
   return {
     snapshot: () => layout,
@@ -337,8 +346,6 @@ export function createSeatLayoutStore(
           seat.id.startsWith(area === "online" ? "online-" : "seat-") &&
           seat.seatNumber === seatNumber,
       )?.id,
-    numberFor: (seatId) =>
-      layout.seatPositions.find((seat) => seat.id === seatId)?.seatNumber ??
-      null,
+    numberFor: (seatId) => seatNumberById.get(seatId) ?? null,
   };
 }

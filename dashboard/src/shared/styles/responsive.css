@@ -123,7 +123,6 @@
   min-width: 0;
   max-width: 100%;
 }
-.lct-work-execution-meta,
 .lct-work-counts,
 .lct-notebook-cell-footer {
   flex-wrap: wrap;
@@ -256,8 +255,7 @@
     padding: 5px 7px;
     font-size: 11px;
   }
-  .header-profile,
-  .brand-caption {
+  .header-profile {
     display: none;
   }
   .sidebar {
@@ -438,9 +436,7 @@
   .lct-question-card {
     padding: 12px;
   }
-  .lct-question-actions > button {
-    min-height: 40px;
-  }
+  
   .lct-question-status {
     margin-left: 0;
   }
@@ -476,9 +472,7 @@
   }
 }
 @media (max-width: 360px) {
-  .lct-seat-area-icon {
-    display: none;
-  }
+  
   .brand-name {
     font-size: 12px;
   }

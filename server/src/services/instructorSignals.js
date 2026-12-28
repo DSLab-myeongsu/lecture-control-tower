@@ -1,4 +1,4 @@
-import { randomBytes, createHmac } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { matchesSecret, bearerToken } from "./studentAuth.js";
 import { createAuthRateLimit, authenticationSource } from "./authRateLimit.js";
 import { readJson, sendJson } from "../http/json.js";
@@ -21,25 +21,76 @@ export function createInstructorSignals(
   selectedQuestions = () => [],
   {
     history = () => [],
+    surveyResults = null,
+    surveyRevision = () => undefined,
     complete = () => ({
       status: 503,
       error: "질문 처리 기능을 사용할 수 없습니다.",
     }),
+    allowedExtensionIds: configuredExtensionIds = null,
+    requireAllowlist = false,
+    log = () => {},
   } = {},
 ) {
-  // 강사 전용 토큰은 집계·전달 질문 조회 및 전달 질문 완료에만 사용한다.
-  const token = createHmac("sha256", randomBytes(32))
-    .update("instructor-signals")
-    .digest("base64url");
+  // 강사 전용 세션 토큰: 로그인별로 발급하며 만료·상한을 두어 단일 고정 토큰 공유를 방지한다.
+  const TOKEN_TTL_MS = 24 * 60 * 60_000;
+  const MAX_TOKENS = 64;
+  const issuedTokens = new Map();
   const attempts = createAuthRateLimit();
-  const validToken = (value) =>
-    Boolean(accessCode && matchesSecret(value, token));
+  let allowlistWarned = false;
+  function pruneTokens(now = Date.now()) {
+    for (const [value, expiresAt] of issuedTokens) {
+      if (expiresAt <= now) issuedTokens.delete(value);
+    }
+  }
+  function issueToken() {
+    const now = Date.now();
+    pruneTokens(now);
+    const token = randomBytes(32).toString("base64url");
+    while (issuedTokens.size >= MAX_TOKENS) {
+      issuedTokens.delete(issuedTokens.keys().next().value);
+    }
+    issuedTokens.set(token, now + TOKEN_TTL_MS);
+    return token;
+  }
+  const validToken = (value) => {
+    if (!accessCode || typeof value !== "string" || !value) return false;
+    const now = Date.now();
+    pruneTokens(now);
+    for (const issued of issuedTokens.keys()) {
+      if (matchesSecret(value, issued)) return true;
+    }
+    return false;
+  };
   const snapshot = () => ({
     ...summarizeLectureSignals(students),
     questions: selectedQuestions(),
+    ...(surveyRevision() !== undefined
+      ? { surveyRevision: surveyRevision() }
+      : {}),
   });
-  const extensionOrigin = (request) =>
-    /^chrome-extension:\/\/[a-p]{32}$/.test(request.headers.origin ?? "");
+  const allowedExtensionIds = new Set(
+    Array.isArray(configuredExtensionIds)
+      ? configuredExtensionIds
+      : (process.env.INSTRUCTOR_EXTENSION_IDS ?? "")
+          .split(",")
+          .map((value) => value.trim())
+          .filter((value) => /^[a-p]{32}$/.test(value)),
+  );
+  const extensionOrigin = (request) => {
+    const match = /^chrome-extension:\/\/([a-p]{32})$/.exec(
+      request.headers.origin ?? "",
+    );
+    if (!match) return false;
+    if (!allowedExtensionIds.size) {
+      if (!allowlistWarned) {
+        allowlistWarned = true;
+        log("warn", "instructor_extension_allowlist_missing");
+      }
+      return !requireAllowlist;
+    }
+    return allowedExtensionIds.has(match[1]);
+  };
 
   async function handle(request, response, path, mode) {
     if (!accessCode || !["main", "tls", "tunnel"].includes(mode))
@@ -69,8 +120,12 @@ export function createInstructorSignals(
       }
       if (!matchesSecret(body.accessCode, accessCode)) {
         attempts.fail(source);
+        log("warn", "instructor_login_failed", { statusCode: 401 });
         return sendJson(response, 401, { error: "Invalid access code" });
       }
+      attempts.reset(source);
+      const token = issueToken();
+      log("info", "instructor_login_succeeded");
       return sendJson(response, 200, { token });
     }
     if (path === "/api/instructor/signals" && request.method === "GET") {
@@ -80,6 +135,19 @@ export function createInstructorSignals(
           code: "INSTRUCTOR_AUTH_REQUIRED",
         });
       return sendJson(response, 200, snapshot());
+    }
+    if (path === "/api/instructor/survey-results" && request.method === "GET") {
+      if (!validToken(bearerToken(request)))
+        return sendJson(response, 401, {
+          error: "Instructor authentication required",
+          code: "INSTRUCTOR_AUTH_REQUIRED",
+        });
+      if (!surveyResults)
+        return sendJson(response, 404, {
+          error: "Survey unavailable",
+          code: "SURVEY_UNAVAILABLE",
+        });
+      return await surveyResults(request, response, path);
     }
     if (
       (path === "/api/instructor/questions" && request.method === "GET") ||
@@ -104,6 +172,8 @@ export function createInstructorSignals(
       if (typeof body?.id !== "string" || body.id.length > 128)
         return sendJson(response, 400, { error: "질문을 선택하세요." });
       const result = complete(body.id, body.expectedRevision);
+      if (!result.error && !result.replayed)
+        log("info", "instructor_question_completed");
       return sendJson(
         response,
         result.status,

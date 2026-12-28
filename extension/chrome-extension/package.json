@@ -1,11 +1,12 @@
 {
-  "name": "lecture-control-chrome",
-  "version": "0.0.1",
+  "name": "lecture-control-tower",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test \"test/**/*.test.js\"",
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "dev": "node build.mjs --dev"
   },
   "devDependencies": {
     "vite": "^8.4.0"

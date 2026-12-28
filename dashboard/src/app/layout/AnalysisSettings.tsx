@@ -1,15 +1,24 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Settings } from "lucide-react";
 
 const endpoint = "/api/dashboard/analysis-settings";
 
 export default function AnalysisSettings() {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const requestControllerRef = useRef<AbortController | null>(null);
   const [limit, setLimit] = useState("");
   const [totalLimit, setTotalLimit] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const abortPending = () => {
+    requestControllerRef.current?.abort();
+    requestControllerRef.current = null;
+  };
+  useEffect(() => abortPending, []);
   async function openSettings() {
+    abortPending();
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
     setLimit("");
     setTotalLimit("");
     setError("");
@@ -18,25 +27,33 @@ export default function AnalysisSettings() {
     try {
       const response = await fetch(endpoint, {
         cache: "no-store",
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
       });
       if (!response.ok) throw new Error("AI 진단 설정을 불러올 수 없습니다.");
       const data = await response.json();
+      if (controller.signal.aborted) return;
       setLimit(String(data.maxInputTokens));
       setTotalLimit(String(data.maxTotalInputTokens));
     } catch (error) {
+      if (controller.signal.aborted) return;
       setError(error instanceof Error ? error.message : "설정 조회 실패");
     } finally {
-      setBusy(false);
+      if (requestControllerRef.current === controller) {
+        requestControllerRef.current = null;
+        setBusy(false);
+      }
     }
   }
   const validLimit = (value: string) =>
     /^\d+$/.test(value) &&
     Number.isSafeInteger(Number(value)) &&
     Number(value) > 0;
-  const valid = validLimit(limit) && validLimit(totalLimit);
+  const valid = validLimit(limit) && validLimit(totalLimit) && Number(limit) <= Number(totalLimit);
   async function saveSettings() {
     if (!valid || busy) return;
+    abortPending();
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
     setBusy(true);
     setError("");
     try {
@@ -47,17 +64,22 @@ export default function AnalysisSettings() {
           maxInputTokens: Number(limit),
           maxTotalInputTokens: Number(totalLimit),
         }),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
       });
       const data = await response.json();
+      if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(data.error || "설정 저장 실패");
       setLimit(String(data.maxInputTokens));
       setTotalLimit(String(data.maxTotalInputTokens));
       dialogRef.current?.close();
     } catch (error) {
+      if (controller.signal.aborted) return;
       setError(error instanceof Error ? error.message : "설정 저장 실패");
     } finally {
-      setBusy(false);
+      if (requestControllerRef.current === controller) {
+        requestControllerRef.current = null;
+        setBusy(false);
+      }
     }
   }
   return (
@@ -76,8 +98,13 @@ export default function AnalysisSettings() {
         ref={dialogRef}
         className="lct-budget-dialog"
         aria-labelledby="lct-settings-title"
-        onCancel={(event) => {
-          if (busy) event.preventDefault();
+        onCancel={() => {
+          abortPending();
+          setBusy(false);
+        }}
+        onClose={() => {
+          abortPending();
+          setBusy(false);
         }}
       >
         <form

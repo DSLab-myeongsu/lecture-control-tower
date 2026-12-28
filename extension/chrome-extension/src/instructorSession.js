@@ -38,6 +38,9 @@ export function createInstructorSession({
             },
             connected: snapshot.connected,
             responded: snapshot.responded,
+            ...(snapshot.surveyRevision !== undefined
+              ? { surveyRevision: snapshot.surveyRevision }
+              : {}),
             ...(snapshot.questions
               ? {
                   questions: snapshot.questions.map(
@@ -65,7 +68,16 @@ export function createInstructorSession({
     recovering = false;
     const previous = socket;
     socket = undefined;
-    previous?.close();
+    if (previous) {
+      previous.onmessage = null;
+      previous.onerror = null;
+      previous.onclose = null;
+      try {
+        previous.close();
+      } catch {
+        /* 이미 종료 중인 소켓은 무시한다. */
+      }
+    }
   }
 
   async function logout() {
@@ -90,7 +102,7 @@ export function createInstructorSession({
       return;
     }
     if (session && !socket && !recovering && !retryTimer) {
-      publish("reconnecting");
+      publish("reconnecting", state.snapshot);
       connect();
     }
   }
@@ -98,17 +110,22 @@ export function createInstructorSession({
   function scheduleRetry(attempt) {
     if (attempt !== generation || !session) return;
     recovering = false;
+    const jitteredDelay = Math.max(
+      250,
+      Math.round(retryDelay * (0.75 + Math.random() * 0.5)),
+    );
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
       void wake().catch(() => scheduleRetry(attempt));
-    }, retryDelay);
+    }, jitteredDelay);
     retryDelay = Math.min(retryDelay * 2, 10000);
   }
 
   async function recover(attempt) {
     if (attempt !== generation || !session) return;
     recovering = true;
-    publish("reconnecting");
+    // 대체 통신(HTTP) 전환·재시도 중 직전 유효 스냅샷을 유지해 상태 유실과 깜빡임을 방지한다.
+    publish("reconnecting", state.snapshot);
     try {
       if (!(await permissionGranted())) {
         if (attempt === generation) {
@@ -127,7 +144,11 @@ export function createInstructorSession({
       if (attempt !== generation) return;
       // 터널 장애로 받은 일반 401/403 응답은 인증 만료로 간주하지 않는다.
       if (
-        ["INSTRUCTOR_AUTH_REQUIRED", "INSTRUCTOR_DISABLED"].includes(error.code)
+        [
+          "INSTRUCTOR_AUTH_REQUIRED",
+          "INSTRUCTOR_DISABLED",
+          "LOCAL_DEVELOPMENT_ONLY",
+        ].includes(error.code)
       )
         return logout();
     }
@@ -160,6 +181,10 @@ export function createInstructorSession({
       if (!current()) return;
       try {
         const snapshot = JSON.parse(data);
+        if (snapshot?.event === "realtime:heartbeat") {
+          resetWatchdog();
+          return;
+        }
         if (!validSnapshot(snapshot)) return connection.close();
         retryDelay = 1000;
         publish("connected", snapshot);
@@ -168,7 +193,13 @@ export function createInstructorSession({
         connection.close();
       }
     };
-    connection.onerror = () => connection.close();
+    connection.onerror = () => {
+      try {
+        connection.close();
+      } catch {
+        /* 이미 종료 중인 소켓은 무시한다. */
+      }
+    };
     connection.onclose = () => {
       if (!current()) return;
       socket = undefined;
@@ -207,12 +238,18 @@ export function createInstructorSession({
 
   function subscribe(port) {
     subscribers.add(port);
-    port.onDisconnect.addListener(() => subscribers.delete(port));
+    const unsubscribe = () => {
+      subscribers.delete(port);
+      port.onDisconnect?.removeListener?.(unsubscribe);
+    };
     try {
       port.postMessage(state);
     } catch {
       subscribers.delete(port);
+      return unsubscribe;
     }
+    port.onDisconnect.addListener(unsubscribe);
+    return unsubscribe;
   }
 
   function view() {
@@ -228,6 +265,16 @@ export function createInstructorSession({
     if (!session || !(await permissionGranted()))
       throw Error("강사 접속 및 서버 접근 권한을 확인하세요.");
     return request(serverUrl, "questions", { token: session.token });
+  }
+  async function surveyResults({ phase } = {}) {
+    if (!session || !(await permissionGranted()))
+      throw Error("강사 접속 및 서버 접근 권한을 확인하세요.");
+    const query = new URLSearchParams({
+      phase: phase === "evaluation" ? "evaluation" : "survey",
+    });
+    return request(serverUrl, "survey-results?" + query, {
+      token: session.token,
+    });
   }
   async function completeQuestion(id, expectedRevision) {
     if (!session || !(await permissionGranted()))
@@ -245,6 +292,7 @@ export function createInstructorSession({
     subscribe,
     view,
     questions,
+    surveyResults,
     completeQuestion,
     get active() {
       return Boolean(session);

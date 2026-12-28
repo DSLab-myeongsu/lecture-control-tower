@@ -1,4 +1,4 @@
-import { Activity, useEffect, useState } from "react";
+import { Activity, useEffect, useMemo, useState } from "react";
 import DashboardLayout from "./app/layout/DashboardLayout";
 import { isSeminarAdminAvailable, type NavigationId } from "./app/navigation";
 import DashboardPage from "./features/seating/DashboardPage";
@@ -7,8 +7,8 @@ import HelpRequestsPage from "./features/helpRequests/HelpRequestsPage";
 import HelpRequestNotifications from "./features/helpRequests/components/HelpRequestNotifications";
 import { useLiveDashboard } from "./shared/hooks/useLiveDashboard";
 import ActivityLogsPage from "./features/activityLogs/ActivityLogsPage";
-import LectureAnalysisPage from "./features/lectureAnalysis/LectureAnalysisPage";
 import SeminarAdminPage from "./features/seminarAdmin/SeminarAdminPage";
+import ReportFeature from "./features/reports/ReportFeature";
 import type { Seat } from "./shared/types/dashboard";
 import {
   formatDashboardRoute,
@@ -71,21 +71,40 @@ export default function App() {
     });
   }
 
+  const {
+    professorQuestions,
+    assistantQuestions,
+    professorCount,
+    pendingQuestionCount,
+  } = useMemo(() => {
+    const professor = [];
+    const assistant = [];
+    let pendingProfessor = 0;
+    let pendingAssistant = 0;
+    for (const question of live.onlineQuestions) {
+      if (question.kind === "professor") {
+        professor.push(question);
+        if (!question.answeredAt && !question.presentedAt) pendingProfessor++;
+      } else {
+        assistant.push(question);
+        if (!question.tags?.length) pendingAssistant++;
+      }
+    }
+    return {
+      professorQuestions: professor,
+      assistantQuestions: assistant,
+      professorCount: pendingProfessor,
+      pendingQuestionCount: pendingAssistant,
+    };
+  }, [live.onlineQuestions]);
+
   return (
     <DashboardLayout
       lectureName={live.serverRun?.lectureName}
       activeMenu={activeMenu}
       onMenuChange={changeMenu}
-      professorCount={
-        live.onlineQuestions.filter(
-          (q) => q.kind === "professor" && !q.answeredAt && !q.presentedAt,
-        ).length
-      }
-      pendingQuestionCount={
-        live.onlineQuestions.filter(
-          (question) => question.kind !== "professor" && !question.tags?.length,
-        ).length
-      }
+      professorCount={professorCount}
+      pendingQuestionCount={pendingQuestionCount}
       pendingHelpCount={live.pendingHelpRequests.length}
       connectionStatus={live.connectionStatus}
     >
@@ -96,6 +115,7 @@ export default function App() {
         acceptedNotices={live.acceptedNotices}
         connectionStatus={live.connectionStatus}
       />
+      <ReportFeature activeMenu={activeMenu} />
       <div hidden={activeMenu !== "dashboard"}>
         <DashboardPage
           focusSeat={focusSeat}
@@ -124,23 +144,20 @@ export default function App() {
             key={live.serverRun?.id ?? "connecting"}
             professor={questionMenu === "professor"}
             availableTags={live.questionTags}
-            questions={live.onlineQuestions.filter(
-              (question) =>
-                (question.kind === "professor") ===
-                (questionMenu === "professor"),
-            )}
+            questions={
+              questionMenu === "professor"
+                ? professorQuestions
+                : assistantQuestions
+            }
             connected={live.connectionStatus === "connected"}
           />
         </Activity>
       ))}
       <Activity mode={activeMenu === "activity-logs" ? "visible" : "hidden"}>
-        <ActivityLogsPage key={live.serverRun?.id ?? "connecting"} {...live} />
-      </Activity>
-      <Activity mode={activeMenu === "lecture-analysis" ? "visible" : "hidden"}>
-        <LectureAnalysisPage
-          onlineQuestions={live.onlineQuestions}
-          helpRequests={live.helpRequests}
-          connectionStatus={live.connectionStatus}
+        <ActivityLogsPage
+          key={live.serverRun?.id ?? "connecting"}
+          {...live}
+          active={activeMenu === "activity-logs"}
         />
       </Activity>
       {activeMenu === "seminar-admin" && <SeminarAdminPage />}
