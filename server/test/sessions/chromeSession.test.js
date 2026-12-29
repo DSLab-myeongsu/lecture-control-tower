@@ -523,7 +523,7 @@ test("development launch accepts only a current seat and unused editor ticket", 
     aiAnalysisAllowed: false,
   });
   const identity = {
-    serverUrl: "http://localhost:3000",
+    serverUrl: "http://127.0.0.1:3000",
     seatId: browser.seatId,
     clientId: browser.clientId,
     runId: browser.runId,

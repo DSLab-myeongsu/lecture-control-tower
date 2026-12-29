@@ -316,6 +316,7 @@ const HTTP_ONLY_ACTIONS = new Set([
   "connect",
   "chrome/cancel-registration",
   "chrome/editor-ticket",
+  "chrome/editor-revoke",
   "chrome/disconnect",
   "disconnect",
   "chrome/screen-share/frame",

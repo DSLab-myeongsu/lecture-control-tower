@@ -4,6 +4,7 @@ import {
   createQuestionList,
   createPopupScrollReset,
   editorConsentNote,
+  editorLinkView,
   renderSurveyConsents,
   setAttribute,
   setText,
@@ -175,4 +176,25 @@ test("seat connection and survey transitions reset scroll only once per screen",
   update({ connected: true, state: {} });
   flush();
   assert.equal(scrollTop, 0);
+});
+
+test("auto reconnect hides manual launch and consent prompts until the server stops preserving the token", () => {
+  for (const aiAnalysisAllowed of [true, false]) {
+    const consent = { workSharingAllowed: true, aiAnalysisAllowed };
+    const pending = editorLinkView(
+      { editorReconnectPending: true, editorPreviouslyConnected: true },
+      true,
+      consent,
+    );
+    assert.equal(pending.status, "VS Code 재연결 시도 중");
+    assert.equal(pending.showTicket, false);
+    assert.equal(pending.showConsent, false);
+    const stopped = editorLinkView(
+      { editorReconnectPending: false, editorPreviouslyConnected: true },
+      true,
+      consent,
+    );
+    assert.equal(stopped.status, "미연동");
+    assert.equal(stopped.showTicket || stopped.showConsent, true);
+  }
 });

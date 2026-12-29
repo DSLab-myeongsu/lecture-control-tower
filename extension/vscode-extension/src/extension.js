@@ -31,7 +31,6 @@ const MAX_PENDING_LOG_ENTRIES = 500;
 const MAX_LOG_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_LOG_FILES = 20;
 let activeLogLevel = "info";
-let activeIsDevelopmentHost = false;
 const EXTENSION_LOG_FILE_PATTERN =
   /^extension-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9-]{36}\.jsonl?$/i;
 
@@ -47,18 +46,26 @@ let logWriteTimer;
 let logWriteQueue = Promise.resolve();
 let startupConnection = Promise.resolve();
 let developmentLaunchTimer;
-let developmentResumeTimer;
+let sessionResumeTimer;
+let nextIdleResumeCheckAt = 0;
+let handoffFallbackTimer;
+let cancelPendingHandoff;
 let windowRegistryTimer;
 let shuttingDown = false;
 let workspaceChangeTask;
 const {
   PRODUCTION_SERVER,
   isServerProjectWorkspace,
-  isWorkspaceEligible,
+  isWorkspaceShareable,
+  isPracticeWorkspace,
+  writeDevelopmentLaunch,
+  isServerWindow,
   takeDevelopmentLaunch,
   readLocalServerRuntime,
-  registerEligibleWindow,
-  unregisterEligibleWindow,
+  readLocalServerRuntimeMarker,
+  readLocalServerProjectRoot,
+  registerWindow,
+  unregisterWindow,
   listEligibleWindows,
   writeTargetedLaunch,
   takeTargetedLaunch,
@@ -68,6 +75,15 @@ const {
 } = require("./network/developmentWorkspace");
 // 한 VS Code 확장 호스트의 실행 수명에만 유효한 식별자.
 const extensionHostId = randomUUID();
+const {
+  refreshProcessTable,
+  processIdentity,
+} = require("./network/processIdentity");
+let windowProcessTable = new Map();
+let observedRuntimeRunId;
+const terminalProcesses = new WeakMap();
+let terminalRefreshTask;
+let windowWasExcluded = false;
 
 function networkErrorCode(error) {
   return (
@@ -313,6 +329,22 @@ const isTransient = (error) =>
   error.status
     ? transientStatuses.has(error.status)
     : !permanentNetworkCodes.has(networkErrorCode(error));
+const sessionRejected = (error) =>
+  [401, 403, 404, 409, 410].includes(error.status) &&
+  [
+    "SESSION_AUTH_REQUIRED",
+    "SESSION_AUTH_FAILED",
+    "SESSION_REVOKED",
+    "SERVER_RUN_CHANGED",
+    "REGISTRATION_RETIRED",
+    "SESSION_NOT_FOUND",
+    "SESSION_CHANGED",
+    "LOCAL_DEVELOPMENT_ONLY",
+    "HOST_ALREADY_ACTIVE",
+  ].includes(error.code);
+// 연결 복원은 서버가 세션 종료를 확인할 때까지 반복한다. TLS 검증 정책은 변경하지 않는다.
+const isResumeRetryable = (error) => !sessionRejected(error);
+
 function retryDelay(attempt, retryAfter) {
   const base = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5));
   const seconds = Number(retryAfter);
@@ -627,16 +659,12 @@ function scheduleHeartbeat(session, delay) {
       .then(() => heartbeat(session))
       .finally(() => {
         session.heartbeatPromise = null;
-        if (session.recoveryRejected && activeSession === session)
-          void disconnect();
-        else {
-          const requestedDelay = session.heartbeatRequestedDelay;
-          session.heartbeatRequestedDelay = undefined;
-          scheduleHeartbeat(
-            session,
-            session.reconnecting ? undefined : requestedDelay,
-          );
-        }
+        const requestedDelay = session.heartbeatRequestedDelay;
+        session.heartbeatRequestedDelay = undefined;
+        scheduleHeartbeat(
+          session,
+          session.reconnecting ? undefined : requestedDelay,
+        );
       });
   }, nextDelay);
 }
@@ -714,10 +742,28 @@ async function heartbeat(session) {
       session.heartbeatFailures < 3 &&
       error.status !== 404 &&
       error.status !== 409 &&
-      isTransient(error)
+      isResumeRetryable(error)
     )
       return;
-    if ([401, 403, 404, 409, 410].includes(error.status)) {
+    if (error.status === 403 && error.code === "SESSION_AUTH_FAILED") {
+      // 편집기 heartbeat 만료와 Chrome 동의 철회를 서버의 resume 응답으로 구분한다.
+      session.revoked = true;
+      const expectedOwner = {
+        hostId: extensionHostId,
+        serverUrl: session.serverUrl,
+        runId: session.runId,
+        clientId: session.clientId,
+        seatId: session.seatId,
+        ticket: session.sessionToken,
+      };
+      // heartbeat 자체가 종료 작업의 대기 대상이므로 여기서 종료를 기다리지 않는다.
+      startupConnection = disconnect({
+        silent: true,
+        preserveSession: true,
+      }).then(() => restoreEditorSession({ expectedOwner }));
+      return;
+    }
+    if (sessionRejected(error)) {
       session.revoked = true;
       if (error.status === 410)
         vscode.window.showWarningMessage(
@@ -733,20 +779,8 @@ async function heartbeat(session) {
     session.reconnecting = true;
     updateStatus("재연결 대기");
 
-    // 일시적 장애에는 화면 공유를 유지하되 인증 오류는 연결 해제로 처리한다.
-    if (error.status === 400) {
-      session.recoveryRejected = true;
-      session.revoked = [
-        "SERVER_RUN_CHANGED",
-        "SESSION_REVOKED",
-        "HOST_ALREADY_ACTIVE",
-        "SESSION_AUTH_FAILED",
-        "REGISTRATION_RETIRED",
-      ].includes(error.code);
-      vscode.window.showWarningMessage(
-        "편집기 연동을 확인할 수 없습니다. Chrome에서 다시 연결하세요.",
-      );
-    } else if (!isTransient(error)) void session.screenShare?.close();
+    // 일시적 연결 장애가 계속되면 화면 공유만 종료하고 복원 시도는 유지한다.
+    if (!isTransient(error)) void session.screenShare?.close();
   }
 }
 
@@ -825,7 +859,11 @@ function updateStatus(text) {
     sharingStatus = vscode.workspace.isTrusted
       ? activeSession.collectorStartupFailures
         ? " · 실습 자료 수집 재시도 중"
-        : " · 실습 자료 대기"
+        : vscode.workspace.workspaceFolders?.some(({ uri }) =>
+              isProtectedUri(uri),
+            )
+          ? " · 서버 자료 보호 중"
+          : " · 실습 자료 대기"
       : " · 폴더 신뢰 필요";
   } else if (activeSession) {
     sharingStatus = activeSession.workSnapshots
@@ -852,22 +890,138 @@ function updateStatus(text) {
 
 const { parseConnectionIdentity } = require("./network/connectionIdentity");
 
-async function delegateFromExcludedWindow(identity, projectRoot) {
-  const eligibleWindows = listEligibleWindows({
-    excludeHostId: extensionHostId,
+// 통합 터미널의 PID는 비동기 API이며, 복원 중에는 아직 값이 없을 수 있다.
+async function refreshTerminalProcesses({ fresh = false } = {}) {
+  if (terminalRefreshTask) return terminalRefreshTask;
+  const terminals = [...(vscode.window.terminals ?? [])];
+  terminalRefreshTask = (async () => {
+    const controller = new AbortController();
+    try {
+      const resolved = [];
+      await Promise.race([
+        Promise.all(
+          terminals.map(async (terminal) => {
+            try {
+              const pid = await terminal.processId;
+              resolved.push([terminal, pid]);
+            } catch {}
+          }),
+        ),
+        sleep(1000, undefined, { signal: controller.signal }),
+      ]);
+      const hasNewTerminal = resolved.some(
+        ([terminal, pid]) =>
+          Number.isSafeInteger(pid) &&
+          pid > 0 &&
+          terminalProcesses.get(terminal)?.pid !== pid,
+      );
+      const runtimeRunId = readLocalServerRuntimeMarker()?.runId;
+      const runtimeChanged = runtimeRunId !== observedRuntimeRunId;
+      observedRuntimeRunId = runtimeRunId;
+      // 원격 수강생은 로컬 서버가 없다면 초기 등록 및 새 터미널 생성 시에만 OS를 조회한다.
+      if (
+        fresh ||
+        hasNewTerminal ||
+        runtimeChanged ||
+        runtimeRunId ||
+        !windowProcessTable.size
+      ) {
+        const updatedTable = await refreshProcessTable({
+          fresh: fresh || hasNewTerminal || runtimeChanged,
+        });
+        // 일시적 조회 실패로 이미 확인한 프로세스 식별 정보를 즉시 잃지 않는다.
+        if (updatedTable.size || !windowProcessTable.size)
+          windowProcessTable = updatedTable;
+      }
+      const processTable = windowProcessTable;
+      for (const [terminal, pid] of resolved) {
+        if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+        const previous = terminalProcesses.get(terminal);
+        // 이미 관측했던 터미널 PID가 재사용되더라도 새 프로세스로 간주하지 않는다.
+        if (previous?.pid === pid) continue;
+        const identity = processIdentity(processTable.get(pid));
+        if (identity) terminalProcesses.set(terminal, identity);
+      }
+    } finally {
+      controller.abort();
+    }
+  })().finally(() => {
+    terminalRefreshTask = undefined;
   });
-  if (eligibleWindows.length > 0) {
-    writeTargetedLaunch(eligibleWindows[0].hostId, identity, { projectRoot });
-    return;
+  return terminalRefreshTask;
+}
+
+function currentTerminalIdentities() {
+  return (vscode.window.terminals ?? [])
+    .map((terminal) => terminalProcesses.get(terminal))
+    .filter(Boolean);
+}
+
+function localServerRuntime() {
+  return readLocalServerRuntime(undefined, {
+    processTable: windowProcessTable,
+  });
+}
+
+function isCurrentWindowExcluded() {
+  return isServerWindow(localServerRuntime(), currentTerminalIdentities());
+}
+
+function isCurrentWindowEligible() {
+  return !isCurrentWindowExcluded();
+}
+
+async function delegateFromExcludedWindow(identity, projectRoot) {
+  clearTimeout(handoffFallbackTimer);
+  cancelPendingHandoff?.();
+  cancelPendingHandoff = undefined;
+  const attemptedHostIds = new Set();
+  const handoffDeadline = Date.now() + 45_000;
+
+  async function routeLaunch() {
+    if (shuttingDown) return;
+    if (Date.now() >= handoffDeadline)
+      throw Error(
+        "VS Code 연동 요청 시간이 초과되었습니다. Chrome에서 다시 연결하세요.",
+      );
+    await refreshTerminalProcesses({ fresh: true });
+    if (shuttingDown) return;
+    const eligibleWindows = listEligibleWindows({
+      excludeHostId: extensionHostId,
+      runtime: localServerRuntime(),
+      processTable: windowProcessTable,
+    });
+    const target = eligibleWindows.find(
+      (window) => !attemptedHostIds.has(window.hostId),
+    );
+    if (target) {
+      attemptedHostIds.add(target.hostId);
+      const pending = writeTargetedLaunch(target.hostId, identity, {
+        projectRoot,
+      });
+      cancelPendingHandoff = pending.cancel;
+      // 창이 닫히거나 폴더 전환으로 티켓을 받지 못하면 다음 창으로 전달한다.
+      handoffFallbackTimer = setTimeout(() => {
+        if (shuttingDown || !pending.cancel()) return;
+        void routeLaunch().catch((error) =>
+          vscode.window.showErrorMessage(`Chrome 연동 실패: ${error.message}`),
+        );
+      }, 6000);
+      handoffFallbackTimer?.unref?.();
+      return;
+    }
+    // 운영 환경에서는 실습 폴더를 강제로 열지 않고 빈 새 창으로 연동한다.
+    const pending = writeWindowLaunch(identity, { projectRoot });
+    cancelPendingHandoff = pending.cancel;
+    try {
+      await openNewVscodeWindow({ projectRoot });
+    } catch (error) {
+      pending.cancel();
+      throw error;
+    }
   }
-  // 운영 환경에서는 개발 환경과 달리 test-workspace를 자동으로 열지 않고 빈 새 창으로 연동한다.
-  const pending = writeWindowLaunch(identity, { projectRoot });
-  try {
-    await openNewVscodeWindow({ projectRoot });
-  } catch (error) {
-    pending.cancel();
-    throw error;
-  }
+
+  await routeLaunch();
 }
 
 async function connectFromChrome(uri, launch) {
@@ -877,27 +1031,54 @@ async function connectFromChrome(uri, launch) {
     );
     return;
   }
+  cancelSessionResume();
   connecting = true;
   try {
     await disconnectTask;
     if (!launch && uri?.path !== "/connect") return;
     const identity = launch?.identity ?? parseConnectionIdentity(uri.query);
-    const localRuntime = readLocalServerRuntime?.() ?? null;
+    await refreshTerminalProcesses({ fresh: true });
+    const localRuntime = localServerRuntime() ?? null;
     const projectRoot = launch?.projectRoot ?? localRuntime?.projectRoot;
-    if (
-      !isWorkspaceEligible(
-        vscode.workspace.workspaceFolders,
-        identity.serverUrl,
-        projectRoot,
-      )
-    ) {
+    if (!isCurrentWindowEligible()) {
       if (!launch && identity.serverUrl === PRODUCTION_SERVER) {
         await delegateFromExcludedWindow(identity, projectRoot);
         return;
       }
       vscode.window.showWarningMessage(
-        "서버 개발 작업 공간은 실습 연동 대상이 아닙니다.",
+        "서버를 실행하는 VS Code 창은 연동 대상이 아닙니다.",
       );
+      return;
+    }
+    if (
+      launch?.openPracticeWorkspace &&
+      !isPracticeWorkspace(vscode.workspace.workspaceFolders, projectRoot)
+    ) {
+      // 폴더 열기로 확장 호스트가 교체되므로 일회용 티켓을 새 실습 호스트에 전달한다.
+      const pending = writeDevelopmentLaunch(projectRoot, identity);
+      // openFolder는 현재 확장 호스트 종료를 기다릴 수 있으므로 여기서 await하지 않는다.
+      void Promise.resolve()
+        .then(() =>
+          vscode.commands.executeCommand(
+            "vscode.openFolder",
+            vscode.Uri.file(pending.workspace),
+            { forceReuseWindow: true },
+          ),
+        )
+        .catch(async (error) => {
+          log("warn", "practice_workspace_open_failed", error);
+          try {
+            await openNewVscodeWindow({
+              workspace: pending.workspace,
+              projectRoot,
+            });
+          } catch (launchError) {
+            pending.cancel();
+            vscode.window.showErrorMessage(
+              `Chrome 연동 실패: ${launchError.message}`,
+            );
+          }
+        });
       return;
     }
     const previousSession = activeSession;
@@ -908,9 +1089,9 @@ async function connectFromChrome(uri, launch) {
       );
     // 동일한 URI가 다시 전달되더라도 이미 소비한 티켓은 재전송하지 않는다.
     if (sameSession && previousSession.pairTicket === identity.ticket) return;
-    // 로컬 handoff 또는 현재 머신에서 실행 중인 서버의 실행 ID와 일치하는 경우 자동 연동한다.
+    // 개발 handoff 또는 로컬에서 실행 중인 동일 서버만 확인 없이 연동한다.
     const autoApproved =
-      Boolean(launch) ||
+      Boolean(launch && identity.serverUrl !== PRODUCTION_SERVER) ||
       Boolean(localRuntime && localRuntime.runId === identity.runId);
     if (!autoApproved) {
       const selection = await vscode.window.showWarningMessage(
@@ -925,6 +1106,8 @@ async function connectFromChrome(uri, launch) {
       );
       if (selection !== "연결") return;
     }
+    await refreshTerminalProcesses();
+    if (shuttingDown || !isCurrentWindowEligible()) return;
     const session = {
       serverUrl: identity.serverUrl,
       projectRoot,
@@ -1003,6 +1186,9 @@ async function saveEditorSession(session) {
     );
   } catch (error) {
     log("warn", "session_storage_failed", error);
+    vscode.window.showWarningMessage(
+      "VS Code 보안 저장소에 연동 정보를 저장하지 못했습니다. 창을 다시 열면 Chrome에서 다시 연동해야 할 수 있습니다.",
+    );
   }
 }
 
@@ -1026,25 +1212,75 @@ async function clearEditorSession({
   }
 }
 
-async function restoreEditorSession(retryUntil = Date.now() + 35_000) {
+function cancelSessionResume() {
+  clearTimeout(sessionResumeTimer);
+  sessionResumeTimer = undefined;
+}
+
+function scheduleSessionResume(options, delay) {
+  cancelSessionResume();
+  sessionResumeTimer = setTimeout(() => {
+    sessionResumeTimer = undefined;
+    startupConnection = restoreEditorSession(options);
+  }, delay);
+  sessionResumeTimer?.unref?.();
+}
+
+async function restoreEditorSession({
+  expectedOwner,
+  failures = 0,
+  storageRetryUntil = Date.now() + 5000,
+  skipLiveOwner = false,
+} = {}) {
   if (!secretStorage || connecting || activeSession || shuttingDown) return;
   connecting = true;
   let saved;
   try {
     if (disconnectTask) await disconnectTask;
+    await refreshTerminalProcesses();
     saved = await secretStorage.get(SESSION_STORAGE_KEY);
-    if (!saved) return;
-    const identity = parseConnectionIdentity(saved);
-    const projectRoot =
-      JSON.parse(saved).projectRoot ?? readLocalServerRuntime?.()?.projectRoot;
+    if (!saved) {
+      // 새 확장 호스트가 이전 호스트의 보안 저장소 쓰기보다 먼저 시작할 수 있다.
+      if (
+        !expectedOwner &&
+        Date.now() < storageRetryUntil &&
+        isCurrentWindowEligible() &&
+        !shuttingDown
+      ) {
+        scheduleSessionResume({ storageRetryUntil }, 1000);
+      }
+      return;
+    }
+    let storedSession, identity;
+    try {
+      storedSession = JSON.parse(saved);
+      identity = parseConnectionIdentity(saved);
+    } catch (error) {
+      await clearEditorSession({ expected: saved });
+      updateStatus("Chrome 연결 대기");
+      return;
+    }
+    // 이전 호스트의 heartbeat 복구가 이미 다른 창으로 넘어간 연동을 가져가지 않도록 한다.
     if (
-      !isWorkspaceEligible(
-        vscode.workspace.workspaceFolders,
-        identity.serverUrl,
-        projectRoot,
+      expectedOwner &&
+      Object.keys(expectedOwner).some(
+        (key) => storedSession[key] !== expectedOwner[key],
       )
     )
       return;
+    if (
+      skipLiveOwner &&
+      storedSession.hostId !== extensionHostId &&
+      listEligibleWindows({
+        excludeHostId: extensionHostId,
+        runtime: localServerRuntime(),
+        processTable: windowProcessTable,
+      }).some(({ hostId }) => hostId === storedSession.hostId)
+    )
+      return;
+    const projectRoot =
+      storedSession.projectRoot ?? localServerRuntime()?.projectRoot;
+    if (!isCurrentWindowEligible() || shuttingDown) return;
     const session = {
       serverUrl: identity.serverUrl,
       projectRoot,
@@ -1067,7 +1303,7 @@ async function restoreEditorSession(retryUntil = Date.now() + 35_000) {
       session,
       "editor/resume",
       {},
-      { maxAttempts: 3 },
+      { maxAttempts: 1 },
     );
     if (
       result.workSharingAllowed !== true ||
@@ -1075,30 +1311,33 @@ async function restoreEditorSession(retryUntil = Date.now() + 35_000) {
       !Number.isSafeInteger(result.seatNumber) ||
       result.seatNumber < 1
     )
-      throw Error("편집기 세션을 확인할 수 없습니다.");
+      throw Object.assign(Error("편집기 세션을 확인할 수 없습니다."), {
+        code: "INVALID_RESUME_RESPONSE",
+        status: 502,
+      });
     session.seatNumber = result.seatNumber;
     session.layoutGeneration = result.layoutGeneration;
     session.aiAnalysisAllowed = result.aiAnalysisAllowed === true;
     await saveEditorSession(session);
     completeConnection(session);
   } catch (error) {
+    const hostConflict =
+      error.status === 409 && error.code === "HOST_ALREADY_ACTIVE";
     if (
-      error.status === 409 &&
-      error.code === "HOST_ALREADY_ACTIVE" &&
-      Date.now() < retryUntil &&
+      ((hostConflict && !expectedOwner) || isResumeRetryable(error)) &&
       !shuttingDown
     ) {
-      // 창 전환 중 이전 확장 호스트가 종료될 때까지 재시도하되 기존 세션은 지우지 않는다.
-      updateStatus("이전 실습 창 연결 해제 대기");
-      developmentResumeTimer = setTimeout(() => {
-        startupConnection = restoreEditorSession(retryUntil);
-      }, 1000);
+      // 이전 호스트 종료 지연 및 일시적 통신 장애에서는 저장된 토큰으로 재시도한다.
+      updateStatus(
+        hostConflict ? "이전 실습 창 연결 해제 대기" : "자동 재연결 대기",
+      );
+      scheduleSessionResume(
+        { expectedOwner, failures: failures + 1, storageRetryUntil },
+        retryDelay(failures + 1, error.retryAfter),
+      );
       return;
     }
-    if (
-      error.code !== "HOST_ALREADY_ACTIVE" &&
-      [401, 403, 404, 409, 410].includes(error.status)
-    )
+    if (error.code !== "HOST_ALREADY_ACTIVE" && sessionRejected(error))
       await clearEditorSession({ expected: saved });
     log("warn", "session_restore_failed", error);
     updateStatus("Chrome 연결 대기");
@@ -1107,33 +1346,40 @@ async function restoreEditorSession(retryUntil = Date.now() + 35_000) {
   }
 }
 
+function protectedProjectRoot() {
+  return readLocalServerProjectRoot() ?? localServerRuntime()?.projectRoot;
+}
+
+function isProtectedUri(uri) {
+  if (uri?.scheme !== "file") return false;
+  return [activeSession?.projectRoot, protectedProjectRoot()].some((root) =>
+    isServerProjectWorkspace([{ uri }], root),
+  );
+}
+
 function hasShareableWorkspace() {
-  const projectRoot =
-    activeSession?.projectRoot ?? readLocalServerRuntime?.()?.projectRoot;
+  if (!vscode.workspace.isTrusted) return false;
+  const runtimeRoot = protectedProjectRoot();
+  const projectRoot = activeSession?.projectRoot ?? runtimeRoot;
+  const folders = vscode.workspace.workspaceFolders;
+  // 창은 연결할 수 있어도 서버 소스 및 해당 경로의 터미널 데이터는 수집하지 않는다.
+  const terminalFolders = (vscode.window.terminals ?? [])
+    .map((terminal) => terminal.shellIntegration?.cwd)
+    .filter((uri) => uri?.scheme === "file")
+    .map((uri) => ({ uri }));
   return (
-    vscode.workspace.isTrusted === true &&
-    Boolean(vscode.workspace.workspaceFolders?.length) &&
-    (!activeSession ||
-      isWorkspaceEligible(
-        vscode.workspace.workspaceFolders,
-        activeSession.serverUrl,
-        projectRoot,
-      ))
+    isCurrentWindowEligible() &&
+    isWorkspaceShareable(folders, activeSession?.serverUrl, projectRoot) &&
+    !isServerProjectWorkspace(folders, runtimeRoot) &&
+    !isServerProjectWorkspace(terminalFolders, projectRoot) &&
+    !isServerProjectWorkspace(terminalFolders, runtimeRoot)
   );
 }
 
 function watchCompanionWorkspace(session) {
   function sync() {
     if (activeSession !== session) return;
-    const projectRoot =
-      session.projectRoot ?? readLocalServerRuntime?.()?.projectRoot;
-    if (
-      !isWorkspaceEligible(
-        vscode.workspace.workspaceFolders,
-        session.serverUrl,
-        projectRoot,
-      )
-    ) {
+    if (!isCurrentWindowEligible()) {
       void disconnect({ silent: true, preserveSession: true });
       return;
     }
@@ -1143,9 +1389,22 @@ function watchCompanionWorkspace(session) {
       session.workspaceAdvertised = false;
       for (const operation of session.agentToolOperations?.values() ?? [])
         operation.controller.abort();
+      // 연동은 유지하되 보호된 폴더로 전환하면 기존 수집기를 즉시 중단한다.
+      if (session.workSnapshots) {
+        const collector = session.workSnapshots;
+        session.workSnapshots = null;
+        session.collectorDisposal = collector
+          .dispose()
+          .catch((error) => log("warn", "work_collector_dispose_failed", error))
+          .finally(() => {
+            session.collectorDisposal = undefined;
+            if (activeSession === session && hasShareableWorkspace()) sync();
+          });
+      }
       requestHeartbeat(session, 0);
       return;
     }
+    if (session.collectorDisposal) return;
     if (session.workSnapshots) {
       if (!session.workspaceAdvertised) requestHeartbeat(session, 0);
       return;
@@ -1180,6 +1439,7 @@ function watchCompanionWorkspace(session) {
         session.collectorStartup = null;
       });
   }
+  session.syncWorkspaceSharing = sync;
   session.workspaceListeners = [
     vscode.workspace.onDidGrantWorkspaceTrust?.(sync),
     vscode.workspace.onDidChangeWorkspaceFolders?.(sync),
@@ -1204,6 +1464,8 @@ async function attachWorkCollector(session) {
   if (activeSession !== session || !hasShareableWorkspace()) return;
   const collector = require("./capture/workSnapshots").createWorkSnapshots({
     logger: log,
+    canCollect: () => activeSession === session && hasShareableWorkspace(),
+    isProtectedUri,
     deliveryQueue,
     shareEnvironment: true,
     liveUpdates: true,
@@ -1305,6 +1567,11 @@ function queueFlush(session, force = false) {
 const CHUNK_BYTES = 4 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024;
 async function deliverWork(session, workSnapshots, telemetry) {
+  const collector = session.workSnapshots;
+  const canSend = () =>
+    activeSession === session &&
+    session.workSnapshots === collector &&
+    hasShareableWorkspace();
   const extra = {
     ...(!session.heartbeatPingAck
       ? { acknowledgedPing: session.acknowledgedPing }
@@ -1312,7 +1579,8 @@ async function deliverWork(session, workSnapshots, telemetry) {
     telemetry,
     aiAnalysisAllowed: session.aiAnalysisAllowed === true,
   };
-  if (!workSnapshots.length) return sendRequest(session, "work:sync", extra);
+  if (!workSnapshots.length)
+    return sendRequest(session, "work:sync", extra, { canSend });
   const snapshot = workSnapshots[0];
   const bytes = snapshot.queueFile
     ? null
@@ -1324,7 +1592,12 @@ async function deliverWork(session, workSnapshots, telemetry) {
       code: "SNAPSHOT_TOO_LARGE",
     });
   if (totalBytes <= CHUNK_BYTES && !snapshot.queueFile)
-    return sendRequest(session, "work:sync", { ...extra, workSnapshots });
+    return sendRequest(
+      session,
+      "work:sync",
+      { ...extra, workSnapshots },
+      { canSend },
+    );
   // 디스크 대기열의 원본 JSON을 4 MiB씩 읽어 재직렬화 및 전체 Buffer 생성을 피한다.
   const file = snapshot.queueFile
     ? await require("node:fs/promises").open(snapshot.queueFile.path, "r")
@@ -1350,12 +1623,17 @@ async function deliverWork(session, workSnapshots, telemetry) {
           read += bytesRead;
         }
       }
-      const result = await sendRequest(session, "work:chunk", {
-        uploadId: snapshot.id,
-        offset,
-        totalBytes,
-        data: chunk,
-      });
+      const result = await sendRequest(
+        session,
+        "work:chunk",
+        {
+          uploadId: snapshot.id,
+          offset,
+          totalBytes,
+          data: chunk,
+        },
+        { canSend },
+      );
       if (
         !Number.isSafeInteger(result.receivedBytes) ||
         result.receivedBytes < offset + length ||
@@ -1384,7 +1662,12 @@ async function deliverWork(session, workSnapshots, telemetry) {
   } finally {
     if (file) await file.close();
   }
-  return sendRequest(session, "work:sync", { ...extra, uploadId: snapshot.id });
+  return sendRequest(
+    session,
+    "work:sync",
+    { ...extra, uploadId: snapshot.id },
+    { canSend },
+  );
 }
 
 async function flushWork(session) {
@@ -1401,17 +1684,19 @@ async function flushWork(session) {
   let retryAfter;
   try {
     while (activeSession === session && session.ready) {
+      const collector = session.workSnapshots;
       const telemetry = session.heartbeatTelemetry
         ? undefined
-        : (session.workSnapshots?.pendingSummary() ?? undefined);
+        : (collector?.pendingSummary() ?? undefined);
       const workSnapshots =
-        (await session.workSnapshots?.pending({
+        (await collector?.pending({
           fileBackedAbove: CHUNK_BYTES,
         })) ?? [];
       if (
         activeSession !== session ||
         !session.ready ||
         session.workspaceAdvertised === false ||
+        collector !== session.workSnapshots ||
         !hasShareableWorkspace()
       )
         break;
@@ -1431,9 +1716,7 @@ async function flushWork(session) {
           log("warn", "work_snapshot_rejected", error, {
             snapshotIds: workSnapshots.map((item) => item.id),
           });
-          await session.workSnapshots.reject(
-            workSnapshots.map((item) => item.id),
-          );
+          await collector.reject(workSnapshots.map((item) => item.id));
           vscode.window.showWarningMessage(
             `LCT: 스냅샷 거부 (${error.code}: ${error.message}). 로컬 rejected 폴더에 보관했습니다.`,
           );
@@ -1441,10 +1724,8 @@ async function flushWork(session) {
         }
         throw error;
       }
-      session.workSnapshots?.acknowledgeSummary(telemetry);
-      await session.workSnapshots?.acknowledge(
-        response.acknowledgedSnapshotIds ?? [],
-      );
+      collector?.acknowledgeSummary(telemetry);
+      await collector?.acknowledge(response.acknowledgedSnapshotIds ?? []);
       if (response.rejectedSnapshotIds?.length) {
         await session.workSnapshots?.reject(response.rejectedSnapshotIds);
         const reasons = response.rejectedSnapshots ?? [];
@@ -1544,6 +1825,7 @@ async function closeEditorSession({
       session.flushPromise,
       session.heartbeatPromise,
       session.collectorStartup,
+      session.collectorDisposal,
     ]);
     // 좌석은 Chrome에서 관리하므로 VS Code는 편집기 연동만 중단한다.
     if (!session.revoked)
@@ -1642,12 +1924,7 @@ function connectionEnvironment() {
 
 function watchDevelopmentBuild(context) {
   if (!context.extensionPath) return;
-  const markerPath = join(
-    context.extensionPath,
-    "dist",
-    "extension",
-    ".build-id",
-  );
+  const markerPath = join(__dirname, ".build-id");
   let buildId;
   try {
     buildId = readFileSync(markerPath, "utf8");
@@ -1685,7 +1962,6 @@ function activate(context) {
   const isDevelopmentHost =
     vscode.ExtensionMode !== undefined &&
     context.extensionMode === vscode.ExtensionMode.Development;
-  activeIsDevelopmentHost = isDevelopmentHost;
   activeLogLevel = resolveExtensionLogLevel(isDevelopmentHost);
   // 운영 확장에는 빌드 식별 파일이 없으며 개발 호스트에서만 재시작한다.
   if (isDevelopmentHost) watchDevelopmentBuild(context);
@@ -1728,6 +2004,7 @@ function activate(context) {
             handleUri: async (uri) => {
               // 시작 직후 전달된 URI가 자동 복원과 충돌하지 않도록 순서를 보장한다.
               await startupConnection;
+              await workspaceChangeTask;
               return uri.path === "/share-screen"
                 ? startScreenShare()
                 : connectFromChrome(uri);
@@ -1747,35 +2024,49 @@ function activate(context) {
         "Chrome 확장 프로그램에서 접속하세요.",
       );
     }),
-    vscode.commands.registerCommand("lectureControl.disconnect", () => {
+    vscode.commands.registerCommand("lectureControl.disconnect", async () => {
+      cancelSessionResume();
+      await startupConnection;
+      cancelSessionResume();
       return disconnect();
     }),
   );
   // 좌석 등록 및 동의는 Chrome에서만 진행한다.
   updateStatus("Chrome 연결 대기");
-  syncEligibleWindowRegistration();
   startupConnection = connectOrRestore();
+  void syncWindowRegistration();
   const workspaceListener = vscode.workspace.onDidChangeWorkspaceFolders?.(
     () => {
-      syncEligibleWindowRegistration();
+      void syncWindowRegistration();
       watchPendingLaunch();
       if (!activeSession && !connecting && !shuttingDown) {
-        clearTimeout(developmentResumeTimer);
+        cancelSessionResume();
         startupConnection = connectOrRestore();
       }
     },
   );
   if (workspaceListener) context.subscriptions.push(workspaceListener);
+  const terminalChanged = () => {
+    void syncWindowRegistration().then(() => {
+      if (activeSession) activeSession.syncWorkspaceSharing?.();
+    });
+    watchPendingLaunch();
+  };
+  for (const event of [
+    vscode.window.onDidOpenTerminal,
+    vscode.window.onDidCloseTerminal,
+  ]) {
+    if (event) context.subscriptions.push(event(terminalChanged));
+  }
   watchPendingLaunch();
 }
 
 const PENDING_LAUNCH_IDLE_POLL_MS = 750;
 const PENDING_LAUNCH_CONNECTED_POLL_MS = 5_000;
 
-function takePendingLaunch(
-  projectRoot = readLocalServerRuntime?.()?.projectRoot,
-) {
+function takePendingLaunch(projectRoot = localServerRuntime()?.projectRoot) {
   const folders = vscode.workspace.workspaceFolders;
+  if (isCurrentWindowExcluded()) return null;
   return (
     takeDevelopmentLaunch(folders) ??
     takeTargetedLaunch(extensionHostId) ??
@@ -1783,37 +2074,33 @@ function takePendingLaunch(
   );
 }
 
-function hasLocalHandoffContext(projectRoot) {
-  return Boolean(activeIsDevelopmentHost || projectRoot);
-}
-
-function syncEligibleWindowRegistration() {
+async function syncWindowRegistration() {
   clearTimeout(windowRegistryTimer);
   windowRegistryTimer = undefined;
   if (shuttingDown) {
     try {
-      unregisterEligibleWindow(extensionHostId);
+      unregisterWindow(extensionHostId);
     } catch {}
     return;
   }
-  const projectRoot = readLocalServerRuntime?.()?.projectRoot;
-  if (
-    !hasLocalHandoffContext(projectRoot) ||
-    isServerProjectWorkspace(vscode.workspace.workspaceFolders, projectRoot)
-  ) {
-    try {
-      unregisterEligibleWindow(extensionHostId);
-    } catch {}
-    return;
-  }
+  await refreshTerminalProcesses();
+  if (shuttingDown) return;
   try {
-    registerEligibleWindow(extensionHostId, vscode.workspace.workspaceFolders);
+    // 서버가 시작되기 전에 등록한 창도 부모 계층 비교로 즉시 필터링할 수 있게 한다.
+    registerWindow(extensionHostId, vscode.workspace.workspaceFolders, {
+      terminalIdentities: currentTerminalIdentities(),
+      processTable: windowProcessTable,
+    });
   } catch {}
-  windowRegistryTimer = setTimeout(syncEligibleWindowRegistration, 10_000);
+  // 서버 실행 이전에 열린 창도 등록하고 서버 시작/종료 이후 제외 여부를 다시 확인한다.
+  clearTimeout(windowRegistryTimer);
+  windowRegistryTimer = setTimeout(syncWindowRegistration, 10_000);
   windowRegistryTimer?.unref?.();
 }
 
 async function connectOrRestore() {
+  await refreshTerminalProcesses({ fresh: true });
+  windowWasExcluded = isCurrentWindowExcluded();
   const launch = takePendingLaunch();
   if (launch) return connectFromChrome(undefined, launch);
   return restoreEditorSession();
@@ -1823,22 +2110,43 @@ function watchPendingLaunch() {
   // 이미 열린 연동 가능 창이나 새로 열린 창에서 전달된 일회용 티켓을 확인한다.
   clearTimeout(developmentLaunchTimer);
   developmentLaunchTimer = undefined;
-  const projectRoot = readLocalServerRuntime?.()?.projectRoot;
-  if (
-    shuttingDown ||
-    !hasLocalHandoffContext(projectRoot) ||
-    isServerProjectWorkspace(vscode.workspace.workspaceFolders, projectRoot)
-  )
-    return;
+  if (shuttingDown) return;
   const pollMs = activeSession?.ready
     ? PENDING_LAUNCH_CONNECTED_POLL_MS
     : PENDING_LAUNCH_IDLE_POLL_MS;
   developmentLaunchTimer = setTimeout(async () => {
     if (!shuttingDown && !connecting) {
-      const launch = takePendingLaunch(projectRoot);
+      await refreshTerminalProcesses();
+      const excluded = isCurrentWindowExcluded();
+      if (activeSession && excluded)
+        await disconnect({ silent: true, preserveSession: true });
+      const becameEligible = windowWasExcluded && !excluded;
+      windowWasExcluded = excluded;
+      // 복원된 터미널 또는 서버 종료로 창의 연동 가능 상태가 변할 수 있다.
+      if (becameEligible && !activeSession) await restoreEditorSession();
+      if (
+        activeSession &&
+        Boolean(activeSession.workSnapshots) !== hasShareableWorkspace()
+      )
+        activeSession.syncWorkspaceSharing?.();
+      const launch = takePendingLaunch();
       if (launch) {
-        clearTimeout(developmentResumeTimer);
+        cancelSessionResume();
         workspaceChangeTask = connectFromChrome(undefined, launch);
+        await workspaceChangeTask;
+      } else if (
+        !excluded &&
+        !activeSession &&
+        !sessionResumeTimer &&
+        secretStorage &&
+        Date.now() >= nextIdleResumeCheckAt
+      ) {
+        // 이미 열린 창도 다른 호스트의 연결·종료 이후 저장된 토큰을 다시 확인한다.
+        nextIdleResumeCheckAt = Date.now() + 10_000;
+        workspaceChangeTask = restoreEditorSession({
+          storageRetryUntil: 0,
+          skipLiveOwner: true,
+        });
         await workspaceChangeTask;
       }
     }
@@ -1852,10 +2160,11 @@ async function deactivate() {
   clearTimeout(windowRegistryTimer);
   windowRegistryTimer = undefined;
   try {
-    unregisterEligibleWindow(extensionHostId);
+    unregisterWindow(extensionHostId);
   } catch {}
   clearTimeout(developmentLaunchTimer);
-  clearTimeout(developmentResumeTimer);
+  cancelSessionResume();
+  clearTimeout(handoffFallbackTimer);
   await startupConnection;
   await workspaceChangeTask;
   await disconnect({ silent: true, preserveSession: true });

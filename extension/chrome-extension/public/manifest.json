@@ -7,8 +7,7 @@
   "permissions": ["storage", "alarms", "activeTab", "notifications"],
   "optional_host_permissions": [
     "<all_urls>",
-    "https://dslab-teaching-assistant.com/*",
-    "http://localhost/*"
+    "https://dslab-teaching-assistant.com/*"
   ],
   "background": {
     "service_worker": "background.js"

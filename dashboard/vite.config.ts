@@ -43,6 +43,7 @@ function createProxyLogger() {
 // 개발 서버는 로컬 API 및 WebSocket을 그대로 전달하며 운영 빌드는 기존 경로를 사용한다.
 export default defineConfig({
   base: "/dashboard/",
+  build: { outDir: "dist" },
   plugins: [react()],
   customLogger: createProxyLogger(),
   server: {

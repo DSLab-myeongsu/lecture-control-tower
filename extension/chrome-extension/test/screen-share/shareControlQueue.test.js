@@ -9,7 +9,7 @@ if (!globalThis.crypto) {
 
 function createHarness(t, fetchImpl) {
   const session = {
-    serverUrl: "http://localhost:3000",
+    serverUrl: "http://127.0.0.1:3000",
     seatId: "online-1",
     clientId: globalThis.crypto.randomUUID(),
     runId: globalThis.crypto.randomUUID(),
@@ -18,8 +18,7 @@ function createHarness(t, fetchImpl) {
   let onMessageListener;
   let onConnectListener;
   const storageValues = {
-    lectureEnvironment: "development",
-    "development:session": session,
+    session: session,
   };
   const sessionValues = {};
   const rpcCalls = [];
@@ -123,7 +122,7 @@ function createHarness(t, fetchImpl) {
     globalThis.chrome = originalChrome;
   });
 
-  initializeBackground();
+  initializeBackground({ serverUrl: "http://127.0.0.1:3000" });
 
   const sendMessage = (message, path = "share.html#invite-1") =>
     new Promise((resolve) => {

@@ -1,17 +1,11 @@
 import { renderSurveyResults } from "./instructorSurveyView.js";
 import {
   authorizeStudentServer,
-  ENVIRONMENT_KEY,
-  readEnvironment,
-  resolveStudentServer,
+  SERVER_URL as serverUrl,
 } from "./server-config.js";
 
 const element = (id) => document.getElementById(id);
-const environment = await readEnvironment();
-const serverUrl = resolveStudentServer(environment);
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes[ENVIRONMENT_KEY]) location.reload();
-});
+
 let status = "signed-out";
 let questions = [];
 let filter = "pending";
@@ -321,7 +315,7 @@ element("login").onsubmit = async (event) => {
   button.disabled = true;
   showError();
   try {
-    await authorizeStudentServer(chrome.permissions, environment);
+    await authorizeStudentServer(chrome.permissions);
     await send("connect", { mode: "instructor", code: element("code").value });
     element("code").value = "";
   } catch (error) {
@@ -332,7 +326,7 @@ element("login").onsubmit = async (event) => {
 };
 element("restore-permission").onclick = async () => {
   try {
-    await authorizeStudentServer(chrome.permissions, environment);
+    await authorizeStudentServer(chrome.permissions);
     await send("permission-restored");
   } catch (error) {
     showError(error.message);

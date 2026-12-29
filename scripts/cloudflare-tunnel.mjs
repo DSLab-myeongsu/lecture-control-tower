@@ -1,5 +1,5 @@
 import { waitForServiceReady } from "./service-readiness.mjs";
-import { PRODUCTION_SERVER_URL } from "../extension/chrome-extension/src/server-config.js";
+import { PRODUCTION_SERVER_URL } from "../extension/chrome-extension/src/server-origins.js";
 
 // 관리 토큰이 있으면 Named Tunnel을 실행하며, 없으면 이미 실행 중인 커넥터를 사용한다.
 export async function connectPublicTunnel({

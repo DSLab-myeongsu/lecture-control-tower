@@ -1,3 +1,4 @@
+import { requestEditorLaunch } from "./editorLaunch.js";
 import { mountInstructorPanel } from "./instructorFloating.js";
 import {
   setText,
@@ -5,22 +6,16 @@ import {
   createQuestionList,
   createPopupScrollReset,
   editorConsentNote,
+  editorLinkView,
   renderSurveyConsents,
 } from "./popupView.js";
 import {
   authorizeStudentServer,
-  ENVIRONMENT_KEY,
-  readEnvironment,
-  resolveStudentServer,
+  SERVER_URL as serverUrl,
 } from "./server-config.js";
 if (window.parent !== window) document.body.classList.add("embedded");
 const element = (id) => document.getElementById(id);
-const environment = await readEnvironment();
-const serverUrl = resolveStudentServer(environment);
-// 모든 팝업에서 선택 환경을 동기화하고 이전 화면의 입력·캡처를 폐기한다.
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes[ENVIRONMENT_KEY]) location.reload();
-});
+
 const send = (message) => chrome.runtime.sendMessage({ ...message, serverUrl });
 let busy = false;
 let refreshInProgress = false;
@@ -290,17 +285,26 @@ function clearEditorLaunch() {
 }
 
 function openEditorUri() {
-  if (!pendingEditorLaunch || pendingEditorLaunch.expiresAt <= Date.now()) {
+  try {
+    const launchStatus = requestEditorLaunch(
+      document,
+      pendingEditorLaunch,
+      navigator.userActivation?.isActive === true,
+    );
+    if (launchStatus === "expired") {
+      clearEditorLaunch();
+      showMessage("VS Code 연동 티켓이 만료되었습니다. 다시 연결하세요.");
+    } else if (launchStatus === "activation-required") {
+      setText(element("editor-open"), "VS Code 열기");
+      showMessage("VS Code 열기 버튼을 눌러 연결을 계속하세요.");
+    } else {
+      setText(element("editor-open"), "VS Code 다시 열기");
+      showMessage("");
+    }
+  } catch {
     clearEditorLaunch();
-    showMessage("VS Code 연동 티켓이 만료되었습니다. 다시 연결하세요.");
-    return;
+    showMessage("VS Code 실행 요청에 실패했습니다. 다시 연결하세요.");
   }
-  const editorLink = document.createElement("a");
-  editorLink.href = pendingEditorLaunch.uri;
-  editorLink.rel = "noreferrer";
-  document.body.append(editorLink);
-  editorLink.click();
-  editorLink.remove();
 }
 
 element("editor-open").onclick = openEditorUri;
@@ -314,7 +318,11 @@ function renderView(data) {
   if (
     !data.connected ||
     data.role === "instructor" ||
+    data.disconnectPending ||
+    data.surveyPending ||
+    data.state?.editorLinkAvailable === false ||
     data.state?.editorConnected ||
+    data.state?.editorReconnectPending ||
     (pendingEditorLaunch && pendingEditorLaunch.expiresAt <= Date.now())
   )
     clearEditorLaunch();
@@ -341,6 +349,11 @@ function renderView(data) {
     );
   }
   element("instructor").hidden = !instructor;
+  element("editor-revoke").hidden =
+    instructor ||
+    !data.connected ||
+    data.disconnectPending ||
+    data.editorConsent?.workSharingAllowed !== true;
   if (instructor) {
     // 강사 연결에서는 수강생 전용 좌석 및 설문 제출 기능을 숨긴다.
     connected = false;
@@ -498,19 +511,17 @@ function renderView(data) {
     editorConsentNote(workSharingAllowed, aiAnalysisAllowed),
   );
   if (data.state.editorConnected) previouslyLinked = true;
-  element("editor-consent").hidden = workSharingAllowed && aiAnalysisAllowed;
+  const editorView = editorLinkView(
+    data.state,
+    previouslyLinked,
+    editorConsent,
+  );
+  element("editor-consent").hidden = !editorView.showConsent;
   setText(
     element("editor-consent").querySelector('button[type="submit"]'),
-    previouslyLinked || data.state.editorPreviouslyConnected
-      ? "동의 및 재연결"
-      : "동의 및 연결",
+    editorView.consentText,
   );
-  setText(
-    element("editor-ticket"),
-    previouslyLinked || data.state.editorPreviouslyConnected
-      ? "VS Code 재연결"
-      : "VS Code 연결",
-  );
+  setText(element("editor-ticket"), editorView.ticketText);
   const shareState = data.state.screenShareRequestState;
   setText(
     element("share-screen"),
@@ -542,17 +553,13 @@ function renderView(data) {
     );
   }
   element("editor-link").hidden = data.state.editorLinkAvailable !== true;
-  element("editor-ticket").hidden =
-    data.state.editorConnected === true || !element("editor-consent").hidden;
+  element("editor-ticket").hidden = !editorView.showTicket;
   setAttribute(
     element("editor-status"),
     "data-connected",
     String(data.state.editorConnected === true),
   );
-  setText(
-    element("editor-status"),
-    data.state.editorConnected ? "연동됨" : "미연동",
-  );
+  setText(element("editor-status"), editorView.status);
   element("onsite").hidden = data.online;
   element("online").hidden = !data.online;
   if (data.online || data.surveyPending || data.disconnectPending)
@@ -614,9 +621,12 @@ async function run(message, onSuccess) {
     else if (!isBackgroundRefresh || messageSource === "refresh")
       showMessage("");
     if (message.type === "editor-ticket" && response.result.editorUri) {
-      if (response.result.editorExpiresAt <= Date.now())
+      if (
+        !Number.isFinite(response.result.editorExpiresAt) ||
+        response.result.editorExpiresAt <= Date.now()
+      )
         throw Error("VS Code 연동 티켓이 만료되었습니다. 다시 연결하세요.");
-      // 브라우저가 비동기 외부 프로토콜 실행을 차단하면 직접 클릭으로 다시 실행할 수 있다.
+      // 활성화가 유지되면 바로 실행하고, 만료되면 직접 열기 버튼을 제공한다.
       pendingEditorLaunch = {
         uri: response.result.editorUri,
         expiresAt: response.result.editorExpiresAt,
@@ -637,7 +647,7 @@ async function run(message, onSuccess) {
   }
 }
 async function authorize() {
-  await authorizeStudentServer(chrome.permissions, environment);
+  await authorizeStudentServer(chrome.permissions);
 }
 element("restore-permission").onclick = async () => {
   if (busy) return;
@@ -680,6 +690,12 @@ element("cancel-registration").onclick = async () => {
   }
 };
 element("editor-ticket").onclick = () => void run({ type: "editor-ticket" });
+element("editor-revoke").onclick = () => {
+  if (busy) return;
+  clearEditorLaunch();
+  element("editor-consent").reset();
+  void run({ type: "editor-revoke" });
+};
 element("editor-consent").addEventListener("change", () => {
   setText(element("editor-consent-error"), "");
 });

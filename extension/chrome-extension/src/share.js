@@ -1,4 +1,3 @@
-import { ENVIRONMENT_KEY } from "./server-config.js";
 const element = (id) => document.getElementById(id);
 const invite = location.hash.slice(1);
 const serverUrl = new URL(location.href).searchParams.get("server");
@@ -411,9 +410,4 @@ startButton.onclick = async () => {
 stopButton.onclick = () => void finish();
 window.addEventListener("pagehide", () => {
   void finish();
-});
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes[ENVIRONMENT_KEY])
-    void finish("접속 환경이 변경되었습니다. 화면 공유가 종료되었습니다.");
 });

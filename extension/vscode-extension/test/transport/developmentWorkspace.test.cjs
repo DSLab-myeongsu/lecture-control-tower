@@ -1,6 +1,12 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, readdirSync } = require("node:fs");
+const {
+  mkdtempSync,
+  rmSync,
+  readdirSync,
+  mkdirSync,
+  writeFileSync,
+} = require("node:fs");
 const { resolve, dirname, join } = require("node:path");
 const { tmpdir } = require("node:os");
 const { randomUUID } = require("node:crypto");
@@ -19,7 +25,7 @@ const expectedPractice = canonicalPath(practice);
 const folders = (...paths) =>
   paths.map((fsPath) => ({ uri: { scheme: "file", fsPath } }));
 const identity = {
-  serverUrl: "http://localhost:3000",
+  serverUrl: "http://127.0.0.1:3000",
   seatId: "seat-1",
   clientId: randomUUID(),
   runId: randomUUID(),
@@ -59,7 +65,7 @@ test("cancelled and expired handoffs cannot be paired", (t) => {
   assert.deepEqual(readdirSync(join(home, ".lecture-control-tower")), []);
 });
 
-test("development restore excludes server source, ancestor, empty and mixed workspaces", (t) => {
+test("development collection protects only the actual server root, ancestor, empty and mixed workspaces", (t) => {
   const outside = mkdtempSync(join(tmpdir(), "lct-practice-"));
   t.after(() => rmSync(outside, { recursive: true, force: true }));
   assert.equal(
@@ -79,10 +85,10 @@ test("development restore excludes server source, ancestor, empty and mixed work
     [{ uri: { scheme: "vscode-remote", fsPath: outside } }],
   ])
     assert.equal(isDevelopmentWorkspaceEligible(workspace, projectRoot), false);
-  // 구버전 세션에 프로젝트 정보가 없더라도 프로젝트 구조로 개발 폴더를 감지한다.
+  // 구조가 같더라도 실제 실행 경로가 확인되지 않은 폴더는 차단하지 않는다.
   assert.equal(
     isDevelopmentWorkspaceEligible(folders(join(projectRoot, "server"))),
-    false,
+    true,
   );
 });
 
@@ -90,11 +96,11 @@ const { EventEmitter } = require("node:events");
 const {
   PRODUCTION_SERVER,
   isServerProjectWorkspace,
-  isWorkspaceEligible,
+  isWorkspaceShareable,
   writeLocalServerRuntime,
   readLocalServerRuntime,
-  registerEligibleWindow,
-  unregisterEligibleWindow,
+  registerWindow,
+  unregisterWindow,
   listEligibleWindows,
   writeTargetedLaunch,
   takeTargetedLaunch,
@@ -108,7 +114,7 @@ const productionIdentity = {
   serverUrl: PRODUCTION_SERVER,
 };
 
-test("production workspace eligibility excludes server project folders but allows practice, other, and empty windows", (t) => {
+test("production collection policy protects server folders independently of linking", (t) => {
   const outside = mkdtempSync(join(tmpdir(), "lct-prod-practice-"));
   t.after(() => rmSync(outside, { recursive: true, force: true }));
   assert.equal(
@@ -131,18 +137,42 @@ test("production workspace eligibility excludes server project folders but allow
     true,
   );
   assert.equal(
-    isWorkspaceEligible(folders(projectRoot), PRODUCTION_SERVER, projectRoot),
+    isWorkspaceShareable(folders(projectRoot), PRODUCTION_SERVER, projectRoot),
     false,
   );
   assert.equal(
-    isWorkspaceEligible(folders(practice), PRODUCTION_SERVER, projectRoot),
+    isWorkspaceShareable(folders(practice), PRODUCTION_SERVER, projectRoot),
     true,
   );
   assert.equal(
-    isWorkspaceEligible(folders(outside), PRODUCTION_SERVER, projectRoot),
+    isWorkspaceShareable(folders(outside), PRODUCTION_SERVER, projectRoot),
     true,
   );
-  assert.equal(isWorkspaceEligible([], PRODUCTION_SERVER, projectRoot), true);
+  assert.equal(isWorkspaceShareable([], PRODUCTION_SERVER, projectRoot), false);
+});
+
+test("development collection policy does not share empty or protected workspaces", () => {
+  assert.equal(
+    isWorkspaceShareable([], identity.serverUrl, projectRoot),
+    false,
+  );
+  assert.equal(
+    isWorkspaceShareable(undefined, identity.serverUrl, projectRoot),
+    false,
+  );
+  assert.equal(isDevelopmentWorkspaceEligible([], projectRoot), false);
+  assert.equal(
+    isWorkspaceShareable(folders(projectRoot), identity.serverUrl, projectRoot),
+    false,
+  );
+  assert.equal(
+    isWorkspaceShareable(
+      [{ uri: { scheme: "vscode-remote", fsPath: practice } }],
+      identity.serverUrl,
+      projectRoot,
+    ),
+    false,
+  );
 });
 
 test("local server runtime marker tracks active runId and cleans up on shutdown", (t) => {
@@ -170,13 +200,13 @@ test("eligible window registry lists live windows, excludes self, and prunes sta
   const emptyWindowId = randomUUID();
   const workspaceWindowId = randomUUID();
   const expiredWindowId = randomUUID();
-  registerEligibleWindow(selfId, folders(practice), { home, now });
-  registerEligibleWindow(emptyWindowId, [], { home, now: now + 10 });
-  registerEligibleWindow(workspaceWindowId, folders(practice), {
+  registerWindow(selfId, folders(practice), { home, now });
+  registerWindow(emptyWindowId, [], { home, now: now + 10 });
+  registerWindow(workspaceWindowId, folders(practice), {
     home,
     now,
   });
-  registerEligibleWindow(expiredWindowId, folders(practice), {
+  registerWindow(expiredWindowId, folders(practice), {
     home,
     now: now - 60_000,
   });
@@ -185,7 +215,7 @@ test("eligible window registry lists live windows, excludes self, and prunes sta
     listed.map((entry) => entry.hostId),
     [workspaceWindowId, emptyWindowId],
   );
-  unregisterEligibleWindow(workspaceWindowId, home);
+  unregisterWindow(workspaceWindowId, home);
   assert.deepEqual(
     listEligibleWindows({ home, excludeHostId: selfId, now }).map(
       (entry) => entry.hostId,
@@ -194,7 +224,32 @@ test("eligible window registry lists live windows, excludes self, and prunes sta
   );
 });
 
-test("targeted and new-window handoffs are claimed once and never by the server project window", (t) => {
+test("registry filters only the host with a terminal in the server ancestry", (t) => {
+  const {
+    readProcessTable,
+    processIdentity,
+  } = require("../../src/network/processIdentity");
+  const terminal = processIdentity(readProcessTable().get(process.pid));
+  const home = mkdtempSync(join(tmpdir(), "lct-windows-before-server-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const ownerId = randomUUID();
+  const sameFolderId = randomUUID();
+  registerWindow(ownerId, folders(practice), {
+    home,
+    terminalIdentities: [terminal],
+  });
+  registerWindow(sameFolderId, folders(practice), { home });
+  const listed = (runtime) =>
+    listEligibleWindows({ home, runtime }).map((entry) => entry.hostId);
+  assert.deepEqual(new Set(listed(null)), new Set([ownerId, sameFolderId]));
+  assert.deepEqual(listed({ ancestors: [terminal] }), [sameFolderId]);
+  assert.deepEqual(
+    new Set(listed({ ancestors: [{ ...terminal, birth: "reused" }] })),
+    new Set([ownerId, sameFolderId]),
+  );
+});
+
+test("targeted and new-window handoffs are claimed once regardless of workspace path", (t) => {
   const home = mkdtempSync(join(tmpdir(), "lct-prod-handoff-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const hostA = randomUUID();
@@ -212,15 +267,14 @@ test("targeted and new-window handoffs are claimed once and never by the server 
     workspace: practice,
     home,
   });
-  // 서버 프로젝트 창은 새 창 handoff를 소비하지 않는다.
-  assert.equal(
+  // 연동 가능한 창에서는 프로젝트 폴더를 열어도 티켓을 받을 수 있다.
+  assert.deepEqual(
     takeWindowLaunch(folders(projectRoot), home, Date.now(), projectRoot),
-    null,
+    {
+      identity: productionIdentity,
+      projectRoot: expectedProjectRoot,
+    },
   );
-  assert.deepEqual(takeWindowLaunch([], home, Date.now(), projectRoot), {
-    identity: productionIdentity,
-    projectRoot: expectedProjectRoot,
-  });
   assert.equal(takeWindowLaunch([], home, Date.now(), projectRoot), null);
 });
 
@@ -277,4 +331,30 @@ test("openNewVscodeWindow opens an empty new window without test-workspace when 
   await launch;
   assert.equal(captured.command, "code");
   assert.deepEqual(captured.args, ["--new-window"]);
+});
+
+test("another project copy with the same name and server structure is shareable in both environments", (t) => {
+  const copyParent = mkdtempSync(join(tmpdir(), "lct-old-copy-"));
+  t.after(() => rmSync(copyParent, { recursive: true, force: true }));
+  const copyRoot = join(copyParent, require("node:path").basename(projectRoot));
+  for (const marker of [
+    "scripts/dev.mjs",
+    "server/src/index.js",
+    "extension/vscode-extension/package.json",
+  ]) {
+    const path = join(copyRoot, marker);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "");
+  }
+  for (const serverUrl of [identity.serverUrl, PRODUCTION_SERVER]) {
+    assert.equal(
+      isWorkspaceShareable(folders(copyRoot), serverUrl, projectRoot),
+      true,
+    );
+    assert.equal(isWorkspaceShareable(folders(copyRoot), serverUrl), true);
+    assert.equal(
+      isWorkspaceShareable(folders(projectRoot), serverUrl, projectRoot),
+      false,
+    );
+  }
 });

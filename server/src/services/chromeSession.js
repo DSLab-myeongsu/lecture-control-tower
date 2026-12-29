@@ -15,6 +15,7 @@ export const chromeActions = new Set([
   "chrome/screen-share/cancel",
   "chrome/signal",
   "chrome/editor-ticket",
+  "chrome/editor-revoke",
   "chrome/disconnect",
   "help-request",
   "help-cancel",

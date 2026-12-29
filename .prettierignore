@@ -1,4 +1,4 @@
-# 의존성 및 빌드 결과물
+# 의존성 및 개발·운영 빌드 결과물
 node_modules/
 dist/
 build/
@@ -23,6 +23,8 @@ coverage/
 
 # 실행 데이터 및 로그
 /server/data/
+/report/output/
+/report/data/
 logs/
 *.log
 *.jsonl

@@ -2,7 +2,11 @@ import { createConsoleLogger } from "./console.mjs";
 import { spawn } from "cross-spawn";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { writeDevelopmentLaunch } from "../extension/vscode-extension/src/network/developmentWorkspace.js";
+import {
+  writeDevelopmentLaunch,
+  listEligibleWindows,
+  writeTargetedLaunch,
+} from "../extension/vscode-extension/src/network/developmentWorkspace.js";
 
 // 별도 사용자 데이터 및 확장 저장소 없이 기존 VS Code 실행 환경을 사용한다.
 export async function openDevelopmentWorkspace({
@@ -14,7 +18,51 @@ export async function openDevelopmentWorkspace({
   pathExists = existsSync,
   reportError = createConsoleLogger("VS Code").error,
   prepareLaunch = writeDevelopmentLaunch,
+  findEligibleWindows = listEligibleWindows,
+  prepareTargetedLaunch = writeTargetedLaunch,
+  scheduleFallback = setTimeout,
+  attemptedHostIds = new Set(),
+  handoffDeadline = Date.now() + 45_000,
 }) {
+  if (!connectionIdentity) throw new Error("VS Code 연결 정보가 필요합니다.");
+  if (Date.now() >= handoffDeadline)
+    throw Error("VS Code 연동 요청 시간이 초과되었습니다.");
+  // 개발 최초 연동도 서버 실행 창을 제외한 기존 창을 우선 재사용한다.
+  const targetWindow = findEligibleWindows().find(
+    ({ hostId }) => !attemptedHostIds.has(hostId),
+  );
+  if (targetWindow) {
+    attemptedHostIds.add(targetWindow.hostId);
+    const pending = prepareTargetedLaunch(
+      targetWindow.hostId,
+      connectionIdentity,
+      {
+        projectRoot,
+        openPracticeWorkspace: true,
+      },
+    );
+    const fallback = scheduleFallback(() => {
+      if (!pending.cancel()) return;
+      // 종료 중인 창이 티켓을 소비하지 못했다면 다른 기존 창 또는 새 창으로 전달한다.
+      void openDevelopmentWorkspace({
+        projectRoot,
+        connectionIdentity,
+        platform,
+        environment,
+        spawnProcess,
+        pathExists,
+        reportError,
+        prepareLaunch,
+        findEligibleWindows,
+        prepareTargetedLaunch,
+        scheduleFallback,
+        attemptedHostIds,
+        handoffDeadline,
+      }).catch((error) => reportError(error.message));
+    }, 6000);
+    fallback?.unref?.();
+    return;
+  }
   const isWindows = platform === "win32";
   const candidates = isWindows
     ? [
@@ -39,7 +87,6 @@ export async function openDevelopmentWorkspace({
     candidates.find(pathExists) ||
     (isWindows ? "code.cmd" : "code");
 
-  if (!connectionIdentity) throw new Error("VS Code 연결 정보가 필요합니다.");
   const launch = prepareLaunch(projectRoot, connectionIdentity);
   const vscodeEnvironment = { ...environment };
   // 서버 전용 인증 정보 및 이전 실행의 연동 티켓을 일반 VS Code 프로세스에 상속하지 않는다.
@@ -69,7 +116,7 @@ export async function openDevelopmentWorkspace({
     }
   }
 
-  // 마지막 활성 창의 URI 라우팅을 사용하지 않고 실습 폴더를 새 창으로 연다.
+  // 연동 가능한 기존 창이 없으면 실습 폴더를 새 창으로 연다.
   let vscodeProcess;
   try {
     vscodeProcess = spawnProcess(

@@ -218,6 +218,8 @@ const diagnosticId = (item) =>
     )
     .digest("hex");
 function createOfficialEvidence({
+  canCollect = () => vscode.workspace.isTrusted,
+  isProtectedUri = () => false,
   collectAnalysisDetails = false,
   notebookFailureId = () => null,
   onTerminalError = () => {},
@@ -314,8 +316,12 @@ function createOfficialEvidence({
       event.execution.cwd ??
       event.shellIntegration?.cwd ??
       event.terminal.shellIntegration?.cwd;
-    if (!vscode.workspace.isTrusted) return;
-    if (!cwd || !vscode.workspace.getWorkspaceFolder(cwd)) {
+    if (!canCollect()) return;
+    if (
+      !cwd ||
+      isProtectedUri(cwd) ||
+      !vscode.workspace.getWorkspaceFolder(cwd)
+    ) {
       unavailableTerminals.add(event.terminal);
       terminals.delete(event.terminal);
       terminalHistory.delete(event.terminal);
@@ -386,14 +392,14 @@ function createOfficialEvidence({
     reader.promise = (async () => {
       try {
         for await (const chunk of event.execution.read()) {
-          if (disposed) break;
+          if (disposed || !canCollect()) break;
           reader.analysis?.append(chunk);
           const combined = record.output + String(chunk);
           reader.truncated ||= combined.length > 24000;
           const nextOutput = combined.slice(-24000);
           if (nextOutput !== record.output) {
             record.output = nextOutput;
-            if (terminals.has(event.terminal) && vscode.workspace.isTrusted)
+            if (terminals.has(event.terminal) && canCollect())
               onTerminalChanged();
           }
         }
@@ -406,11 +412,7 @@ function createOfficialEvidence({
       } finally {
         record.output = dashboardTerminalOutput(record);
         reader.done = true;
-        if (
-          !disposed &&
-          terminals.has(event.terminal) &&
-          vscode.workspace.isTrusted
-        )
+        if (!disposed && terminals.has(event.terminal) && canCollect())
           onTerminalChanged();
       }
     })();
@@ -508,7 +510,7 @@ function createOfficialEvidence({
         createDebugAdapterTracker(session) {
           if (
             !session.workspaceFolder ||
-            !vscode.workspace.isTrusted ||
+            !canCollect() ||
             !vscode.workspace.getWorkspaceFolder(session.workspaceFolder.uri)
           )
             return undefined;
@@ -574,7 +576,7 @@ function createOfficialEvidence({
       .digest("hex");
   listen(vscode.tasks?.onDidStartTaskProcess, (event) => {
     const task = event.execution?.task;
-    if (!vscode.workspace.isTrusted || !workspaceTask(task)) return;
+    if (!canCollect() || !workspaceTask(task)) return;
     const shell = task.execution;
 
     const fingerprint = commandFingerprint(
@@ -607,8 +609,7 @@ function createOfficialEvidence({
   listen(vscode.tasks?.onDidEndTaskProcess, (event) => {
     const observation = runningTaskObservations.get(event.execution);
     runningTaskObservations.delete(event.execution);
-    if (!vscode.workspace.isTrusted || !workspaceTask(event.execution?.task))
-      return;
+    if (!canCollect() || !workspaceTask(event.execution?.task)) return;
     const task = taskKey(event.execution.task);
     const failed = Number.isInteger(event.exitCode) && event.exitCode !== 0;
     if (failed) {
@@ -1105,8 +1106,7 @@ function createOfficialEvidence({
     args = {},
     { dashboard = false, detectErrors = false, changedUris } = {},
   ) {
-    if (disposed || !vscode.workspace.isTrusted)
-      throw Error("Workspace unavailable");
+    if (disposed || !canCollect()) throw Error("Workspace unavailable");
     const items = (
       dashboard && detectErrors
         ? dashboardDiagnosticItems(changedUris)
@@ -1168,8 +1168,7 @@ function createOfficialEvidence({
     } = {},
   ) {
     signal?.throwIfAborted();
-    if (disposed || !vscode.workspace.isTrusted)
-      throw Error("Workspace unavailable");
+    if (disposed || !canCollect()) throw Error("Workspace unavailable");
     const extendedNotebookPage =
       dashboard &&
       [

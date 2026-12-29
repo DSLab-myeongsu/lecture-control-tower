@@ -45,10 +45,6 @@ async function setupInstructorSurveyPage(t, scenario) {
   mockGlobal("location", { hash: "#surveys" });
   mockGlobal("window", { addEventListener() {} });
   mockGlobal("chrome", {
-    storage: {
-      local: { get: async () => ({ lectureEnvironment: "development" }) },
-      onChanged: { addListener() {} },
-    },
     runtime: {
       connect: () => ({
         onMessage: { addListener: (callback) => (receiveState = callback) },

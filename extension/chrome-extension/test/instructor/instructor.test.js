@@ -6,7 +6,7 @@ import {
   validSnapshot,
 } from "../../src/instructorProtocol.js";
 
-const serverUrl = "http://localhost:3000";
+const serverUrl = "http://127.0.0.1:3000";
 const token = "T".repeat(43);
 const snapshot = {
   counts: { green: 2, yellow: 1, red: 0 },
@@ -72,7 +72,7 @@ test("instructor login starts an independent read-only socket and broadcasts onl
   assert.equal(controller.active, false);
   await controller.login("instructor-code");
   assert.deepEqual(values.instructorSession, { serverUrl, token });
-  assert.equal(sockets[0].url, "ws://localhost:3000/api/instructor/socket");
+  assert.equal(sockets[0].url, "ws://127.0.0.1:3000/api/instructor/socket");
   assert.deepEqual(sockets[0].protocols, ["lct-instructor", token]);
   sockets[0].receive(snapshot);
   assert.deepEqual(messages.at(-1), { status: "connected", snapshot });

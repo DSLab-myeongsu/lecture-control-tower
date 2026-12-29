@@ -26,6 +26,8 @@ function editorEnvironment() {
 
 function createWorkSnapshots({
   logger = () => {},
+  canCollect = () => vscode.workspace.isTrusted,
+  isProtectedUri = () => false,
   onPending = () => {},
   onSummary = onPending,
   deliveryQueue,
@@ -164,7 +166,7 @@ function createWorkSnapshots({
     projectRetryTimer = setTimeout(
       () => {
         projectRetryTimer = undefined;
-        if (disposed || !vscode.workspace.isTrusted) return;
+        if (disposed || !canCollect()) return;
         if (!capture("file_structure_changed")) scheduleProjectRetry();
       },
       Math.min(60000, 2000 * 2 ** Math.min(projectRetryAttempts++, 5)),
@@ -194,7 +196,7 @@ function createWorkSnapshots({
     deliveryRecoveryTimer = setTimeout(
       () => {
         deliveryRecoveryTimer = undefined;
-        if (disposed || !vscode.workspace.isTrusted) return;
+        if (disposed || !canCollect()) return;
         if (
           deliveryQueue.canRecover?.() === false ||
           !capture(
@@ -267,14 +269,14 @@ function createWorkSnapshots({
       !initialized ||
       disposed ||
       terminalUpdateTimer ||
-      !vscode.workspace.isTrusted
+      !canCollect()
     )
       return;
     terminalUpdateTimer = setTimeout(() => {
       terminalUpdateTimer = undefined;
       if (
         disposed ||
-        !vscode.workspace.isTrusted ||
+        !canCollect() ||
         !vscode.workspace.workspaceFolders?.length
       )
         return;
@@ -284,13 +286,7 @@ function createWorkSnapshots({
   let firstLiveChangeAt;
   const liveFiles = new Set();
   function changed(file) {
-    if (
-      !liveUpdates ||
-      !file ||
-      !initialized ||
-      disposed ||
-      !vscode.workspace.isTrusted
-    )
+    if (!liveUpdates || !file || !initialized || disposed || !canCollect())
       return;
     if (file) {
       liveFiles.delete(file);
@@ -311,7 +307,7 @@ function createWorkSnapshots({
       liveFiles.clear();
       if (
         !disposed &&
-        vscode.workspace.isTrusted &&
+        canCollect() &&
         vscode.workspace.workspaceFolders?.length
       )
         capture(
@@ -326,9 +322,11 @@ function createWorkSnapshots({
     }, delay);
   }
   const evidence = createOfficialEvidence({
+    canCollect,
+    isProtectedUri,
     collectAnalysisDetails: aiAnalysisAllowed,
     onWorkspaceFileChanged: (file) => {
-      if (!initialized || disposed || !vscode.workspace.isTrusted) return;
+      if (!initialized || disposed || !canCollect()) return;
       rememberChangedFile(file);
       changed(file);
     },
@@ -371,11 +369,7 @@ function createWorkSnapshots({
   }
 
   function publishSummary(captureHandled = false) {
-    if (
-      disposed ||
-      !vscode.workspace.isTrusted ||
-      !vscode.workspace.workspaceFolders?.length
-    )
+    if (disposed || !canCollect() || !vscode.workspace.workspaceFolders?.length)
       return;
     const currentRuntimeError = runtimeError();
     const runtimeTargetIds = new Set(
@@ -522,7 +516,7 @@ function createWorkSnapshots({
     eventFiles = [],
     snapshotId,
   ) {
-    if (disposed || !vscode.workspace.isTrusted) return;
+    if (disposed || !canCollect()) return;
     // 작업 범위 전환 시 빈 구조로 이전 경로를 무효화할 수 있다.
     if (!vscode.workspace.workspaceFolders?.length && trigger !== "connected")
       return;
@@ -1529,13 +1523,7 @@ function createWorkSnapshots({
   });
 
   function scheduleStructureCapture() {
-    if (
-      structureTimer ||
-      disposed ||
-      !initialized ||
-      !vscode.workspace.isTrusted
-    )
-      return;
+    if (structureTimer || disposed || !initialized || !canCollect()) return;
     // 연속 파일 작업 및 중복 감시 이벤트를 한 번의 수집으로 병합한다.
     structureTimer = setTimeout(() => {
       structureTimer = undefined;
@@ -1551,8 +1539,7 @@ function createWorkSnapshots({
 
   function observeStructureChange(uri, removed) {
     const path = relativeFile(uri);
-    if (!path || !initialized || !vscode.workspace.isTrusted || disposed)
-      return;
+    if (!path || !initialized || !canCollect() || disposed) return;
     // 같은 배치의 중복 감시 이벤트만 병합하고 반대 작업은 보존한다.
     if (pendingStructureOperations.get(path) === removed) return;
     pendingStructureOperations.set(path, removed);
@@ -1663,7 +1650,7 @@ function createWorkSnapshots({
   }
 
   function detectDiagnostics(event, initial = false) {
-    if (!vscode.workspace.isTrusted) return;
+    if (!canCollect()) return;
     const diagnosticSequence = ++sequence;
     const result = evidence.dashboardDiagnostics(event?.uris);
     if (disposed || diagnosticSequence < latestSummarySequence) return;
@@ -1784,7 +1771,7 @@ function createWorkSnapshots({
     notebookError = hasNotebookFailure();
   }
   listen(vscode.workspace.onDidOpenNotebookDocument, (notebook) => {
-    if (!vscode.workspace.isTrusted) return;
+    if (!canCollect()) return;
     const newFailures = notebook
       .getCells()
       .filter(
@@ -1838,7 +1825,7 @@ function createWorkSnapshots({
   });
   listen(vscode.workspace.onDidChangeNotebookDocument, (event) => {
     const file = fileName(event.notebook.uri);
-    if (!file || !vscode.workspace.isTrusted) return;
+    if (!file || !canCollect()) return;
     if (
       event.contentChanges?.length ||
       event.cellChanges.some((cell) => cell.document)
@@ -1978,7 +1965,7 @@ function createWorkSnapshots({
     if (
       disposed ||
       (initialized && !refreshWorkspace) ||
-      !vscode.workspace.isTrusted ||
+      !canCollect() ||
       (!refreshWorkspace && !vscode.workspace.workspaceFolders?.length)
     )
       return;
@@ -2010,7 +1997,7 @@ function createWorkSnapshots({
     canCaptureHelp: () =>
       initialized &&
       !disposed &&
-      vscode.workspace.isTrusted &&
+      canCollect() &&
       Boolean(vscode.workspace.workspaceFolders?.length),
     captureHelpRequest: (snapshotId) =>
       initialized
@@ -2045,7 +2032,7 @@ function createWorkSnapshots({
       return evidence.invoke(name, args, signal);
     },
     pendingSummary: () => {
-      if (initialized && vscode.workspace.isTrusted) publishSummary();
+      if (initialized && canCollect()) publishSummary();
       return pendingSummary;
     },
     setDeliveryFailed(failed) {

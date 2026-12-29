@@ -16,7 +16,12 @@ import { fileURLToPath } from "node:url";
 const log = createConsoleLogger("VS Code");
 
 const root = fileURLToPath(new URL("./", import.meta.url));
-const output = resolve(root, "dist", "extension");
+const development = !process.argv.includes("--production");
+const developmentRoot = resolve(root, "dist", "development");
+const output = resolve(
+  development ? developmentRoot : resolve(root, "dist"),
+  "extension",
+);
 
 async function copyAssets(source, destination) {
   for (const entry of await readdir(source, { withFileTypes: true })) {
@@ -45,10 +50,7 @@ try {
         "--outDir",
         staging,
         "--sourceMap",
-        process.env.NODE_ENV === "production" ||
-        process.argv.includes("--production")
-          ? "false"
-          : "true",
+        development ? "true" : "false",
       ],
       { cwd: root, stdio: "inherit" },
     );
@@ -73,11 +75,22 @@ try {
       (await readFile(resolve(output, ".build-id"), "utf8").catch(() => "")) !==
       buildId
     ) {
-      // 컴파일 실패 시 직전 개발 호스트 및 운영 패키지 입력을 보존한다.
+      // 컴파일 실패 시 해당 환경의 직전 결과물을 보존한다.
       await rm(output, { recursive: true, force: true });
       await rename(staging, output);
     }
-    log.info(`VS Code extension: ${output}`);
+    if (development) {
+      // 동일한 확장 ID와 설정을 사용하되 디버그 호스트만 개발 번들을 로드한다.
+      const manifest = JSON.parse(
+        await readFile(resolve(root, "package.json"), "utf8"),
+      );
+      manifest.main = "./extension/extension.js";
+      await writeFile(
+        resolve(developmentRoot, "package.json"),
+        JSON.stringify(manifest, null, 2) + "\n",
+      );
+    }
+    log.info(`빌드 결과: ${output}`);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

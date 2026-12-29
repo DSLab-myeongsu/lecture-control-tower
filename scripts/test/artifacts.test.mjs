@@ -60,14 +60,21 @@ test("validation requires a completed production build and never modifies artifa
   await assert.rejects(verifyProductionBuild(root), /npm run build/);
 });
 
-test("compiling the shared VS Code source does not modify the packaged VSIX", async (context) => {
+test("development output changes do not invalidate production artifacts", async (context) => {
   const { root, put } = await fixture(context);
   await recordProductionBuild(root);
+  const manifest = await readFile(resolve(root, buildManifest));
   await put(
-    "extension/vscode-extension/dist/extension/extension.js",
+    "extension/vscode-extension/dist/development/extension/extension.js",
     "changed",
   );
+  await put(
+    "extension/chrome-extension/.output/development/chrome-mv3/background.js",
+    "changed",
+  );
+  await put("dashboard/node_modules/.vite/deps/react.js", "changed");
   await verifyProductionBuild(root);
+  assert.deepEqual(await readFile(resolve(root, buildManifest)), manifest);
 });
 
 test("a changed or missing production file requires an explicit rebuild", async (context) => {
@@ -76,9 +83,43 @@ test("a changed or missing production file requires an explicit rebuild", async 
   await put(`${productionArtifacts.chrome}/background.js`, "corrupted");
   await assert.rejects(
     verifyProductionBuild(root),
-    /integrity check failed.*npm run build/i,
+    /\[Chrome\] 해시 불일치: .*background\.js[\s\S]*npm run build/,
   );
   await rm(resolve(root, productionArtifacts.vscode));
-  await assert.rejects(verifyProductionBuild(root), /npm run build/);
-  await assert.rejects(recordProductionBuild(root));
+  await assert.rejects(
+    verifyProductionBuild(root),
+    /\[VS Code\] 파일 또는 경로 누락: .*\.vsix[\s\S]*npm run build/,
+  );
+  await assert.rejects(recordProductionBuild(root), /\[VS Code\]/);
+});
+
+test("extra production files and missing dashboard entry are reported by component", async (context) => {
+  const { root, put } = await fixture(context);
+  await recordProductionBuild(root);
+  await put(`${productionArtifacts.chrome}/stale.js`, "stale");
+  await assert.rejects(
+    verifyProductionBuild(root),
+    /\[Chrome\] 예상 외 파일: .*stale\.js/,
+  );
+  await rm(resolve(root, productionArtifacts.dashboard, "index.html"));
+  await assert.rejects(
+    verifyProductionBuild(root),
+    /\[Dashboard\] 파일 또는 경로 누락: .*index\.html/,
+  );
+});
+
+test("manifest key order does not cause a rebuild, but malformed metadata does", async (context) => {
+  const { root, put } = await fixture(context);
+  await recordProductionBuild(root);
+  const saved = JSON.parse(
+    await readFile(resolve(root, buildManifest), "utf8"),
+  );
+  saved.files = Object.fromEntries(Object.entries(saved.files).reverse());
+  await put(buildManifest, JSON.stringify(saved));
+  await verifyProductionBuild(root);
+  await put(buildManifest, "{");
+  await assert.rejects(
+    verifyProductionBuild(root),
+    /\[Build\] 운영 빌드 검증 정보 형식 오류: .*production\.json.*npm run build/,
+  );
 });

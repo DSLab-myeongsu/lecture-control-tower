@@ -6,7 +6,7 @@ import {
 } from "./runtime.mjs";
 import { verifyProductionBuild } from "./artifacts.mjs";
 import { connectPublicTunnel } from "./cloudflare-tunnel.mjs";
-import { PRODUCTION_SERVER_URL } from "../extension/chrome-extension/src/server-config.js";
+import { PRODUCTION_SERVER_URL } from "../extension/chrome-extension/src/server-origins.js";
 
 import {
   configureConsole,
@@ -21,6 +21,7 @@ try {
   const env = validateServerEnvironment();
   logProject(log, "운영 환경", getLectureName(env));
   await verifyProductionBuild();
+  log.info("운영용 빌드 검증 완료 · 기존 결과물 사용");
   const runId = await startBackend(processes);
   await connectPublicTunnel({
     expectedRunId: runId,

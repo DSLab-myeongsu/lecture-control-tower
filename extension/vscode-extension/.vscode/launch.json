@@ -5,9 +5,11 @@
       "name": "LCT: 개발 확장 디버깅",
       "type": "extensionHost",
       "request": "launch",
-      "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}/dist/development"
+      ],
       "runtimeExecutable": "${execPath}",
-      "outFiles": ["${workspaceFolder}/dist/extension/**/*.js"],
+      "outFiles": ["${workspaceFolder}/dist/development/extension/**/*.js"],
       "preLaunchTask": "LCT: 개발 확장 컴파일"
     }
   ]

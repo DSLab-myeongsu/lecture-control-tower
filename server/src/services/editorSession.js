@@ -36,7 +36,7 @@ export function pair(student, ticket, host) {
   resetLiveWorkspace(student);
   return state.editor.token;
 }
-// 로컬 개발 창이 살아 있는 동안에는 다른 창의 자동 복원이 세션을 가져가지 못한다.
+// 기존 실습 창이 살아 있는 동안에는 다른 창의 자동 복원이 세션을 가져가지 못한다.
 export function editorResumeConflict(student, token, host) {
   const editor = credentials.get(student)?.editor;
   return Boolean(
@@ -48,6 +48,7 @@ export function editorResumeConflict(student, token, host) {
 }
 // 기존 편집기 토큰으로 새 확장 호스트를 연결하고 이전 작업 공간을 무효화한다.
 export function resumeEditor(student, token, host) {
+  if (!student.floating || student.floatingShare !== true) return false;
   const state = credentials.get(student);
   const editor = state?.editor;
   if (!state || !matchesSecret(token, editor?.token ?? state.resumeToken ?? ""))
@@ -77,6 +78,16 @@ export function liveWorkspaceSnapshotId(student) {
 }
 export function editorBound(student) {
   return Boolean(credentials.get(student)?.editor);
+}
+// 토큰 보유 중인 편집기가 끊긴 경우에만 자동 재연결 상태를 표시한다.
+export function editorReconnectPending(student) {
+  const state = credentials.get(student);
+  return Boolean(
+    student.chromeOwner &&
+    student.floatingShare === true &&
+    !state?.editor &&
+    state?.resumeToken,
+  );
 }
 export function editorExpired(student) {
   const editor = credentials.get(student)?.editor;
@@ -152,8 +163,8 @@ export function detachEditor(
 ) {
   const state = credentials.get(student);
   // 연결 만료 시에도 현재 Chrome 좌석의 재연동 토큰은 유지한다.
-  if (preserveSession && state?.editor) {
-    state.resumeToken = state.editor.token;
+  if (preserveSession && state) {
+    if (state.editor) state.resumeToken = state.editor.token;
     state.editor = null;
   } else credentials.delete(student);
   student.workSharingAllowed = false;

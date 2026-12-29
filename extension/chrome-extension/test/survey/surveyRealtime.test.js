@@ -3,14 +3,13 @@ import assert from "node:assert/strict";
 import { initializeBackground } from "../../src/background.js";
 import { closeRealtime, setRealtimeHandlers } from "../../src/protocol.js";
 
-const SERVER = "http://localhost:3000";
+const SERVER = "http://127.0.0.1:3000";
 const PRE_ID = "s".repeat(32);
 const POST_ID = "e".repeat(32);
 
 function setupRealtimeExtension(t, { completedOnHttp = false } = {}) {
   const values = {
-    lectureEnvironment: "development",
-    "development:session": {
+    session: {
       serverUrl: SERVER,
       clientId: "client-1",
       seatId: "online-1",
@@ -101,7 +100,7 @@ function setupRealtimeExtension(t, { completedOnHttp = false } = {}) {
     return Response.json({ seatNumber: 1, questionReplyCount: 0 });
   });
 
-  initializeBackground();
+  initializeBackground({ serverUrl: "http://127.0.0.1:3000" });
   const sender = { id: "test", url: "chrome-extension://test/popup.html" };
   const request = (message) =>
     new Promise((resolve) => listener(message, sender, resolve));

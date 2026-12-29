@@ -94,9 +94,12 @@ try {
   if (!ready) throw new Error("Development dashboard not ready.");
   if (!processes.isStopping()) {
     createConsoleLogger("Dashboard").info(`실행 중: ${dashboardUrl}`);
-    log.info("수강생 서버: http://localhost:3000");
+    log.info("수강생 서버: http://127.0.0.1:3000");
     log.info(
-      'Chrome 개발 환경 설정: 서비스 워커에서 await lctSetEnvironment("development")',
+      "Chrome 개발 로드 경로: extension/chrome-extension/.output/development/chrome-mv3",
+    );
+    log.info(
+      "VS Code 개발 디버그 경로: extension/vscode-extension/dist/development",
     );
     log.info("개발 환경 준비 완료");
   }

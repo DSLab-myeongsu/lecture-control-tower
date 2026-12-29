@@ -6,6 +6,11 @@ import { projectRoot } from "./project-paths.mjs";
 import { loadServerConfig } from "../server/src/config.js";
 import { waitForServiceReady } from "./service-readiness.mjs";
 import { startReports } from "./reports.mjs";
+import {
+  refreshProcessTable,
+  processIdentity,
+} from "../extension/vscode-extension/src/network/processIdentity.js";
+import { clearLocalServerRuntimeForLauncher } from "../extension/vscode-extension/src/network/developmentWorkspace.js";
 
 const validatedConfigs = new WeakMap();
 
@@ -56,6 +61,10 @@ export async function startBackend(
   { development = false, skipPortCheck = false } = {},
 ) {
   if (!skipPortCheck) await checkPort(3000);
+  const launcherIdentity = processIdentity(
+    (await refreshProcessTable({ fresh: true })).get(process.pid),
+  );
+  processes.onStop(() => clearLocalServerRuntimeForLauncher(launcherIdentity));
   processes.startService(backendArguments(development), "server", {
     label: "Server",
     env: {

@@ -9,6 +9,7 @@ import { runInNewContext } from "node:vm";
 import { buildChromeExtension } from "../../build.mjs";
 import { post } from "../../src/protocol.js";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { createLectureServer } from "../../../../server/src/app.js";
 import { tunnelRequest } from "../../../../server/test-support/tunnelRequest.js";
 
@@ -66,7 +67,7 @@ function loadWorker(bundle, manifest, servers, requests) {
       const backendUrl = servers[production ? "production" : "development"];
       assert.equal(
         destination.host,
-        production ? "dslab-teaching-assistant.com" : "localhost:3000",
+        production ? "dslab-teaching-assistant.com" : "127.0.0.1:3000",
       );
       requests.push({
         path: destination.pathname,
@@ -108,7 +109,7 @@ function loadWorker(bundle, manifest, servers, requests) {
         destination.origin,
         production
           ? "https://dslab-teaching-assistant.com"
-          : "http://localhost:3000",
+          : "http://127.0.0.1:3000",
       );
       requests.push({
         path: destination.pathname,
@@ -133,8 +134,7 @@ function loadWorker(bundle, manifest, servers, requests) {
   return {
     values,
     sockets,
-    selectEnvironment: (environment) =>
-      workerContext.lctSetEnvironment(environment),
+    hasEnvironmentSwitch: "lctSetEnvironment" in workerContext,
     dispatch: (message) =>
       new Promise((resolve) => {
         assert.equal(listeners.length, 1);
@@ -153,11 +153,9 @@ function loadWorker(bundle, manifest, servers, requests) {
   };
 }
 
-test("one compiled Chrome worker connects and switches between local and simulated public HTTP/WebSocket servers", async (t) => {
+test("independent compiled Chrome workers connect to their fixed local and simulated public HTTP/WebSocket servers", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "lct-dev-connection-"));
-  const outputDirectory = join(folder, "chrome");
   t.after(() => rm(folder, { recursive: true, force: true }));
-  await buildChromeExtension({ outputDirectory });
 
   const servers = {};
   let localEditorIdentity;
@@ -182,30 +180,26 @@ test("one compiled Chrome worker connects and switches between local and simulat
       server.close();
     });
   }
-  const manifest = JSON.parse(
-    await readFile(join(outputDirectory, "manifest.json"), "utf8"),
-  );
-  const bundle = await readFile(
-    join(outputDirectory, manifest.background.service_worker),
-    "utf8",
-  );
   const requests = [];
-  const worker = loadWorker(bundle, manifest, servers, requests);
-  t.after(() => {
-    for (const socket of worker.sockets) socket.terminate();
-  });
-
-  assert.equal(
-    (await worker.dispatch({ type: "get-environment" })).result.environment,
-    "production",
-  );
   for (const environment of ["production", "development"]) {
-    assert.equal(
-      (await worker.selectEnvironment(environment)).environment,
-      environment,
+    const outputDirectory = join(folder, environment);
+    await buildChromeExtension({
+      outputDirectory,
+      development: environment === "development",
+    });
+    const manifest = JSON.parse(
+      await readFile(join(outputDirectory, "manifest.json"), "utf8"),
     );
-    const key =
-      environment === "production" ? "session" : "development:session";
+    const bundle = await readFile(
+      join(outputDirectory, manifest.background.service_worker),
+      "utf8",
+    );
+    const worker = loadWorker(bundle, manifest, servers, requests);
+    assert.equal(worker.hasEnvironmentSwitch, false);
+    t.after(() => {
+      for (const socket of worker.sockets) socket.terminate();
+    });
+    const key = "session";
     for (const [mode, seatId] of [
       ["onsite", "seat-1"],
       ["online", "online-1"],
@@ -223,7 +217,7 @@ test("one compiled Chrome worker connects and switches between local and simulat
         worker.values[key].serverUrl,
         environment === "production"
           ? "https://dslab-teaching-assistant.com"
-          : "http://localhost:3000",
+          : "http://127.0.0.1:3000",
       );
       assert.ok(connected.result.state, connected.result.warning);
       assert.equal(
@@ -303,15 +297,33 @@ test("one compiled Chrome worker connects and switches between local and simulat
         },
       );
       assert.equal(release.ok, true);
-      const resumed = await nativeRequest(
-        editor,
-        "editor/resume",
-        resumedHostId,
-      );
-      assert.equal(resumed.sessionToken, editor.sessionToken);
-      assert.equal(
-        (await nativeRequest(editor, "heartbeat", resumedHostId)).ok,
-        true,
+      // 유효한 저장 토큰이 있는 동안만 플로팅의 재연결 상태를 표시한다.
+      let waiting;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        waiting = await worker.dispatch({ type: "state" });
+        if (waiting.result.state?.editorReconnectPending) break;
+        await delay(25);
+      }
+      assert.equal(waiting.result.state.editorReconnectPending, true);
+      if (mode === "onsite") {
+        const resumed = await nativeRequest(
+          editor,
+          "editor/resume",
+          resumedHostId,
+        );
+        assert.equal(resumed.sessionToken, editor.sessionToken);
+        assert.equal(
+          (await nativeRequest(editor, "heartbeat", resumedHostId)).ok,
+          true,
+        );
+      }
+      const revoked = await worker.dispatch({ type: "editor-revoke" });
+      assert.equal(revoked.ok, true, revoked.error);
+      assert.equal(revoked.result.state.editorReconnectPending, false);
+      assert.equal(revoked.result.editorConsent.workSharingAllowed, false);
+      await assert.rejects(
+        nativeRequest(editor, "editor/resume", resumedHostId),
+        (error) => error.code === "SESSION_AUTH_FAILED",
       );
       const disconnected = await worker.dispatch({ type: "disconnect" });
       assert.equal(disconnected.ok, true, disconnected.error);

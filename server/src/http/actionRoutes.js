@@ -28,6 +28,7 @@ import {
   resumeEditor,
   editorResumeConflict,
   editorBound,
+  editorReconnectPending,
   captureCommand,
   editorMatches,
   resetLiveWorkspace,
@@ -38,6 +39,7 @@ const studentActions = new Set([
   "chrome/ticket",
   "chrome/pair",
   "chrome/editor-ticket",
+  "chrome/editor-revoke",
   "editor/pair",
   "editor/resume",
   "chrome/state",
@@ -100,6 +102,7 @@ export function createActionRoutes({
   releaseRecovery,
   broadcastStudents,
   broadcastInstructorSignals,
+  wakeStudent,
   handleAction,
   onDetach,
   activityLogs,
@@ -325,6 +328,7 @@ export function createActionRoutes({
           // 새 편집기 세대가 시작되면 좌석 상세의 실습 자료도 함께 갱신한다.
           events.emit("work:changed", { seatId: requestStudent.seatId });
           broadcastStudents();
+          wakeStudent?.(requestStudent);
           sendJson(response, 200, {
             sessionToken: editorToken,
             seatNumber: requestStudent.seatNumber,
@@ -362,6 +366,7 @@ export function createActionRoutes({
           agentTools?.cancel(requestStudent);
           events.emit("work:changed", { seatId: requestStudent.seatId });
           broadcastStudents();
+          wakeStudent?.(requestStudent);
           sendJson(response, 200, {
             sessionToken: token,
             seatNumber: requestStudent.seatNumber,
@@ -680,6 +685,15 @@ export function createActionRoutes({
           const student = students.get(body.seatId);
           if (!student || student !== requestStudent || !authorized(student))
             return fail(404, "Session changed", "SESSION_CHANGED");
+          if (action === "chrome/editor-revoke") {
+            if (!student.chromeOwner || editor || !validSession(student, token))
+              return fail(403, "Chrome registration required");
+            student.floatingShare = false;
+            student.floatingAi = false;
+            onDetach(student);
+            sendJson(response, 200, { ok: true });
+            return true;
+          }
           if (action === "chrome/editor-ticket") {
             if (!student.chromeOwner || editor || !validSession(student, token))
               return fail(403, "Chrome registration required");
@@ -689,6 +703,8 @@ export function createActionRoutes({
               typeof body.aiAnalysisAllowed !== "boolean"
             )
               return fail(403, "Explicit editor consent required");
+            if (editorReconnectPending(student))
+              return fail(409, "Editor reconnect pending");
             if (editorBound(student)) {
               if (
                 student.floatingAi === true ||
@@ -769,6 +785,7 @@ export function createActionRoutes({
               activeHelpRequestId: active?.id ?? null,
               editorLinkAvailable: student.chromeOwner === true,
               editorConnected: editorBound(student),
+              editorReconnectPending: editorReconnectPending(student),
               editorPreviouslyConnected:
                 student.editorPreviouslyConnected === true,
               signal: student.signal ?? null,

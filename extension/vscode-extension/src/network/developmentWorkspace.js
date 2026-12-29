@@ -17,6 +17,14 @@ const {
   parseConnectionIdentity,
 } = require("./connectionIdentity");
 
+const {
+  readProcessTable,
+  processIdentity,
+  sameProcess,
+  ancestorIdentities,
+  isServerWindow,
+} = require("./processIdentity");
+
 const WINDOW_TTL_MS = 30_000;
 const LAUNCH_TTL_MS = 60_000;
 
@@ -103,17 +111,15 @@ function atomicWriteJson(path, value) {
   }
 }
 
-// 서버 프로젝트 루트, 하위 폴더(test-workspace 제외), 상위 폴더는 연동 대상에서 제외한다.
+// 서버 소스 수집 방지 전용 정책이며 창 연동 여부에는 사용하지 않는다.
 function isServerProjectWorkspace(workspaceFolders, projectRoot) {
   const entries = workspaceFolders ?? [];
-  if (!entries.length) return false;
+  if (!entries.length || !projectRoot) return false;
   let knownRoot;
-  if (projectRoot) {
-    try {
-      knownRoot = canonicalPath(projectRoot);
-    } catch {
-      knownRoot = undefined;
-    }
+  try {
+    knownRoot = canonicalPath(projectRoot);
+  } catch {
+    return false;
   }
   for (const entry of entries) {
     if (entry?.uri?.scheme !== "file" || !entry.uri.fsPath) continue;
@@ -123,20 +129,18 @@ function isServerProjectWorkspace(workspaceFolders, projectRoot) {
     } catch {
       continue;
     }
-    const roots = new Set([knownRoot, projectRootFor(folder)].filter(Boolean));
-    for (const root of roots) {
-      const practice = join(root, "test-workspace");
-      if (
-        !contains(practice, folder) &&
-        (contains(root, folder) || contains(folder, root))
-      )
-        return true;
-    }
+    // 같은 이름이나 구조의 다른 프로젝트는 현재 서버의 경로가 아니다.
+    const practice = join(knownRoot, "test-workspace");
+    if (
+      !contains(practice, folder) &&
+      (contains(knownRoot, folder) || contains(folder, knownRoot))
+    )
+      return true;
   }
   return false;
 }
 
-// 개발 프로젝트 전체 및 상위 폴더는 실습 대상으로 사용하지 않는다.
+// 개발 환경의 로컬 실습 자료 수집 범위.
 function isDevelopmentWorkspaceEligible(workspaceFolders, projectRoot) {
   const folders = localFolders(workspaceFolders);
   if (!folders) return false;
@@ -148,10 +152,13 @@ function isDevelopmentWorkspaceEligible(workspaceFolders, projectRoot) {
   }
 }
 
-function isWorkspaceEligible(workspaceFolders, serverUrl, projectRoot) {
+function isWorkspaceShareable(workspaceFolders, serverUrl, projectRoot) {
   if (serverUrl === LOCAL_SERVER)
     return isDevelopmentWorkspaceEligible(workspaceFolders, projectRoot);
-  return !isServerProjectWorkspace(workspaceFolders, projectRoot);
+  return (
+    Boolean(workspaceFolders?.length) &&
+    !isServerProjectWorkspace(workspaceFolders, projectRoot)
+  );
 }
 
 function launchPath(workspace, home = homedir()) {
@@ -176,9 +183,12 @@ function localServerRuntimePath(home = homedir()) {
 function scheduleLaunchExpiry(path, id) {
   const cancel = () => {
     try {
-      if (JSON.parse(fs.readFileSync(path, "utf8")).id === id)
-        fs.rmSync(path, { force: true });
-    } catch {}
+      if (JSON.parse(fs.readFileSync(path, "utf8")).id !== id) return false;
+      fs.unlinkSync(path);
+      return true;
+    } catch {
+      return false;
+    }
   };
   const expirationTimer = setTimeout(cancel, LAUNCH_TTL_MS);
   expirationTimer.unref();
@@ -211,6 +221,15 @@ function launchWorkspace(workspaceFolders) {
   const root = projectRootFor(workspace);
   if (!root || workspace !== join(root, "test-workspace")) return null;
   return { workspace, root };
+}
+
+function isPracticeWorkspace(workspaceFolders, projectRoot) {
+  try {
+    const target = launchWorkspace(workspaceFolders);
+    return Boolean(target && target.root === canonicalPath(projectRoot));
+  } catch {
+    return false;
+  }
 }
 
 function takeDevelopmentLaunch(
@@ -252,38 +271,91 @@ function takeDevelopmentLaunch(
 function writeLocalServerRuntime(
   { projectRoot, runId, developmentMode = false, pid = process.pid },
   home = homedir(),
+  { processTable = readProcessTable({ fresh: true }) } = {},
 ) {
   const root = canonicalPath(projectRoot);
   const path = localServerRuntimePath(home);
   const record = {
     pid,
+    processIdentity: processIdentity(processTable.get(pid)),
+    ancestors: ancestorIdentities(pid, processTable),
     projectRoot: root,
     runId,
     developmentMode: developmentMode === true,
     startedAt: Date.now(),
   };
   atomicWriteJson(path, record);
-  return () => {
-    try {
-      const current = JSON.parse(fs.readFileSync(path, "utf8"));
-      if (current.pid === pid && current.runId === runId)
-        fs.rmSync(path, { force: true });
-    } catch {}
-  };
+  return () => clearRuntimeRecord(record, home);
+}
+
+function clearRuntimeRecord(expected, home) {
+  const current = readLocalServerRuntimeMarker(home);
+  if (
+    !current ||
+    current.pid !== expected.pid ||
+    current.runId !== expected.runId ||
+    current.startedAt !== expected.startedAt
+  )
+    return false;
+  try {
+    fs.rmSync(localServerRuntimePath(home), { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Windows의 강제 프로세스 트리 종료나 watch 재실행에서도 해당 실행기의 서버만 정리한다.
+function clearLocalServerRuntimeForLauncher(
+  launcherIdentity,
+  home = homedir(),
+) {
+  const record = readLocalServerRuntimeMarker(home);
+  return Boolean(
+    Array.isArray(record?.ancestors) &&
+    record.ancestors.some((ancestor) =>
+      sameProcess(ancestor, launcherIdentity),
+    ) &&
+    clearRuntimeRecord(record, home),
+  );
+}
+
+function readLocalServerRuntimeMarker(home = homedir()) {
+  try {
+    const record = JSON.parse(
+      fs.readFileSync(localServerRuntimePath(home), "utf8"),
+    );
+    return record &&
+      typeof record.projectRoot === "string" &&
+      typeof record.runId === "string"
+      ? record
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// PID 조회가 일시적으로 실패해도 서버 프로젝트의 자료 수집 제한은 유지한다.
+function readLocalServerProjectRoot(home = homedir()) {
+  return readLocalServerRuntimeMarker(home)?.projectRoot;
 }
 
 function readLocalServerRuntime(
   home = homedir(),
-  { checkPid = isPidAlive } = {},
+  { checkPid = isPidAlive, processTable } = {},
 ) {
-  const path = localServerRuntimePath(home);
   try {
-    const record = JSON.parse(fs.readFileSync(path, "utf8"));
+    const record = readLocalServerRuntimeMarker(home);
+    if (!record) return null;
+    if (!checkPid(record.pid)) {
+      clearRuntimeRecord(record, home);
+      return null;
+    }
     if (
-      !record ||
-      typeof record.runId !== "string" ||
-      typeof record.projectRoot !== "string" ||
-      !checkPid(record.pid)
+      !sameProcess(
+        record.processIdentity,
+        (processTable ?? readProcessTable()).get(record.pid),
+      )
     )
       return null;
     return record;
@@ -292,10 +364,16 @@ function readLocalServerRuntime(
   }
 }
 
-function registerEligibleWindow(
+function registerWindow(
   hostId,
   workspaceFolders,
-  { home = homedir(), pid = process.pid, now = Date.now() } = {},
+  {
+    home = homedir(),
+    pid = process.pid,
+    now = Date.now(),
+    terminalIdentities = [],
+    processTable = readProcessTable(),
+  } = {},
 ) {
   if (typeof hostId !== "string" || !UUID.test(hostId)) return;
   ensureSecureDirectory(stateDir(home));
@@ -307,10 +385,14 @@ function registerEligibleWindow(
     pid,
     updatedAt: now,
     hasWorkspace: Boolean(workspaceFolders?.length),
+    processIdentity: processIdentity(processTable.get(pid)),
+    terminalIdentities: terminalIdentities.filter((terminal) =>
+      sameProcess(terminal, processTable.get(terminal.pid)),
+    ),
   });
 }
 
-function unregisterEligibleWindow(hostId, home = homedir()) {
+function unregisterWindow(hostId, home = homedir()) {
   if (typeof hostId !== "string" || !UUID.test(hostId)) return;
   try {
     fs.rmSync(join(windowsDir(home), `${hostId}.json`), { force: true });
@@ -320,8 +402,10 @@ function unregisterEligibleWindow(hostId, home = homedir()) {
 function listEligibleWindows({
   home = homedir(),
   excludeHostId,
+  runtime = readLocalServerRuntime(home),
   now = Date.now(),
   checkPid = isPidAlive,
+  processTable = readProcessTable(),
 } = {}) {
   const dir = windowsDir(home);
   let entries;
@@ -347,7 +431,16 @@ function listEligibleWindows({
         fs.rmSync(path, { force: true });
         continue;
       }
-      if (record.hostId === excludeHostId) continue;
+      // 조회 직후 시작한 창은 다음 갱신에서 확인할 수 있으므로 기록을 삭제하지 않는다.
+      if (
+        record.hostId === excludeHostId ||
+        !sameProcess(record.processIdentity, processTable.get(record.pid))
+      )
+        continue;
+      const liveTerminals = (record.terminalIdentities ?? []).filter(
+        (terminal) => sameProcess(terminal, processTable.get(terminal.pid)),
+      );
+      if (isServerWindow(runtime, liveTerminals)) continue;
       active.push({
         hostId: record.hostId,
         pid: record.pid,
@@ -371,12 +464,18 @@ function listEligibleWindows({
 function writeTargetedLaunch(
   targetHostId,
   identity,
-  { projectRoot, home = homedir(), now = Date.now() } = {},
+  {
+    projectRoot,
+    openPracticeWorkspace = false,
+    home = homedir(),
+    now = Date.now(),
+  } = {},
 ) {
   const path = targetedLaunchPath(targetHostId, home);
   const launch = {
     id: randomUUID(),
     targetHostId,
+    ...(openPracticeWorkspace ? { openPracticeWorkspace: true } : {}),
     ...(projectRoot ? { projectRoot: canonicalPath(projectRoot) } : {}),
     identity,
     expiresAt: now + LAUNCH_TTL_MS,
@@ -410,6 +509,10 @@ function takeTargetedLaunch(hostId, home = homedir(), now = Date.now()) {
     const identity = parseConnectionIdentity(JSON.stringify(launch.identity));
     return {
       identity,
+      ...(launch.openPracticeWorkspace === true &&
+      identity.serverUrl === LOCAL_SERVER
+        ? { openPracticeWorkspace: true }
+        : {}),
       ...(typeof launch.projectRoot === "string"
         ? { projectRoot: launch.projectRoot }
         : {}),
@@ -441,13 +544,12 @@ function writeWindowLaunch(
 }
 
 function takeWindowLaunch(
-  workspaceFolders,
+  _workspaceFolders,
   home = homedir(),
   now = Date.now(),
   projectRoot,
 ) {
-  const knownRoot = projectRoot ?? readLocalServerRuntime(home)?.projectRoot;
-  if (isServerProjectWorkspace(workspaceFolders, knownRoot)) return null;
+  const knownRoot = projectRoot;
   const path = windowLaunchPath(home);
   const claim = `${path}.${randomUUID()}.tmp`;
   try {
@@ -461,7 +563,6 @@ function takeWindowLaunch(
       return null;
     const effectiveRoot =
       typeof launch.projectRoot === "string" ? launch.projectRoot : knownRoot;
-    if (isServerProjectWorkspace(workspaceFolders, effectiveRoot)) return null;
     const identity = parseConnectionIdentity(JSON.stringify(launch.identity));
     return {
       identity,
@@ -518,6 +619,9 @@ async function openNewVscodeWindow({
     "OPENROUTER_API_KEY",
     "REPORT_OPENROUTER_API_KEY",
     "TAVILY_API_KEY",
+    "REPORT_TAVILY_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
     "CLOUDFLARE_TUNNEL_TOKEN",
     "TUNNEL_TOKEN",
   ])
@@ -569,13 +673,18 @@ module.exports = {
   PRODUCTION_SERVER,
   isServerProjectWorkspace,
   isDevelopmentWorkspaceEligible,
-  isWorkspaceEligible,
+  isWorkspaceShareable,
+  isPracticeWorkspace,
+  isServerWindow,
   writeDevelopmentLaunch,
   takeDevelopmentLaunch,
   writeLocalServerRuntime,
+  clearLocalServerRuntimeForLauncher,
   readLocalServerRuntime,
-  registerEligibleWindow,
-  unregisterEligibleWindow,
+  readLocalServerRuntimeMarker,
+  readLocalServerProjectRoot,
+  registerWindow,
+  unregisterWindow,
   listEligibleWindows,
   writeTargetedLaunch,
   takeTargetedLaunch,

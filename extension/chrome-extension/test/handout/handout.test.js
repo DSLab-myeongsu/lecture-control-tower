@@ -2,14 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { initializeBackground } from "../../src/background.js";
 
-const SERVER = "http://localhost:3000";
+const SERVER = "http://127.0.0.1:3000";
 const EVALUATION = "e".repeat(32);
 
 // 강의 후 설문조사까지 참여한 수강생의 확장 프로그램을 준비한다.
 function setup(t, answer, changes = {}) {
   const values = {
-    lectureEnvironment: "development",
-    "development:session": {
+    session: {
       serverUrl: SERVER,
       seatId: "online-1",
       seatNumber: 1,
@@ -65,7 +64,7 @@ function setup(t, answer, changes = {}) {
     sent.push(JSON.parse(init.body));
     return answer();
   });
-  initializeBackground();
+  initializeBackground({ serverUrl: "http://127.0.0.1:3000" });
   const sender = { id: "test", url: "chrome-extension://test/popup.html" };
   const press = () =>
     new Promise((resolve) =>

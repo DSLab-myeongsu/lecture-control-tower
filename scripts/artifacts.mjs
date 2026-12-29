@@ -17,19 +17,52 @@ export const productionArtifacts = {
 };
 export const buildManifest = "build/production.json";
 
+const componentLabels = {
+  dashboard: "Dashboard",
+  chrome: "Chrome",
+  vscode: "VS Code",
+};
+const relativePath = (root, path) => relative(root, path).split(sep).join("/");
+
+class ArtifactError extends Error {
+  constructor(message, rebuild = true) {
+    super(message);
+    this.rebuild = rebuild;
+  }
+}
+
+function describeError(root, error) {
+  if (error instanceof ArtifactError) return error;
+  const path = error.path ? relativePath(root, error.path) : "검증 대상";
+  if (["ENOENT", "ENOTDIR"].includes(error.code))
+    return new ArtifactError(`파일 또는 경로 누락: ${path}`);
+  if (error.code === "EISDIR")
+    return new ArtifactError(`파일 형식 오류(디렉터리): ${path}`);
+  // 권한이나 잠금 등 일시적인 접근 오류는 재빌드 대상으로 취급하지 않는다.
+  return new ArtifactError(
+    `파일 검사 실패: ${path} (${error.code ?? error.message}) · 접근 권한 및 파일 사용 상태를 확인하세요.`,
+    false,
+  );
+}
+
 async function fileEntries(root, path) {
   const absolute = resolve(root, path);
   const entry = await stat(absolute);
   if (entry.isFile()) {
     const bytes = await readFile(absolute);
-    if (!bytes.length) throw new Error(`Empty artifact: ${path}`);
+    if (!bytes.length)
+      throw new ArtifactError(`빈 파일: ${relativePath(root, absolute)}`);
     return [
       [
-        relative(root, absolute).split(sep).join("/"),
+        relativePath(root, absolute),
         createHash("sha256").update(bytes).digest("hex"),
       ],
     ];
   }
+  if (!entry.isDirectory())
+    throw new ArtifactError(
+      `지원하지 않는 파일 형식: ${relativePath(root, absolute)}`,
+    );
   const names = (await readdir(absolute)).sort();
   return (
     await Promise.all(
@@ -38,35 +71,71 @@ async function fileEntries(root, path) {
   ).flat();
 }
 
-async function collectArtifacts(root) {
-  const { dashboard, chrome, vscode } = productionArtifacts;
+async function collectComponent(root, component) {
+  const artifact = productionArtifacts[component];
   const read = (path) => readFile(resolve(root, path));
-  const index = (await read(`${dashboard}/index.html`)).toString();
-  const dashboardAssets = [
-    ...index.matchAll(/(?:src|href)="\/dashboard\/([^"]+)"/g),
-  ].map((match) => match[1]);
-  if (!dashboardAssets.some((asset) => asset.endsWith(".js")))
-    throw new Error("Dashboard entry bundle missing");
-  for (const asset of dashboardAssets) await read(`${dashboard}/${asset}`);
-  const manifest = JSON.parse(await read(`${chrome}/manifest.json`));
-  if (manifest.manifest_version !== 3)
-    throw new Error("Invalid Chrome manifest");
-  for (const file of [
-    manifest.background.service_worker,
-    manifest.action.default_popup,
-    "build-id.json",
-    "share.html",
-    "instructor.html",
-    ...manifest.content_scripts.flatMap((entry) => entry.js),
-    ...manifest.web_accessible_resources.flatMap((entry) => entry.resources),
-  ])
-    await read(`${chrome}/${file}`);
-  const vsix = await read(vscode);
-  if (vsix.subarray(0, 4).toString("hex") !== "504b0304")
-    throw new Error("Invalid VSIX package");
+  try {
+    if (component === "dashboard") {
+      const index = (await read(`${artifact}/index.html`)).toString();
+      const dashboardAssets = [
+        ...index.matchAll(/(?:src|href)="\/dashboard\/([^"]+)"/g),
+      ].map((match) => match[1]);
+      if (!dashboardAssets.some((asset) => asset.endsWith(".js")))
+        throw new ArtifactError(`진입 번들 누락: ${artifact}/index.html`);
+      for (const asset of dashboardAssets) await read(`${artifact}/${asset}`);
+    } else if (component === "chrome") {
+      const manifestFile = `${artifact}/manifest.json`;
+      const manifestBytes = await read(manifestFile);
+      let manifest;
+      try {
+        manifest = JSON.parse(manifestBytes);
+        if (
+          manifest.manifest_version !== 3 ||
+          typeof manifest.background.service_worker !== "string" ||
+          typeof manifest.action.default_popup !== "string" ||
+          !Array.isArray(manifest.content_scripts) ||
+          !Array.isArray(manifest.web_accessible_resources)
+        )
+          throw new Error();
+      } catch {
+        throw new ArtifactError(`MV3 manifest 형식 오류: ${manifestFile}`);
+      }
+      for (const file of [
+        manifest.background.service_worker,
+        manifest.action.default_popup,
+        "build-id.json",
+        "share.html",
+        "instructor.html",
+        ...manifest.content_scripts.flatMap((entry) => entry?.js ?? []),
+        ...manifest.web_accessible_resources.flatMap(
+          (entry) => entry?.resources ?? [],
+        ),
+      ]) {
+        if (typeof file !== "string" || !file)
+          throw new ArtifactError(`리소스 경로 오류: ${manifestFile}`);
+        await read(`${artifact}/${file}`);
+      }
+    } else {
+      const vsix = await read(artifact);
+      if (vsix.subarray(0, 4).toString("hex") !== "504b0304")
+        throw new ArtifactError(`VSIX 패키지 형식 오류: ${artifact}`);
+    }
+    return await fileEntries(root, artifact);
+  } catch (error) {
+    const issue = describeError(root, error);
+    throw new ArtifactError(
+      `[${componentLabels[component]}] ${issue.message}`,
+      issue.rebuild,
+    );
+  }
+}
+
+async function collectArtifacts(root) {
   const entries = (
     await Promise.all(
-      Object.values(productionArtifacts).map((path) => fileEntries(root, path)),
+      Object.keys(productionArtifacts).map((component) =>
+        collectComponent(root, component),
+      ),
     )
   ).flat();
   return Object.fromEntries(
@@ -74,7 +143,7 @@ async function collectArtifacts(root) {
   );
 }
 
-// 전체 빌드가 성공한 경우에만 운영용 결과물의 검증 정보를 기록한다.
+// 전체 운영 빌드가 성공한 경우에만 무결성 검증 정보를 기록한다.
 export async function invalidateProductionBuild(root = projectRoot) {
   await rm(resolve(root, buildManifest), { force: true });
 }
@@ -86,20 +155,87 @@ export async function recordProductionBuild(root = projectRoot) {
   await writeFile(path, JSON.stringify({ version: 1, files }, null, 2) + "\n");
 }
 
-export async function verifyProductionBuild(root = projectRoot) {
+function belongsToComponent(path, artifact) {
+  return path === artifact || path.startsWith(artifact + "/");
+}
+
+async function readBuildManifest(root) {
+  const content = await readFile(resolve(root, buildManifest), "utf8");
+  let saved;
   try {
-    const saved = JSON.parse(
-      await readFile(resolve(root, buildManifest), "utf8"),
-    );
-    const actual = await collectArtifacts(root);
+    saved = JSON.parse(content);
     if (
       saved.version !== 1 ||
-      JSON.stringify(saved.files) !== JSON.stringify(actual)
+      !saved.files ||
+      typeof saved.files !== "object" ||
+      Array.isArray(saved.files) ||
+      !Object.entries(saved.files).every(
+        ([path, hash]) =>
+          Object.values(productionArtifacts).some((artifact) =>
+            belongsToComponent(path, artifact),
+          ) &&
+          typeof hash === "string" &&
+          /^[0-9a-f]{64}$/.test(hash),
+      )
     )
-      throw new Error("Artifact integrity check failed");
+      throw new Error();
+  } catch {
+    throw new ArtifactError(`운영 빌드 검증 정보 형식 오류: ${buildManifest}`);
+  }
+  return saved.files;
+}
+
+export async function verifyProductionBuild(root = projectRoot) {
+  let saved;
+  try {
+    saved = await readBuildManifest(root);
   } catch (error) {
+    const issue = describeError(root, error);
     throw new Error(
-      `Production build missing or invalid: ${error.code ?? error.message}. Run npm run build first.`,
+      `[Build] ${issue.message}${issue.rebuild ? " · npm run build를 실행하세요." : ""}`,
     );
+  }
+
+  // 운영 결과물만 검사하고 파일별 차이를 출력한다. 개발 파일과 검증 정보는 수정하지 않는다.
+  const issues = [];
+  for (const [component, artifact] of Object.entries(productionArtifacts)) {
+    try {
+      const actual = Object.fromEntries(
+        await collectComponent(root, component),
+      );
+      const expected = Object.keys(saved).filter((path) =>
+        belongsToComponent(path, artifact),
+      );
+      const differences = [
+        ...expected
+          .filter((path) => !Object.hasOwn(actual, path))
+          .map((path) => `파일 누락: ${path}`),
+        ...expected
+          .filter(
+            (path) =>
+              Object.hasOwn(actual, path) && saved[path] !== actual[path],
+          )
+          .map((path) => `해시 불일치: ${path}`),
+        ...Object.keys(actual)
+          .filter((path) => !Object.hasOwn(saved, path))
+          .map((path) => `예상 외 파일: ${path}`),
+      ];
+      if (differences.length)
+        issues.push(
+          new ArtifactError(
+            `[${componentLabels[component]}] ${differences.join("\n")}`,
+          ),
+        );
+    } catch (error) {
+      issues.push(describeError(root, error));
+    }
+  }
+  if (issues.length) {
+    const messages = issues.map((issue) => issue.message);
+    if (issues.some((issue) => issue.rebuild))
+      messages.push(
+        "운영용 빌드 결과물을 복구하려면 npm run build를 실행하세요.",
+      );
+    throw new Error(messages.join("\n"));
   }
 }

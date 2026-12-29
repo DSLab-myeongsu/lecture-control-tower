@@ -13,7 +13,10 @@ import { dirname, join } from "node:path";
 import { build } from "vite";
 import {
   extensionOutput,
+  developmentExtensionOutput,
   pageBuildConfig,
+  productionServerUrl,
+  developmentServerUrl,
   scriptBuildConfig,
 } from "./vite.config.mjs";
 const log = createConsoleLogger("Chrome");
@@ -55,7 +58,7 @@ async function publishChromeExtension(stagingDirectory, outputDirectory) {
     const destination = join(outputDirectory, relativePath);
     await mkdir(dirname(destination), { recursive: true });
     const source = join(stagingDirectory, relativePath);
-    // 같은 운영 빌드는 기존 파일을 유지하여 서버 재시작 시 불필요한 교체를 막는다.
+    // 내용이 같은 파일은 유지하여 불필요한 확장 갱신을 막는다.
     if (
       previousFileSet.has(relativePath) &&
       (await readFile(source)).equals(await readFile(destination))
@@ -73,7 +76,8 @@ async function publishChromeExtension(stagingDirectory, outputDirectory) {
 }
 
 export async function buildChromeExtension({
-  outputDirectory = extensionOutput,
+  development = false,
+  outputDirectory = development ? developmentExtensionOutput : extensionOutput,
 } = {}) {
   // Chrome이 등록한 로드 폴더는 유지하고 번들 생성 실패 시 기존 파일을 보존한다.
   await mkdir(dirname(outputDirectory), { recursive: true });
@@ -81,12 +85,13 @@ export async function buildChromeExtension({
     join(dirname(outputDirectory), ".chrome-build-"),
   );
   try {
-    await build(pageBuildConfig(stagingDirectory));
+    await build(pageBuildConfig(stagingDirectory, development));
     await build(
       scriptBuildConfig(
         stagingDirectory,
         "entrypoints/background.js",
         "background.js",
+        development,
       ),
     );
     await build(
@@ -94,8 +99,27 @@ export async function buildChromeExtension({
         stagingDirectory,
         "entrypoints/floating.js",
         "content-scripts/floating.js",
+        development,
       ),
     );
+
+    // 배포 환경에 필요한 서버 권한만 명시한다(화면 캡처 권한은 유지).
+    const manifestPath = join(stagingDirectory, "manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+
+    // 개발용 및 운영용 확장 프로그램 이름 구분
+    manifest.name = development
+      ? "Lecture Control Tower (Dev)"
+      : "Lecture Control Tower";
+
+    const serverUrl = new URL(
+      development ? developmentServerUrl : productionServerUrl,
+    );
+    manifest.optional_host_permissions = [
+      "<all_urls>",
+      serverUrl.protocol + "//" + serverUrl.hostname + "/*",
+    ];
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 
     // 동일 소스의 반복 빌드에는 변경되지 않는 식별자를 사용한다.
     const digest = createHash("sha256");
@@ -122,12 +146,14 @@ export async function buildChromeExtension({
 }
 
 if (import.meta.main) {
-  if (process.argv.includes("--dev") && !process.env.NODE_ENV) {
-    process.env.NODE_ENV = "development";
-  }
+  const development = process.argv.includes("--dev");
+  process.env.NODE_ENV = development ? "development" : "production";
+  const outputDirectory = development
+    ? developmentExtensionOutput
+    : extensionOutput;
   try {
-    await buildChromeExtension();
-    log.info(`Chrome extension: ${extensionOutput}`);
+    await buildChromeExtension({ outputDirectory, development });
+    log.info(`빌드 결과: ${outputDirectory}`);
   } catch (error) {
     log.error(error.message);
     process.exitCode = 1;

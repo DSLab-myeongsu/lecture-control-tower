@@ -8,7 +8,6 @@ function setup(t, request) {
   let now = 10000;
   let accessLevel;
   let permissionGranted = true;
-  let installType = "development";
   let alarmListener;
   const storageArea = (data) => ({
     get: async (key) => ({ [key]: data[key] }),
@@ -34,7 +33,6 @@ function setup(t, request) {
   };
   globalThis.chrome = {
     permissions: { contains: async () => permissionGranted },
-    management: { getSelf: async () => ({ installType }) },
     storage: {
       session: storageArea(transient),
       local: {
@@ -64,20 +62,17 @@ function setup(t, request) {
     globalThis.chrome = previousChrome;
     globalThis.WebSocket = previousWebSocket;
   });
-  let background = initializeBackground(options);
+  initializeBackground(options);
   return {
     values,
     transient,
     setPermission: (granted) => (permissionGranted = granted),
-    setInstallType: (type) => (installType = type),
-    selectEnvironment: (environment) =>
-      background.selectEnvironment(environment),
     accessLevel: () => accessLevel,
     advance: (milliseconds = 4001) => (now += milliseconds),
     restart: () => {
       for (const key of Object.keys(transient)) delete transient[key];
       alarmPeriod = undefined;
-      background = initializeBackground(options);
+      initializeBackground(options);
     },
     alarm: () => alarmListener({ name: "lecture-state" }),
     alarmPeriod: () => alarmPeriod,
@@ -310,79 +305,6 @@ test("browser restart restores the same server run and recreates a missing alarm
   assert.equal(values.session, undefined);
 });
 
-test("runtime switching disconnects the old seat and isolates the new environment across worker restarts", async (t) => {
-  const calls = [];
-  const { values, dispatch, restart, selectEnvironment } = setup(
-    t,
-    async (url, options) => {
-      calls.push({ url, authorization: options.headers.Authorization });
-      if (url.endsWith("/connect"))
-        return Response.json({
-          ...sessionResponse,
-          sessionToken: url.startsWith("http:")
-            ? "B".repeat(43)
-            : "A".repeat(43),
-        });
-      if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
-      if (url.endsWith("/disconnect")) return Response.json({ ok: true });
-      return Response.json({ questions: [] });
-    },
-  );
-  assert.equal(
-    (await dispatch({ type: "get-environment" })).result.environment,
-    "production",
-  );
-  await dispatch(registration);
-  const productionDevice = values.deviceId;
-  assert.equal(
-    (await selectEnvironment("development")).environment,
-    "development",
-  );
-  assert.equal(values.lectureEnvironment, "development");
-  assert.equal(values.session, undefined);
-  assert.equal((await dispatch({ type: "state" })).result.connected, false);
-  assert.equal(
-    (
-      await dispatch({
-        ...registration,
-        serverUrl: "https://dslab-teaching-assistant.com",
-      })
-    ).ok,
-    false,
-  );
-  await dispatch(registration);
-  assert.equal(
-    values["development:session"].serverUrl,
-    "http://localhost:3000",
-  );
-  assert.notEqual(values["development:deviceId"], productionDevice);
-  restart();
-  assert.equal(
-    (await dispatch({ type: "get-environment" })).result.environment,
-    "development",
-  );
-  assert.equal((await dispatch({ type: "state" })).result.connected, true);
-  assert.ok(
-    calls
-      .filter(({ url }) => url.startsWith("http:"))
-      .every(
-        ({ authorization }) =>
-          !authorization || authorization === "Bearer " + "B".repeat(43),
-      ),
-  );
-  assert.equal(
-    (await selectEnvironment("production")).environment,
-    "production",
-  );
-  assert.equal((await dispatch({ type: "state" })).result.connected, false);
-  assert.equal(values.deviceId, productionDevice);
-  await assert.rejects(
-    selectEnvironment("https://invalid.example"),
-    /접속 환경이 올바르지 않습니다/,
-  );
-  assert.equal(values.lectureEnvironment, "production");
-});
-
 test("multiple popup state requests share a worker snapshot including degraded status", async (t) => {
   let stateReads = 0;
   let questionReads = 0;
@@ -553,44 +475,6 @@ test("edge error responses do not confirm release; a changed server run does", a
   assert.deepEqual((await dispatch({ type: "disconnect" })).result, {
     connected: false,
   });
-  assert.equal(values.session, undefined);
-});
-
-test("offline disconnect remains isolated in the previous environment and retries on return", async (t) => {
-  let offline = true;
-  const calls = [];
-  const { values, dispatch, advance, selectEnvironment } = setup(
-    t,
-    async (url) => {
-      calls.push(url);
-      if (url.endsWith("/connect")) return Response.json(sessionResponse);
-      if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
-      if (url.endsWith("/disconnect")) {
-        if (offline) throw Error("network unavailable");
-        return Response.json({ ok: true });
-      }
-      return Response.json({ questions: [] });
-    },
-  );
-  await dispatch(registration);
-  assert.equal(
-    (await selectEnvironment("development")).environment,
-    "development",
-  );
-  assert.ok(values.session.pendingDisconnect);
-  assert.equal(
-    (await dispatch({ type: "get-environment" })).result
-      .previousDisconnectPending,
-    true,
-  );
-  assert.equal(values["development:session"], undefined);
-  const previousCalls = calls.length;
-  assert.equal((await dispatch({ type: "state" })).result.connected, false);
-  assert.equal(calls.length, previousCalls);
-  offline = false;
-  advance(30_001);
-  await selectEnvironment("production");
-  assert.equal((await dispatch({ type: "state" })).result.connected, false);
   assert.equal(values.session, undefined);
 });
 
@@ -972,40 +856,14 @@ test("a first production registration rejected by the development server does no
   });
 });
 
-test("environment switching is blocked from every UI and restricted to unpacked developer tools", async (t) => {
-  const { values, selectEnvironment, setInstallType, dispatchUntrusted } =
-    setup(t, async () => {
-      assert.fail(
-        "environment change must not issue requests without a session",
-      );
-    });
-  const change = { type: "select-environment", environment: "development" };
-  for (const page of [
-    "popup.html",
-    "instructor.html",
-    "share.html",
-    "options.html",
-  ]) {
-    assert.equal(
-      dispatchUntrusted(
-        change,
-        { id: "test", url: "chrome-extension://test/" + page },
-        () => assert.fail("rejected sender"),
-      ),
-      false,
-    );
-  }
-  assert.equal(values.lectureEnvironment, undefined);
-  setInstallType("normal");
-  await assert.rejects(
-    selectEnvironment("development"),
-    /개발용 확장 프로그램/,
-  );
-  assert.equal(values.lectureEnvironment, undefined);
-  setInstallType("development");
-  assert.equal(
-    (await selectEnvironment("development")).environment,
-    "development",
-  );
-  assert.equal(values.lectureEnvironment, "development");
+test("a stale popup cannot send a request to a different server", async (t) => {
+  const { dispatch, values } = setup(t, async () => {
+    assert.fail("Requests for an unrelated server must be blocked");
+  });
+  const result = await dispatch({
+    ...registration,
+    serverUrl: "http://127.0.0.1:3000",
+  });
+  assert.equal(result.ok, false);
+  assert.equal(values.session, undefined);
 });

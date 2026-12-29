@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { connectPublicTunnel } from "../cloudflare-tunnel.mjs";
-import { PRODUCTION_SERVER_URL } from "../../extension/chrome-extension/src/server-config.js";
+import { PRODUCTION_SERVER_URL } from "../../extension/chrome-extension/src/server-origins.js";
 
 test("managed Named Tunnel uses its token via env without exposing it in CLI arguments", async () => {
   const commands = [];

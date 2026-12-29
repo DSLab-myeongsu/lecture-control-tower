@@ -1,3 +1,25 @@
+// 서버에서 재연결 토큰을 유지하는 경우 수동 연동 대신 상태만 표시한다.
+export function editorLinkView(state, previouslyLinked, editorConsent) {
+  const connected = state.editorConnected === true;
+  const reconnecting = !connected && state.editorReconnectPending === true;
+  const shareAllowed = editorConsent?.workSharingAllowed === true;
+  const aiAllowed = editorConsent?.aiAnalysisAllowed === true;
+  const showConsent = !reconnecting && !(shareAllowed && aiAllowed);
+  const wasLinked =
+    previouslyLinked || state.editorPreviouslyConnected === true;
+  return {
+    status: connected
+      ? "연동됨"
+      : reconnecting
+        ? "VS Code 재연결 시도 중"
+        : "미연동",
+    showConsent,
+    showTicket: !connected && !reconnecting && !showConsent,
+    ticketText: wasLinked ? "VS Code 재연결" : "VS Code 연결",
+    consentText: wasLinked ? "동의 및 재연결" : "동의 및 연결",
+  };
+}
+
 // 저장된 동의만 숨기고 아직 제출하지 않은 선택은 유지한다.
 export function renderSurveyConsents(
   document,

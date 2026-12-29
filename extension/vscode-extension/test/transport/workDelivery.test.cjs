@@ -15,7 +15,15 @@ function harness(responses, options = {}) {
   const pending = [snapshot];
   const module = { exports: {} };
   const vscode = {
-    workspace: { isTrusted: true, workspaceFolders: [{ name: "lab" }] },
+    workspace: {
+      isTrusted: true,
+      workspaceFolders: [
+        {
+          name: "lab",
+          uri: { scheme: "file", fsPath: require("node:os").tmpdir() },
+        },
+      ],
+    },
     window: {
       showWarningMessage(message) {
         warnings.push(message);
@@ -30,6 +38,8 @@ function harness(responses, options = {}) {
     clearTimeout() {},
     require(name) {
       if (name === "vscode") return vscode;
+      if (name === "./network/processIdentity")
+        return require("../../src/network/processIdentity");
       if (name === "./network/developmentWorkspace")
         return require("../../src/network/developmentWorkspace");
       if (name === "./network/connectionIdentity")

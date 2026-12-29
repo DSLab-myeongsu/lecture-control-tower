@@ -683,8 +683,9 @@ export function createLectureServer({
     withContext,
   });
   function onDetach(student, options) {
-    realtimeSockets?.closeStudent(student);
+    realtimeSockets?.closeEditor(student);
     detachEditor(student, options);
+    realtimeSockets?.wake(student);
     agentTools.cancel(student);
     if (student.screenShare?.channel !== "chrome")
       notify("screen:ended", { seatId: student.seatId });
@@ -705,6 +706,7 @@ export function createLectureServer({
     releaseRecovery,
     broadcastStudents,
     broadcastInstructorSignals: () => realtimeSockets?.emitInstructorSignals(),
+    wakeStudent: (student) => realtimeSockets?.wake(student),
     handleAction,
     onDetach,
     activityLogs,
@@ -821,7 +823,7 @@ export function createLectureServer({
             );
             const student = students.get(identity?.seatId);
             if (
-              identity?.serverUrl !== "http://localhost:3000" ||
+              identity?.serverUrl !== "http://127.0.0.1:3000" ||
               identity.runId !== activityLogs.run.id ||
               !student?.chromeOwner ||
               student.clientId !== identity.clientId ||

@@ -11,9 +11,9 @@ const editorManifest = JSON.parse(
 );
 
 for (const [name, serverUrl, expectsLocalLaunch, launchStatus = 204] of [
-  ["local environment", "http://localhost:3000", true],
-  ["local launch failure", "http://localhost:3000", true, 503],
-  ["local rejected ticket", "http://localhost:3000", true, 403],
+  ["local environment", "http://127.0.0.1:3000", true],
+  ["local launch failure", "http://127.0.0.1:3000", true, 503],
+  ["local rejected ticket", "http://127.0.0.1:3000", true, 403],
   ["production environment", "https://dslab-teaching-assistant.com", false],
 ]) {
   test(`${name}: VS Code handoff uses scoped ticket without exposing browser token`, async (t) => {
@@ -76,16 +76,7 @@ for (const [name, serverUrl, expectsLocalLaunch, launchStatus = 204] of [
       permissions: { contains: async () => true },
       storage: {
         local: {
-          get: async (key) =>
-            key === "lectureEnvironment"
-              ? {
-                  lectureEnvironment: expectsLocalLaunch
-                    ? "development"
-                    : "production",
-                }
-              : key === (expectsLocalLaunch ? "development:session" : "session")
-                ? { [key]: session }
-                : {},
+          get: async (key) => (key === "session" ? { session } : {}),
           set: async () => {},
           setAccessLevel: async () => {},
         },
@@ -138,6 +129,7 @@ for (const [name, serverUrl, expectsLocalLaunch, launchStatus = 204] of [
     });
     initializeBackground({
       clock: () => now,
+      serverUrl,
     });
     const dispatch = (message, sender) =>
       new Promise((resolve) => {

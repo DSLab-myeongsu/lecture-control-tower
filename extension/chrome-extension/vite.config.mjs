@@ -2,20 +2,30 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const extensionRoot = fileURLToPath(new URL("./", import.meta.url));
-// 기존 Chrome에 등록된 경로를 유지한다.
+// 운영 로드 경로는 유지하고 개발 번들은 독립된 폴더에 생성한다.
 export const extensionOutput = resolve(extensionRoot, ".output/chrome-mv3");
-function isDevelopmentBuild() {
-  return process.env.NODE_ENV === "development";
-}
+export const developmentExtensionOutput = resolve(
+  extensionRoot,
+  ".output/development/chrome-mv3",
+);
+import {
+  PRODUCTION_SERVER_URL as productionServerUrl,
+  DEVELOPMENT_SERVER_URL as developmentServerUrl,
+} from "./src/server-origins.js";
+export { productionServerUrl, developmentServerUrl };
 
-function baseConfig(outputDirectory) {
-  const development = isDevelopmentBuild();
+function baseConfig(outputDirectory, development) {
   return {
     root: extensionRoot,
     configFile: false,
     base: "./",
     envDir: false,
     envPrefix: [],
+    define: {
+      __LCT_SERVER_URL__: JSON.stringify(
+        development ? developmentServerUrl : productionServerUrl,
+      ),
+    },
     build: {
       outDir: outputDirectory,
       target: "chrome120",
@@ -25,11 +35,11 @@ function baseConfig(outputDirectory) {
   };
 }
 
-export function pageBuildConfig(outputDirectory) {
-  const config = baseConfig(outputDirectory);
+export function pageBuildConfig(outputDirectory, development = false) {
+  const config = baseConfig(outputDirectory, development);
   return {
     ...config,
-    mode: isDevelopmentBuild() ? "development" : "production",
+    mode: development ? "development" : "production",
     build: {
       ...config.build,
       emptyOutDir: true,
@@ -45,11 +55,16 @@ export function pageBuildConfig(outputDirectory) {
 }
 
 // MV3 서비스 워커와 콘텐츠 스크립트는 외부 모듈 로딩 없는 독립 번들로 생성한다.
-export function scriptBuildConfig(outputDirectory, entry, outputFile) {
-  const config = baseConfig(outputDirectory);
+export function scriptBuildConfig(
+  outputDirectory,
+  entry,
+  outputFile,
+  development = false,
+) {
+  const config = baseConfig(outputDirectory, development);
   return {
     ...config,
-    mode: isDevelopmentBuild() ? "development" : "production",
+    mode: development ? "development" : "production",
     publicDir: false,
     build: {
       ...config.build,

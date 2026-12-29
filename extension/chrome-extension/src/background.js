@@ -8,23 +8,20 @@ import {
 } from "./protocol.js";
 import { createInstructorSession } from "./instructorSession.js";
 import { captureActiveTab } from "./capture.js";
-import {
-  ENVIRONMENT_KEY,
-  LOCAL_SERVER_URL,
-  environmentStorage,
-  isEnvironment,
-  readEnvironment,
-  resolveStudentServer,
-} from "./server-config.js";
+import { SERVER_URL } from "./server-config.js";
 
-export function initializeBackground({ clock = Date.now } = {}) {
+export function initializeBackground({
+  clock = Date.now,
+  serverUrl = SERVER_URL,
+} = {}) {
   const alarmName = "lecture-state";
-  const local = chrome.storage.local;
-  let environment;
-  let serverUrl;
-  let storage;
-  let recoveryStorage;
-  let instructor;
+  const recoveryStorage = chrome.storage.local;
+  const storage = chrome.storage.session;
+  const instructor = createInstructorSession({
+    serverUrl,
+    storage,
+    permissions: chrome.permissions,
+  });
   const instructorPorts = new Map();
   const refreshIntervalMs = 4000;
   const realtimeRefreshIntervalMs = 30_000;
@@ -32,16 +29,7 @@ export function initializeBackground({ clock = Date.now } = {}) {
   let cachedState;
   let cachedQuestions;
 
-  async function activateEnvironment(nextEnvironment) {
-    environment = nextEnvironment;
-    serverUrl = resolveStudentServer(environment);
-    storage = environmentStorage(chrome.storage.session, environment);
-    recoveryStorage = environmentStorage(local, environment);
-    instructor = createInstructorSession({
-      serverUrl,
-      storage,
-      permissions: chrome.permissions,
-    });
+  async function restoreSession() {
     // 미확인 좌석 등록과 강사 인증을 동시에 복원하지 않는다.
     if ((await loadSession()) || (await loadPendingRegistration())) {
       if ((await storage.get("instructorSession")).instructorSession)
@@ -49,17 +37,11 @@ export function initializeBackground({ clock = Date.now } = {}) {
     } else {
       await instructor.restore();
     }
-    for (const port of instructorPorts.keys()) {
-      instructorPorts.get(port)?.();
-      instructorPorts.set(port, instructor.subscribe(port));
-    }
   }
 
-  const ready = local
+  const ready = recoveryStorage
     .setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" })
-    .then(async () => {
-      await activateEnvironment(await readEnvironment(local));
-    });
+    .then(restoreSession);
   let queue = Promise.resolve();
   const serial = (operation) => {
     const next = queue.then(() => ready).then(operation);
@@ -476,47 +458,12 @@ export function initializeBackground({ clock = Date.now } = {}) {
     if (result?.ok !== true) throw Error("등록 취소 응답 확인 실패");
     await recoveryStorage.remove("pendingRegistration");
   }
-  async function switchEnvironment(nextEnvironment) {
-    if (!isEnvironment(nextEnvironment))
-      throw Error("접속 환경이 올바르지 않습니다.");
-    if (nextEnvironment === environment) return { environment, serverUrl };
-    const session = await loadSession();
-    // 이전 환경에서는 추가 실습 정보가 전송되지 않도록 먼저 연결 해제를 요청한다.
-    // 서버가 중지됐다면 해제 대기 기록을 이전 환경에 남기고 전환을 허용한다.
-    if (session && !session.pendingDisconnect)
-      await perform({ type: "disconnect" });
-    if (instructor.active) await instructor.logout();
-    closeRealtime();
-    cachedState = undefined;
-    cachedQuestions = undefined;
-    await clearSessionData();
-    await chrome.alarms.clear(alarmName);
-    await chrome.action.setBadgeText({ text: "" });
-    await local.set({ [ENVIRONMENT_KEY]: nextEnvironment });
-    await activateEnvironment(nextEnvironment);
-    if ((await loadSession()) || instructor.active) await ensureAlarm();
-    return { environment, serverUrl };
-  }
-
   async function perform(message, sender) {
     const { type } = message;
-    if (type === "get-environment") {
-      const inactiveEnvironment =
-        environment === "development" ? "production" : "development";
-      const inactiveStorage = environmentStorage(local, inactiveEnvironment);
-      const { session: inactiveSession } = await inactiveStorage.get("session");
-      return {
-        environment,
-        serverUrl,
-        previousDisconnectPending: Boolean(inactiveSession?.pendingDisconnect),
-      };
-    }
-    // 이전 환경을 표시하던 팝업이나 공유 탭이 새 서버에 요청하지 않도록 차단한다.
+    // 다른 빌드의 주소를 가진 화면에서 요청하지 않도록 차단한다.
     if (message.serverUrl !== undefined && message.serverUrl !== serverUrl)
       throw Error("접속 환경이 변경되었습니다. 화면을 다시 확인하세요.");
     let session = await loadSession();
-    if (message.serverUrl !== undefined && message.serverUrl !== serverUrl)
-      throw Error("접속 환경이 변경되었습니다. 화면을 다시 확인하세요.");
     if (instructor.active) {
       if (
         ["instructor-questions-open", "instructor-surveys-open"].includes(type)
@@ -904,12 +851,25 @@ export function initializeBackground({ clock = Date.now } = {}) {
       await ensureAlarm();
       return retryDisconnect(session, true);
     }
+    if (type === "editor-revoke") {
+      const result = await post(session, "chrome/editor-revoke");
+      if (result?.ok !== true)
+        throw Error("연동 동의 철회를 확인하지 못했습니다.");
+      session.editorConsent = {
+        workSharingAllowed: false,
+        aiAnalysisAllowed: false,
+      };
+      await saveConsentRecord(session);
+      cachedState = undefined;
+      return refresh(session);
+    }
     if (type === "editor-ticket") {
-      const isLocal = session.serverUrl === LOCAL_SERVER_URL;
+      const isLocal = new URL(session.serverUrl).protocol === "http:";
       const current = await refresh(session, false);
       // 연결 중에는 명시적인 외부 분석 동의 추가 요청만 허용한다.
       if (
         !current.state.editorLinkAvailable ||
+        current.state.editorReconnectPending ||
         (current.state.editorConnected && message.aiAnalysisAllowed !== true)
       )
         return current;
@@ -1086,7 +1046,6 @@ export function initializeBackground({ clock = Date.now } = {}) {
       return {
         ok: true,
         result: await perform(message, sender),
-        environment,
         serverUrl,
       };
     } catch (error) {
@@ -1099,7 +1058,6 @@ export function initializeBackground({ clock = Date.now } = {}) {
         return {
           ok: false,
           error: error.message,
-          environment,
           serverUrl,
           status: error.status,
         };
@@ -1151,13 +1109,11 @@ export function initializeBackground({ clock = Date.now } = {}) {
       typeof message !== "object" ||
       typeof message.type !== "string" ||
       sender.id !== chrome.runtime.id ||
-      message.type === "select-environment" ||
       (sender.url !== chrome.runtime.getURL("popup.html") &&
         !(
           sender.url?.split("#")[0] ===
             chrome.runtime.getURL("instructor.html") &&
           [
-            "get-environment",
             "connect",
             "state",
             "disconnect",
@@ -1280,6 +1236,10 @@ export function initializeBackground({ clock = Date.now } = {}) {
       if (checkNow) await dispatch({ type: "alarm" });
     }).catch(() => {});
   setRealtimeHandlers({
+    onClose: ({ session }) => {
+      if (cachedState?.token === session?.sessionToken) cachedState = undefined;
+      notifyStateUpdated();
+    },
     onOpen: ({ session: openedSession, reconnected }) => {
       void serial(async () => {
         const currentSession = await loadSession();
@@ -1359,18 +1319,4 @@ export function initializeBackground({ clock = Date.now } = {}) {
   chrome.runtime.onStartup.addListener(() => resume(true));
   chrome.runtime.onInstalled.addListener(() => resume(true));
   void resume();
-
-  return {
-    // 일반 UI의 메시지 경로를 사용하지 않고 개발자 도구에서만 전환한다.
-    selectEnvironment: (nextEnvironment) =>
-      serial(async () => {
-        const extension = await chrome.management.getSelf();
-        if (extension.installType !== "development")
-          throw Error(
-            "압축해제된 개발용 확장 프로그램에서만 전환할 수 있습니다.",
-          );
-        await switchEnvironment(nextEnvironment);
-        return perform({ type: "get-environment" });
-      }),
-  };
 }

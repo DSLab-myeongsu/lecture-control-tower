@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import {
   cp,
   mkdir,
@@ -16,13 +17,21 @@ import { resolve } from "node:path";
 import { Script } from "node:vm";
 import { pathToFileURL } from "node:url";
 import { buildChromeExtension } from "../../build.mjs";
-import { extensionOutput, extensionRoot } from "../../vite.config.mjs";
+import {
+  developmentExtensionOutput,
+  extensionOutput,
+  extensionRoot,
+} from "../../vite.config.mjs";
 
 test("unpacked output uses the existing Chrome load path", () => {
   assert.equal(extensionOutput, resolve(extensionRoot, ".output/chrome-mv3"));
+  assert.equal(
+    developmentExtensionOutput,
+    resolve(extensionRoot, ".output/development/chrome-mv3"),
+  );
 });
 
-test("Vite creates complete MV3 bundles with one manifest and both fixed server settings", async (context) => {
+test("Vite creates complete MV3 bundles with a fixed server for each build", async (context) => {
   const directory = await mkdtemp(resolve(tmpdir(), "lct-chrome-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const outputDirectory = resolve(directory, ".output/chrome-mv3");
@@ -42,14 +51,11 @@ test("Vite creates complete MV3 bundles with one manifest and both fixed server 
     assert.equal(manifest.options_page, undefined);
     assert.ok(!existsSync(resolve(directory, "options.html")));
     assert.doesNotMatch(manifest.name, /\(Dev\)$/);
-    assert.ok(
-      manifest.optional_host_permissions.includes("http://localhost/*"),
-    );
-    assert.ok(
-      manifest.optional_host_permissions.includes(
-        "https://dslab-teaching-assistant.com/*",
-      ),
-    );
+    const configured = new URL(publicUrl);
+    assert.deepEqual(manifest.optional_host_permissions, [
+      "<all_urls>",
+      configured.protocol + "//" + configured.hostname + "/*",
+    ]);
     for (const file of [
       manifest.background.service_worker,
       manifest.action.default_popup,
@@ -71,7 +77,17 @@ test("Vite creates complete MV3 bundles with one manifest and both fixed server 
       assert.doesNotMatch(script, /import\.meta|@vite\/client|eval\(/);
     }
     assert.ok(background.includes(publicUrl));
-    assert.ok(background.includes("http://localhost:3000"));
+    assert.doesNotMatch(
+      background,
+      /lctSetEnvironment|lectureEnvironment|select-environment/,
+    );
+    assert.ok(
+      !background.includes(
+        publicUrl.startsWith("https:")
+          ? "http://127.0.0.1:3000"
+          : "https://dslab-teaching-assistant.com",
+      ),
+    );
     const marker = JSON.parse(await read("build-id.json"));
     assert.ok(background.includes(marker.id));
     assert.ok(content.includes("popup.html"));
@@ -199,6 +215,40 @@ test("a failed script build leaves the registered extension unchanged", async (c
   ];
   const previousBundles = await Promise.all(files.map(readBundle));
 
+  // 실제 개발 CLI가 운영 로드 폴더를 건드리지 않고 별도 번들을 만드는지 확인한다.
+  const development = spawnSync(process.execPath, ["build.mjs", "--dev"], {
+    cwd: fixture,
+    env: { ...process.env, NODE_ENV: "production" },
+    encoding: "utf8",
+  });
+  assert.equal(development.status, 0, development.stderr);
+  const developmentDirectory = resolve(
+    fixture,
+    ".output/development/chrome-mv3",
+  );
+  assert.ok(existsSync(resolve(developmentDirectory, "background.js.map")));
+  assert.deepEqual(await Promise.all(files.map(readBundle)), previousBundles);
+  const developmentBackground = await readFile(
+    resolve(developmentDirectory, "background.js"),
+    "utf8",
+  );
+  assert.ok(developmentBackground.includes("http://127.0.0.1:3000"));
+  assert.ok(
+    !developmentBackground.includes("https://dslab-teaching-assistant.com"),
+  );
+
+  const production = spawnSync(process.execPath, ["build.mjs"], {
+    cwd: fixture,
+    env: { ...process.env, NODE_ENV: "development" },
+    encoding: "utf8",
+  });
+  assert.equal(production.status, 0, production.stderr);
+  assert.ok(!existsSync(resolve(outputDirectory, "background.js.map")));
+  assert.deepEqual(
+    await readFile(resolve(developmentDirectory, "background.js"), "utf8"),
+    developmentBackground,
+  );
+
   // 페이지 번들 생성 이후 콘텐츠 스크립트 빌드에서 실패하도록 구성한다.
   await writeFile(
     resolve(fixture, "entrypoints/floating.js"),
@@ -206,5 +256,8 @@ test("a failed script build leaves the registered extension unchanged", async (c
   );
   await assert.rejects(rebuild());
   assert.deepEqual(await Promise.all(files.map(readBundle)), previousBundles);
-  assert.deepEqual(await readdir(resolve(fixture, ".output")), ["chrome-mv3"]);
+  assert.deepEqual((await readdir(resolve(fixture, ".output"))).sort(), [
+    "chrome-mv3",
+    "development",
+  ]);
 });

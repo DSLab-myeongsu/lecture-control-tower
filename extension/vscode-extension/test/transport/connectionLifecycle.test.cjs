@@ -9,6 +9,13 @@ const { randomUUID } = require("node:crypto");
 const extensionPath = resolve(__dirname, "../../src/extension.js");
 const extensionRequire = createRequire(extensionPath);
 const extensionSource = readFileSync(extensionPath, "utf8");
+const { readProcessTable, processIdentity } = extensionRequire(
+  "./network/processIdentity",
+);
+const simulatedProcessTable = readProcessTable();
+const simulatedTerminal = processIdentity(
+  simulatedProcessTable.get(process.pid),
+);
 const SERVER = "https://dslab-teaching-assistant.com";
 const TICKET = "A".repeat(43);
 const TOKEN = "B".repeat(43);
@@ -22,6 +29,10 @@ function createHarness({
   folders = [require("node:os").tmpdir()],
   handoff,
   workspaceOverrides,
+  terminalFolders = [],
+  serverTerminal = false,
+  responseFor,
+  openFolder,
 } = {}) {
   const requests = [];
   const errors = [];
@@ -29,14 +40,30 @@ function createHarness({
   const commands = new Map();
   const confirmations = [];
   const timers = new Map();
+  const timerDelays = new Map();
   const statusBar = { show() {}, hide() {} };
   const workspaceFolderListeners = new Set();
   let handleUri;
   let timerId = 0;
+  let simulatedNow = Date.now();
+  class SimulatedDate extends Date {
+    static now() {
+      return simulatedNow;
+    }
+  }
   const vscode = {
+    Uri: { file: (fsPath) => ({ scheme: "file", fsPath }) },
     ExtensionMode: { Production: 1, Development: 2 },
     StatusBarAlignment: { Left: 1 },
     window: {
+      terminals: [
+        ...terminalFolders.map((fsPath) => ({
+          shellIntegration: { cwd: { scheme: "file", fsPath } },
+        })),
+        ...(serverTerminal
+          ? [{ processId: Promise.resolve(process.pid) }]
+          : []),
+      ],
       createStatusBarItem: () => statusBar,
       registerUriHandler: (handler) => {
         handleUri = handler.handleUri;
@@ -68,6 +95,10 @@ function createHarness({
       }),
     },
     commands: {
+      executeCommand: (name, uri, options) => {
+        assert.equal(name, "vscode.openFolder");
+        return openFolder?.(uri, options);
+      },
       registerCommand: (name, callback) => {
         commands.set(name, callback);
         return {};
@@ -77,6 +108,8 @@ function createHarness({
   const module = { exports: {} };
   runInNewContext(extensionSource, {
     module,
+    Math: Object.assign(Object.create(Math), { random: () => 0 }),
+    Date: SimulatedDate,
     URL,
     Buffer,
     AbortController,
@@ -85,14 +118,23 @@ function createHarness({
       ...process,
       env: {},
     },
-    setTimeout: (callback) => {
+    setTimeout: (callback, delay) => {
       timers.set(++timerId, callback);
+      timerDelays.set(timerId, delay);
       return timerId;
     },
-    clearTimeout: (id) => timers.delete(id),
+    clearTimeout: (id) => {
+      timers.delete(id);
+      timerDelays.delete(id);
+    },
     require(name) {
       if (name === "vscode") return vscode;
       if (name === "ws") return undefined;
+      if (name === "./network/processIdentity")
+        return {
+          ...extensionRequire(name),
+          refreshProcessTable: async () => simulatedProcessTable,
+        };
       if (
         name === "./network/developmentWorkspace" &&
         (handoff || workspaceOverrides)
@@ -112,6 +154,8 @@ function createHarness({
               headers: options.headers,
               packet: JSON.parse(options.body),
             });
+            const response = responseFor?.(url, options);
+            if (response) return response;
             const data =
               url.endsWith("/editor/pair") || url.endsWith("/editor/resume")
                 ? {
@@ -140,6 +184,23 @@ function createHarness({
     commands,
     statusBar,
     timers,
+    advanceClock: (milliseconds) => {
+      simulatedNow += milliseconds;
+    },
+    runTimers: async (delay) => {
+      for (const [id, callback] of [...timers]) {
+        if (timerDelays.get(id) !== delay) continue;
+        timers.delete(id);
+        timerDelays.delete(id);
+        await callback();
+      }
+      await new Promise(setImmediate);
+    },
+    setServerTerminal: (present) => {
+      vscode.window.terminals = present
+        ? [{ processId: Promise.resolve(process.pid) }]
+        : [];
+    },
     setFolders: (nextFolders) => {
       vscode.workspace.workspaceFolders = nextFolders.map((fsPath) => ({
         uri: { scheme: "file", fsPath },
@@ -241,7 +302,7 @@ test("missing consent or invalid editor token does not create an active connecti
 
 test("installed extension and debug host accept the fixed local and production addresses", async () => {
   for (const development of [false, true]) {
-    for (const serverUrl of [SERVER, "http://localhost:3000"]) {
+    for (const serverUrl of [SERVER, "http://127.0.0.1:3000"]) {
       const harness = createHarness({ development });
       await harness.pair({ serverUrl });
       assert.equal(harness.errors.length, 0);
@@ -280,6 +341,7 @@ test("incoming URI waits for automatic restore when VS Code opens cold", async (
   const harness = createHarness({ secrets });
   const pairing = harness.pair();
   assert.equal(harness.requests.length, 0);
+  await new Promise(setImmediate);
   releaseRestore(undefined);
   await pairing;
   assert.equal(harness.requests.length, 1);
@@ -317,7 +379,10 @@ test("Ctrl+F5 compiles and uses the unified extension source without a fixed wor
   assert.equal(launch.configurations.length, 1);
   assert.equal(launch.configurations[0].preLaunchTask, "LCT: 개발 확장 컴파일");
   assert.deepEqual(launch.configurations[0].args, [
-    "--extensionDevelopmentPath=${workspaceFolder}",
+    "--extensionDevelopmentPath=${workspaceFolder}/dist/development",
+  ]);
+  assert.deepEqual(launch.configurations[0].outFiles, [
+    "${workspaceFolder}/dist/development/extension/**/*.js",
   ]);
 });
 
@@ -357,13 +422,13 @@ test("normal VS Code window restores a previously approved local development ses
   };
   const development = createHarness({ development: true, secrets });
   await new Promise(setImmediate);
-  await development.pair({ serverUrl: "http://localhost:3000" });
+  await development.pair({ serverUrl: "http://127.0.0.1:3000" });
   await development.deactivate();
   const normalWindow = createHarness({ secrets });
   await new Promise(setImmediate);
   assert.equal(
     normalWindow.requests[0].url,
-    "http://localhost:3000/api/student/editor/resume",
+    "http://127.0.0.1:3000/api/student/editor/resume",
   );
   assert.equal(normalWindow.confirmations.length, 0);
   await normalWindow.deactivate();
@@ -379,7 +444,7 @@ test("the same installed extension changes servers only after Chrome approval an
   const harness = createHarness({ secrets });
   await harness.pair();
   await harness.pair({
-    serverUrl: "http://localhost:3000",
+    serverUrl: "http://127.0.0.1:3000",
     ticket: "C".repeat(43),
   });
   assert.equal(harness.confirmations.length, 2);
@@ -387,7 +452,7 @@ test("the same installed extension changes servers only after Chrome approval an
     harness.requests.map(({ url }) => url),
     [
       SERVER + "/api/student/editor/pair",
-      "http://localhost:3000/api/student/editor/pair",
+      "http://127.0.0.1:3000/api/student/editor/pair",
       SERVER + "/api/student/suspend",
     ],
   );
@@ -397,7 +462,7 @@ test("the same installed extension changes servers only after Chrome approval an
   );
   assert.equal(
     JSON.parse([...values.values()][0]).serverUrl,
-    "http://localhost:3000",
+    "http://127.0.0.1:3000",
   );
   await harness.deactivate();
 });
@@ -426,7 +491,7 @@ test("development handoff pairs automatically only in the practice folder and re
     delete: async (key) => values.delete(key),
   };
   const identity = {
-    serverUrl: "http://localhost:3000",
+    serverUrl: "http://127.0.0.1:3000",
     seatId: "online-3",
     clientId: randomUUID(),
     runId: randomUUID(),
@@ -444,7 +509,19 @@ test("development handoff pairs automatically only in the practice folder and re
   );
   assert.equal(firstWindow.confirmations.length, 0);
   assert.equal(JSON.parse([...values.values()][0]).projectRoot, projectRoot);
-  const serverWindow = createHarness({ folders: [projectRoot], secrets });
+  const serverWindow = createHarness({
+    folders: [projectRoot],
+    secrets,
+    serverTerminal: true,
+    workspaceOverrides: {
+      readLocalServerRuntime: () => ({
+        projectRoot,
+        runId: identity.runId,
+        developmentMode: true,
+        ancestors: [simulatedTerminal],
+      }),
+    },
+  });
   await new Promise(setImmediate);
   assert.deepEqual(serverWindow.requests, []);
   await serverWindow.pair(identity);
@@ -454,13 +531,28 @@ test("development handoff pairs automatically only in the practice folder and re
   await firstWindow.deactivate();
   assert.equal(firstWindow.requests.at(-1).packet.body.preserveSession, true);
   // Open Folder 및 종료 후 새 창은 새로운 확장 호스트에서 같은 토큰을 복원한다.
-  const newWindow = createHarness({ secrets });
+  const newWindow = createHarness({ folders: [], secrets });
   await new Promise(setImmediate);
   assert.equal(
     newWindow.requests[0].url,
     identity.serverUrl + "/api/student/editor/resume",
   );
   assert.equal(newWindow.requests[0].headers.Authorization, "Bearer " + TOKEN);
+  await newWindow.runTimers(0);
+  assert.equal(
+    newWindow.requests.find((request) => request.url.endsWith("/heartbeat"))
+      .packet.body.workSharingAllowed,
+    false,
+  );
+  newWindow.setFolders([require("node:os").tmpdir()]);
+  await new Promise(setImmediate);
+  assert.match(newWindow.statusBar.text, /연결됨/);
+  assert.equal(
+    newWindow.requests.filter((request) =>
+      request.url.endsWith("/editor/resume"),
+    ).length,
+    1,
+  );
   await newWindow.deactivate();
   const reopenedWindow = createHarness({ secrets });
   await new Promise(setImmediate);
@@ -505,11 +597,11 @@ test("production URI on server VS Code window opens a new window and auto-connec
       projectRoot,
       runId,
       developmentMode: false,
+      ancestors: [simulatedTerminal],
     }),
-    registerEligibleWindow: (hostId, folders) =>
-      actual.registerEligibleWindow(hostId, folders, { home }),
-    unregisterEligibleWindow: (hostId) =>
-      actual.unregisterEligibleWindow(hostId, home),
+    registerWindow: (hostId, folders, options) =>
+      actual.registerWindow(hostId, folders, { ...options, home }),
+    unregisterWindow: (hostId) => actual.unregisterWindow(hostId, home),
     listEligibleWindows: (opts) =>
       actual.listEligibleWindows({ ...opts, home }),
     writeTargetedLaunch: (hostId, identity, opts) =>
@@ -525,6 +617,7 @@ test("production URI on server VS Code window opens a new window and auto-connec
   };
   const serverWindow = createHarness({
     folders: [projectRoot],
+    serverTerminal: true,
     secrets,
     workspaceOverrides: overrides,
   });
@@ -547,18 +640,13 @@ test("production URI on server VS Code window opens a new window and auto-connec
   assert.equal(newWindow.requests[0].url, SERVER + "/api/student/editor/pair");
   assert.equal(newWindow.confirmations.length, 0);
 
-  // 기존 창에서 서버 프로젝트 폴더로 전환했다가 새 폴더(folderA)로 바꿔도 자동으로 재연동된다.
+  // 보호된 폴더에서도 연결은 유지하고 실습 자료 수집만 제한한다.
   newWindow.setFolders([projectRoot]);
   await new Promise(setImmediate);
-  assert.equal(newWindow.requests.at(-1).url, SERVER + "/api/student/suspend");
-  assert.equal(newWindow.requests.at(-1).packet.body.preserveSession, true);
+  assert.equal(newWindow.requests.length, 1);
   newWindow.setFolders([folderA]);
   await new Promise(setImmediate);
-  await new Promise(setImmediate);
-  assert.equal(
-    newWindow.requests.at(-1).url,
-    SERVER + "/api/student/editor/resume",
-  );
+  assert.equal(newWindow.requests.length, 1);
 
   // 기존 창을 닫고 새 폴더(folderB)를 열어도 자동으로 재연동된다.
   await newWindow.deactivate();
@@ -592,11 +680,11 @@ test("production URI on server VS Code window delegates to an already open eligi
       projectRoot,
       runId,
       developmentMode: false,
+      ancestors: [simulatedTerminal],
     }),
-    registerEligibleWindow: (hostId, folders) =>
-      actual.registerEligibleWindow(hostId, folders, { home }),
-    unregisterEligibleWindow: (hostId) =>
-      actual.unregisterEligibleWindow(hostId, home),
+    registerWindow: (hostId, folders, options) =>
+      actual.registerWindow(hostId, folders, { ...options, home }),
+    unregisterWindow: (hostId) => actual.unregisterWindow(hostId, home),
     listEligibleWindows: (opts) =>
       actual.listEligibleWindows({ ...opts, home }),
     writeTargetedLaunch: (hostId, identity, opts) =>
@@ -611,11 +699,12 @@ test("production URI on server VS Code window delegates to an already open eligi
     },
   };
   const existingWindow = createHarness({
-    folders: [practiceDir],
+    folders: [projectRoot],
     workspaceOverrides: overrides,
   });
   const serverWindow = createHarness({
     folders: [projectRoot],
+    serverTerminal: true,
     workspaceOverrides: overrides,
   });
   await new Promise(setImmediate);
@@ -665,10 +754,9 @@ test("external terminal npm run start auto-connects eligible window and auto-res
       runId,
       developmentMode: false,
     }),
-    registerEligibleWindow: (hostId, folders) =>
-      actual.registerEligibleWindow(hostId, folders, { home }),
-    unregisterEligibleWindow: (hostId) =>
-      actual.unregisterEligibleWindow(hostId, home),
+    registerWindow: (hostId, folders, options) =>
+      actual.registerWindow(hostId, folders, { ...options, home }),
+    unregisterWindow: (hostId) => actual.unregisterWindow(hostId, home),
     listEligibleWindows: (opts) =>
       actual.listEligibleWindows({ ...opts, home }),
     writeTargetedLaunch: (hostId, identity, opts) =>
@@ -682,7 +770,7 @@ test("external terminal npm run start auto-connects eligible window and auto-res
 
   // 외부 터미널에서 npm run start 실행 후 새 VS Code 창으로 자동 연동
   const firstWindow = createHarness({
-    folders: [folderA],
+    folders: [projectRoot],
     secrets,
     workspaceOverrides: overrides,
   });
@@ -693,16 +781,6 @@ test("external terminal npm run start auto-connects eligible window and auto-res
     SERVER + "/api/student/editor/pair",
   );
   assert.equal(firstWindow.confirmations.length, 0);
-
-  // 서버 프로젝트 창은 저장된 운영 세션을 복원하지 않는다.
-  const serverWindow = createHarness({
-    folders: [projectRoot],
-    secrets,
-    workspaceOverrides: overrides,
-  });
-  await new Promise(setImmediate);
-  assert.deepEqual(serverWindow.requests, []);
-  await serverWindow.deactivate();
 
   // 연동된 창 종료 시 preserveSession으로 suspend 전송
   await firstWindow.deactivate();
@@ -739,4 +817,538 @@ test("external terminal npm run start auto-connects eligible window and auto-res
   );
   assert.equal(switchedFolder.confirmations.length, 0);
   await switchedFolder.deactivate();
+});
+
+function createWindowRegistryFixture(t) {
+  const { mkdtempSync, rmSync } = require("node:fs");
+  const { join } = require("node:path");
+  const { tmpdir } = require("node:os");
+  const actual = extensionRequire("./network/developmentWorkspace");
+  const home = mkdtempSync(join(tmpdir(), "lct-window-regression-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const projectRoot = resolve(__dirname, "../../../..");
+  const runId = randomUUID();
+  const spawned = [];
+  let runtime = null;
+  const overrides = {
+    readLocalServerRuntime: () => runtime,
+    registerWindow: (hostId, folders, options) =>
+      actual.registerWindow(hostId, folders, { ...options, home }),
+    unregisterWindow: (hostId) => actual.unregisterWindow(hostId, home),
+    listEligibleWindows: (opts) =>
+      actual.listEligibleWindows({ ...opts, home }),
+    writeTargetedLaunch: (hostId, identity, opts) =>
+      actual.writeTargetedLaunch(hostId, identity, { ...opts, home }),
+    takeTargetedLaunch: (hostId) => actual.takeTargetedLaunch(hostId, home),
+    writeDevelopmentLaunch: (root, identity) =>
+      actual.writeDevelopmentLaunch(root, identity, home),
+    takeDevelopmentLaunch: (folders) =>
+      actual.takeDevelopmentLaunch(folders, home),
+    writeWindowLaunch: (identity, opts) =>
+      actual.writeWindowLaunch(identity, { ...opts, home }),
+    takeWindowLaunch: (folders, _home, now, root) =>
+      actual.takeWindowLaunch(folders, home, now, root),
+    openNewVscodeWindow: async (options) => {
+      spawned.push(options);
+    },
+  };
+  return {
+    home,
+    projectRoot,
+    runId,
+    spawned,
+    overrides,
+    startServer: ({ developmentMode = false } = {}) => {
+      runtime = {
+        pid: process.pid,
+        projectRoot,
+        runId,
+        developmentMode,
+        ancestors: [simulatedTerminal],
+      };
+    },
+  };
+}
+
+test("production reuses a window opened before npm run start without waiting for registry refresh", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  const alreadyOpen = createHarness({
+    folders: [fixture.home],
+    workspaceOverrides: fixture.overrides,
+  });
+  const serverWindow = createHarness({
+    folders: [fixture.projectRoot],
+    serverTerminal: true,
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(async () => {
+    await alreadyOpen.deactivate();
+    await serverWindow.deactivate();
+  });
+  await new Promise(setImmediate);
+  fixture.startServer();
+  await serverWindow.pair({ runId: fixture.runId });
+  assert.equal(fixture.spawned.length, 0);
+  await alreadyOpen.runTimers(750);
+  assert.equal(
+    alreadyOpen.requests[0].url,
+    SERVER + "/api/student/editor/pair",
+  );
+  assert.equal(alreadyOpen.confirmations.length, 0);
+  assert.deepEqual(serverWindow.requests, []);
+});
+
+test("production request falls back to an empty window if the targeted existing window closes before claiming", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  fixture.startServer();
+  const target = createHarness({
+    folders: [fixture.home],
+    workspaceOverrides: fixture.overrides,
+  });
+  const serverWindow = createHarness({
+    folders: [fixture.projectRoot],
+    serverTerminal: true,
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(async () => {
+    await serverWindow.deactivate();
+  });
+  await serverWindow.pair({ runId: fixture.runId });
+  assert.equal(fixture.spawned.length, 0);
+  await target.deactivate();
+  await serverWindow.runTimers(6000);
+  assert.equal(fixture.spawned.length, 1);
+  const newWindow = createHarness({
+    folders: [],
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(async () => {
+    await newWindow.deactivate();
+  });
+  await new Promise(setImmediate);
+  assert.equal(newWindow.requests[0].url, SERVER + "/api/student/editor/pair");
+  assert.deepEqual(serverWindow.requests, []);
+});
+
+test("a server integrated terminal in an empty window is excluded", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  fixture.startServer();
+  const serverWindow = createHarness({
+    folders: [],
+    terminalFolders: [fixture.projectRoot],
+    serverTerminal: true,
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(async () => {
+    await serverWindow.deactivate();
+  });
+  await serverWindow.pair({ runId: fixture.runId });
+  assert.deepEqual(serverWindow.requests, []);
+  assert.equal(fixture.spawned.length, 1);
+  const newWindow = createHarness({
+    folders: [],
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(async () => {
+    await newWindow.deactivate();
+  });
+  await new Promise(setImmediate);
+  assert.equal(newWindow.requests[0].url, SERVER + "/api/student/editor/pair");
+});
+
+test("remote production connects directly even in the project folder and retains confirmation", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  const window = createHarness({
+    folders: [fixture.projectRoot],
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(() => window.deactivate());
+  await window.pair({ runId: fixture.runId });
+  assert.equal(fixture.spawned.length, 0);
+  assert.equal(window.requests[0].url, SERVER + "/api/student/editor/pair");
+  assert.equal(window.confirmations.length, 1);
+});
+
+test("restored terminal in a new extension host excludes only that window", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  fixture.startServer();
+  const serverWindow = createHarness({
+    folders: [fixture.home],
+    serverTerminal: true,
+    workspaceOverrides: fixture.overrides,
+  });
+  await new Promise(setImmediate);
+  await serverWindow.deactivate();
+  const restored = createHarness({
+    folders: [fixture.home],
+    serverTerminal: true,
+    workspaceOverrides: fixture.overrides,
+  });
+  const sameFolder = createHarness({
+    folders: [fixture.home],
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(async () => {
+    await restored.deactivate();
+    await sameFolder.deactivate();
+  });
+  await new Promise(setImmediate);
+  await restored.pair({ runId: fixture.runId });
+  await sameFolder.runTimers(750);
+  assert.deepEqual(restored.requests, []);
+  assert.equal(sameFolder.requests[0].url, SERVER + "/api/student/editor/pair");
+});
+
+test("terminal restored after activation causes an already linked server window to suspend", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  fixture.startServer();
+  const window = createHarness({
+    folders: [fixture.home],
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(() => window.deactivate());
+  await window.pair({ runId: fixture.runId });
+  window.setServerTerminal(true);
+  await window.runTimers(750);
+  assert.equal(window.requests.at(-1).url, SERVER + "/api/student/suspend");
+  assert.equal(window.requests.at(-1).packet.body.preserveSession, true);
+});
+
+test("automatic production resume retries host transition and temporary network failures with the saved token", async () => {
+  const values = new Map([
+    [
+      "lectureControl.editorSession",
+      JSON.stringify({
+        serverUrl: SERVER,
+        seatId: "online-3",
+        clientId: randomUUID(),
+        runId: randomUUID(),
+        ticket: TOKEN,
+        hostId: randomUUID(),
+      }),
+    ],
+  ]);
+  const secrets = {
+    get: async (key) => values.get(key),
+    store: async (key, value) => values.set(key, value),
+    delete: async (key) => values.delete(key),
+  };
+  let resumeAttempts = 0;
+  const reopened = createHarness({
+    secrets,
+    folders: [],
+    responseFor: (url) => {
+      if (!url.endsWith("/editor/resume")) return;
+      resumeAttempts++;
+      if (resumeAttempts === 1)
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({ code: "HOST_ALREADY_ACTIVE" }),
+        };
+      if (resumeAttempts === 2)
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ error: "Unavailable" }),
+        };
+    },
+  });
+  await new Promise(setImmediate);
+  assert.match(reopened.statusBar.text, /이전 실습 창 연결 해제 대기/);
+  await reopened.runTimers(1000);
+  assert.match(reopened.statusBar.text, /자동 재연결 대기/);
+  await reopened.runTimers(2000);
+  assert.equal(resumeAttempts, 3);
+  assert.match(reopened.statusBar.text, /연결됨/);
+  assert.equal(reopened.confirmations.length, 0);
+  assert.ok(
+    reopened.requests.every(
+      (request) => request.headers.Authorization === "Bearer " + TOKEN,
+    ),
+  );
+  await reopened.deactivate();
+});
+
+test("development startup waits briefly for the previous window to finish saving its session", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  fixture.startServer({ developmentMode: true });
+  let value;
+  const secrets = {
+    get: async () => value,
+    store: async (_key, next) => {
+      value = next;
+    },
+    delete: async () => {
+      value = undefined;
+    },
+  };
+  const reopened = createHarness({
+    folders: [],
+    secrets,
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(() => reopened.deactivate());
+  await new Promise(setImmediate);
+  assert.deepEqual(reopened.requests, []);
+  value = JSON.stringify({
+    serverUrl: "http://127.0.0.1:3000",
+    seatId: "online-3",
+    clientId: randomUUID(),
+    runId: fixture.runId,
+    ticket: TOKEN,
+    hostId: randomUUID(),
+    projectRoot: fixture.projectRoot,
+  });
+  await reopened.runTimers(1000);
+  assert.equal(
+    reopened.requests[0].url,
+    "http://127.0.0.1:3000/api/student/editor/resume",
+  );
+  assert.match(reopened.statusBar.text, /연결됨/);
+});
+
+for (const serverUrl of [SERVER, "http://127.0.0.1:3000"]) {
+  for (const resumeAuthorized of [true, false]) {
+    test(`${serverUrl} heartbeat expiry checks the saved token with the server (authorized=${resumeAuthorized})`, async (t) => {
+      let value;
+      const secrets = {
+        get: async () => value,
+        store: async (_key, next) => {
+          value = next;
+        },
+        delete: async () => {
+          value = undefined;
+        },
+      };
+      const harness = createHarness({
+        secrets,
+        folders: [],
+        responseFor(url) {
+          if (
+            url.endsWith("/heartbeat") ||
+            (!resumeAuthorized && url.endsWith("/editor/resume"))
+          )
+            return {
+              ok: false,
+              status: 403,
+              json: async () => ({ code: "SESSION_AUTH_FAILED" }),
+            };
+        },
+      });
+      t.after(() => harness.deactivate());
+      await harness.pair({ serverUrl });
+      await harness.runTimers(0);
+      await new Promise(setImmediate);
+      assert.equal(
+        harness.requests.filter(({ url }) => url.endsWith("/editor/resume"))
+          .length,
+        1,
+      );
+      assert.equal(
+        harness.requests.filter(({ url }) => url.endsWith("/suspend")).length,
+        0,
+      );
+      if (resumeAuthorized) {
+        assert.match(harness.statusBar.text, /연결됨/);
+        assert.equal(JSON.parse(value).ticket, TOKEN);
+      } else {
+        assert.equal(value, undefined);
+        assert.match(harness.statusBar.text, /Chrome 연결 대기/);
+      }
+    });
+  }
+}
+
+test("development heartbeat recovery never restores a different window's stored session", async (t) => {
+  let value;
+  const secrets = {
+    get: async () => value,
+    store: async (_key, next) => {
+      value = next;
+    },
+    delete: async () => {
+      value = undefined;
+    },
+  };
+  const harness = createHarness({
+    secrets,
+    folders: [],
+    responseFor(url) {
+      if (url.endsWith("/heartbeat")) {
+        value = JSON.stringify({ ...JSON.parse(value), hostId: randomUUID() });
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({ code: "SESSION_AUTH_FAILED" }),
+        };
+      }
+    },
+  });
+  t.after(() => harness.deactivate());
+  await harness.pair({ serverUrl: "http://127.0.0.1:3000" });
+  await harness.runTimers(0);
+  await new Promise(setImmediate);
+  assert.equal(
+    harness.requests.filter(({ url }) => url.endsWith("/editor/resume")).length,
+    0,
+  );
+  assert.ok(value);
+});
+
+for (const serverUrl of [SERVER, "http://127.0.0.1:3000"]) {
+  for (const invalidated of [true, false]) {
+    test(`${serverUrl}: resume retries past two minutes with capped backoff (invalidated=${invalidated})`, async (t) => {
+      let value = JSON.stringify({
+        serverUrl,
+        seatId: "online-3",
+        clientId: randomUUID(),
+        runId: randomUUID(),
+        ticket: TOKEN,
+        hostId: randomUUID(),
+      });
+      const secrets = {
+        get: async () => value,
+        store: async (_key, next) => {
+          value = next;
+        },
+        delete: async () => {
+          value = undefined;
+        },
+      };
+      let attempts = 0;
+      const reopened = createHarness({
+        secrets,
+        folders: [],
+        responseFor(url) {
+          if (!url.endsWith("/editor/resume")) return;
+          attempts++;
+          if (attempts <= 7)
+            return {
+              ok: false,
+              status: 503,
+              json: async () => ({ error: "Temporary outage" }),
+            };
+          if (invalidated)
+            return {
+              ok: false,
+              status: 409,
+              json: async () => ({ code: "SERVER_RUN_CHANGED" }),
+            };
+        },
+      });
+      t.after(() => reopened.deactivate());
+      await new Promise(setImmediate);
+      assert.equal(attempts, 1);
+      for (const delay of [1000, 2000, 4000, 8000, 15000, 15000, 15000]) {
+        reopened.advanceClock(120_000);
+        await reopened.runTimers(delay);
+      }
+      assert.equal(attempts, 8);
+      if (invalidated) {
+        assert.equal(value, undefined);
+        assert.match(reopened.statusBar.text, /Chrome 연결 대기/);
+      } else {
+        assert.equal(JSON.parse(value).ticket, TOKEN);
+        assert.match(reopened.statusBar.text, /연결됨/);
+      }
+      await reopened.runTimers(15000);
+      assert.equal(attempts, 8);
+    });
+  }
+}
+
+test("development targeted handoff opens test-workspace in the eligible existing window and pairs after folder reload", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  fixture.startServer({ developmentMode: true });
+  const practice = resolve(fixture.projectRoot, "test-workspace");
+  const openedFolders = [];
+  const currentWindow = createHarness({
+    folders: [fixture.home],
+    workspaceOverrides: fixture.overrides,
+    openFolder: (uri, options) => openedFolders.push({ uri, options }),
+  });
+  const excludedWindow = createHarness({
+    folders: [fixture.home],
+    serverTerminal: true,
+    workspaceOverrides: fixture.overrides,
+  });
+  await new Promise(setImmediate);
+  const available = fixture.overrides.listEligibleWindows({
+    runtime: fixture.overrides.readLocalServerRuntime(),
+    processTable: simulatedProcessTable,
+  });
+  assert.equal(available.length, 1);
+  const identity = {
+    serverUrl: "http://127.0.0.1:3000",
+    clientId: randomUUID(),
+    runId: fixture.runId,
+    seatId: "seat-1",
+    ticket: TICKET,
+  };
+  fixture.overrides.writeTargetedLaunch(available[0].hostId, identity, {
+    projectRoot: fixture.projectRoot,
+    openPracticeWorkspace: true,
+  });
+  await currentWindow.runTimers(750);
+  assert.equal(openedFolders.length, 1);
+  assert.equal(
+    openedFolders[0].uri.fsPath.toLowerCase(),
+    practice.toLowerCase(),
+  );
+  assert.equal(openedFolders[0].options.forceReuseWindow, true);
+  assert.deepEqual(currentWindow.requests, []);
+  assert.deepEqual(excludedWindow.requests, []);
+  assert.deepEqual(fixture.spawned, []);
+  await currentWindow.deactivate();
+  const practiceWindow = createHarness({
+    folders: [practice],
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(async () => {
+    await practiceWindow.deactivate();
+    await excludedWindow.deactivate();
+  });
+  await new Promise(setImmediate);
+  assert.equal(
+    practiceWindow.requests[0].url,
+    identity.serverUrl + "/api/student/editor/pair",
+  );
+  assert.equal(practiceWindow.confirmations.length, 0);
+});
+
+test("an already open idle eligible window restores a session saved after its initial startup", async (t) => {
+  const fixture = createWindowRegistryFixture(t);
+  fixture.startServer();
+  let value;
+  const secrets = {
+    get: async () => value,
+    store: async (_key, next) => {
+      value = next;
+    },
+    delete: async () => {
+      value = undefined;
+    },
+  };
+  const idle = createHarness({
+    secrets,
+    folders: [fixture.home],
+    workspaceOverrides: fixture.overrides,
+  });
+  t.after(() => idle.deactivate());
+  await new Promise(setImmediate);
+  idle.advanceClock(6000);
+  await idle.runTimers(1000);
+  assert.deepEqual(idle.requests, []);
+  value = JSON.stringify({
+    serverUrl: SERVER,
+    clientId: randomUUID(),
+    seatId: "seat-1",
+    runId: fixture.runId,
+    ticket: TOKEN,
+    hostId: randomUUID(),
+  });
+  await idle.runTimers(750);
+  assert.equal(idle.requests[0].url, SERVER + "/api/student/editor/resume");
+  assert.equal(idle.confirmations.length, 0);
 });

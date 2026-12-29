@@ -16,7 +16,6 @@ test("MV3 manifest keeps the approved Chrome permissions and toolbar entry", () 
   assert.deepEqual(manifest.optional_host_permissions, [
     "<all_urls>",
     "https://dslab-teaching-assistant.com/*",
-    "http://localhost/*",
   ]);
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.content_security_policy, undefined);
@@ -68,10 +67,7 @@ test("join form uses configured server and does not offer reverse pairing", () =
       .flatMap(({ resources }) => resources)
       .includes("options.html"),
   );
-  assert.match(
-    read("../../src/background.js"),
-    /serverUrl = resolveStudentServer\(environment\)/,
-  );
+  assert.match(read("../../src/background.js"), /serverUrl = SERVER_URL/);
 });
 
 test("editor launch stays deferred until the explicit connection action", () => {

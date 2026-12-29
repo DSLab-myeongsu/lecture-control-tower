@@ -1,6 +1,6 @@
 const { isChromeRunId } = require("./chromeRunId");
 
-const LOCAL_SERVER = "http://localhost:3000";
+const LOCAL_SERVER = "http://127.0.0.1:3000";
 const PRODUCTION_SERVER = "https://dslab-teaching-assistant.com";
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 

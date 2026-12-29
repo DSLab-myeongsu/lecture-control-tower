@@ -14,7 +14,7 @@ for (const platform of ["win32", "darwin", "linux"]) {
       unreferenced = true;
     };
     const connectionIdentity = {
-      serverUrl: "http://localhost:3000",
+      serverUrl: "http://127.0.0.1:3000",
       ticket: "test-ticket",
     };
     const environment = {
@@ -35,6 +35,7 @@ for (const platform of ["win32", "darwin", "linux"]) {
     };
     const launch = openDevelopmentWorkspace({
       projectRoot,
+      findEligibleWindows: () => [],
       platform,
       environment,
       connectionIdentity,
@@ -86,6 +87,7 @@ test("VS Code launch failures are reported without stopping the server", async (
   const errors = [];
   const launch = openDevelopmentWorkspace({
     projectRoot,
+    findEligibleWindows: () => [],
     connectionIdentity: { ticket: "test-ticket" },
     prepareLaunch: (root) => ({
       workspace: resolve(root, "test-workspace"),
@@ -108,6 +110,7 @@ test("CLI failure after spawn rejects the development launch request", async () 
   childProcess.unref = () => {};
   const launch = openDevelopmentWorkspace({
     projectRoot,
+    findEligibleWindows: () => [],
     connectionIdentity: { ticket: "test-ticket" },
     prepareLaunch: (root) => ({
       workspace: resolve(root, "test-workspace"),
@@ -129,6 +132,7 @@ test("a missing VS Code executable reports a real process startup failure", asyn
   await assert.rejects(
     openDevelopmentWorkspace({
       projectRoot,
+      findEligibleWindows: () => [],
       connectionIdentity: { ticket: "test-ticket" },
       prepareLaunch: (root) => ({
         workspace: resolve(root, "test-workspace"),
@@ -139,4 +143,63 @@ test("a missing VS Code executable reports a real process startup failure", asyn
     }),
     /VS Code 실행 실패/,
   );
+});
+
+test("development launch reuses an eligible window and requests test-workspace", async () => {
+  const connectionIdentity = {
+    serverUrl: "http://127.0.0.1:3000",
+    ticket: "test-ticket",
+  };
+  const calls = [];
+  await openDevelopmentWorkspace({
+    projectRoot,
+    connectionIdentity,
+    findEligibleWindows: () => [{ hostId: "eligible-window" }],
+    prepareTargetedLaunch(hostId, identity, options) {
+      calls.push({ hostId, identity, options });
+      return { cancel: () => false };
+    },
+    scheduleFallback: () => {},
+    spawnProcess: () =>
+      assert.fail("기존 연동 가능 창이 있으므로 새 창을 실행하지 않는다."),
+  });
+  assert.deepEqual(calls, [
+    {
+      hostId: "eligible-window",
+      identity: connectionIdentity,
+      options: { projectRoot, openPracticeWorkspace: true },
+    },
+  ]);
+});
+
+test("development launch falls back to a new practice window if the registered window closes", async () => {
+  let fallback;
+  const child = new EventEmitter();
+  child.unref = () => {};
+  let spawned = false;
+  await openDevelopmentWorkspace({
+    projectRoot,
+    connectionIdentity: { ticket: "test-ticket" },
+    findEligibleWindows: () => [{ hostId: "closed-window" }],
+    prepareTargetedLaunch: () => ({ cancel: () => true }),
+    scheduleFallback: (callback) => {
+      fallback = callback;
+    },
+    prepareLaunch: (root) => ({
+      workspace: resolve(root, "test-workspace"),
+      cancel() {},
+    }),
+    spawnProcess(_command, args) {
+      spawned = true;
+      assert.deepEqual(args, [
+        "--new-window",
+        resolve(projectRoot, "test-workspace"),
+      ]);
+      queueMicrotask(() => child.emit("exit", 0));
+      return child;
+    },
+  });
+  assert.equal(spawned, false);
+  fallback();
+  assert.equal(spawned, true);
 });

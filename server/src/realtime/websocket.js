@@ -410,10 +410,14 @@ export function createRealtimeSockets({
     });
   }
 
-  function closeStudent(student) {
+  function closeEditor(student) {
     const entry = studentSockets.get(student);
     studentSockets.delete(student);
     entry?.connection.terminate();
+  }
+
+  function closeStudent(student) {
+    closeEditor(student);
     for (const [identity, companion] of companionSockets)
       if (companion.student === student) {
         companionSockets.delete(identity);
@@ -490,6 +494,7 @@ export function createRealtimeSockets({
     wake,
     notifySurveyCompleted,
     closeStudent,
+    closeEditor,
     hasLegacyDashboards() {
       for (const socket of dashboards) if (!socket.studentDelta) return true;
       return false;

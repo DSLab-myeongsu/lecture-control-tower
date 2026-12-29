@@ -4,6 +4,7 @@ import { loadServerConfig } from "./config.js";
 import { createConsoleLogger } from "../../shared/console-logger.mjs";
 import { createConsoleLogSink } from "./logging/runtimeLogger.js";
 import { writeLocalServerRuntime } from "../../extension/vscode-extension/src/network/developmentWorkspace.js";
+import { readProcessTable } from "../../extension/vscode-extension/src/network/processIdentity.js";
 
 export { createLectureServer } from "./app.js";
 
@@ -56,11 +57,20 @@ if (
   }
   server.on("listening", () => {
     try {
-      cleanupRuntime = writeLocalServerRuntime({
-        projectRoot,
-        runId: server.runId,
-        developmentMode,
-      });
+      const processTable = readProcessTable({ fresh: true });
+      cleanupRuntime = writeLocalServerRuntime(
+        {
+          projectRoot,
+          runId: server.runId,
+          developmentMode,
+        },
+        undefined,
+        { processTable },
+      );
+      if (!processTable.has(process.pid))
+        createConsoleLogger("Server").warn(
+          "서버 프로세스 정보를 확인하지 못했습니다. VS Code 실행 창 판별이 제한됩니다.",
+        );
     } catch {
       /* 홈 디렉터리 권한 제한 시에도 서버 실행은 유지한다. */
     }
@@ -75,6 +85,7 @@ if (
     process.exitCode = 1;
     shutdown();
   });
+  process.once("exit", releaseRuntime);
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
   if (process.env.LCT_MANAGED_RUNTIME !== "1")

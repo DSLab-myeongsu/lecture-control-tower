@@ -7,7 +7,7 @@ test/**
 test-support/**
 test-workspace/**
 
-# 빌드 및 테스트 결과물
+# 개발용 산출물 및 패키징 불필요 파일
 build/**
 dist/development/**
 dist/production/**

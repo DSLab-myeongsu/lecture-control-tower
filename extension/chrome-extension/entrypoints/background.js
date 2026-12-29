@@ -1,6 +1,6 @@
 import { initializeBackground } from "../src/background.js";
 
-const background = initializeBackground();
+initializeBackground();
 
 // 동일 설치 경로의 번들이 변경될 때만 서비스 워커를 재시작한다.
 const alarmName = "lct-build-reload";
@@ -31,8 +31,6 @@ async function configureBuildReload() {
   } catch {
     return;
   }
-  // 개발자는 서비스 워커 검사 콘솔에서만 환경을 전환한다.
-  globalThis.lctSetEnvironment = background.selectEnvironment;
   await chrome.alarms.create(alarmName, { periodInMinutes: 0.5 });
   await checkBuild();
 }
