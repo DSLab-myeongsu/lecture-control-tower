@@ -350,6 +350,7 @@ function createWorkSnapshots({
   const evidence = createOfficialEvidence({
     canCollect,
     isProtectedUri,
+    logger,
     collectAnalysisDetails: aiAnalysisAllowed,
     onWorkspaceFileChanged: (file) => {
       if (!initialized || disposed || !canCollect()) return;
@@ -787,6 +788,38 @@ function createWorkSnapshots({
     }
     const attemptedNotebookFiles = new Set();
     const attemptedSourceFiles = new Set();
+    // 터미널은 파일·진단 수집 실패와 별개로 이벤트 시점에 고정한다.
+    const terminalCapture =
+      terminalFailure?.terminalCapture ?? evidence.captureDashboardTerminals();
+
+    snapshot.terminalExecutions = terminalCapture.initial;
+    if (
+      aiAnalysisAllowed &&
+      ["terminal_error", "task_error"].includes(trigger) &&
+      terminalCapture.initialErrorExecution
+    )
+      snapshot.terminalErrorExecution = terminalCapture.initialErrorExecution;
+    snapshot.terminalCoverage = terminalCapture.coverage;
+    const terminalResult = terminalCapture
+      .complete(coreSignal)
+      .then((result) => {
+        snapshot.terminalExecutions = result.records;
+        if (
+          aiAnalysisAllowed &&
+          ["terminal_error", "task_error"].includes(trigger) &&
+          result.errorExecution
+        )
+          snapshot.terminalErrorExecution = result.errorExecution;
+        snapshot.terminalCoverage =
+          result.partial && result.coverage !== "none"
+            ? "partial"
+            : result.coverage;
+        if (result.partial) markPartial("terminal", "incomplete");
+      })
+      .catch((error) => {
+        markPartial("terminal", "failed");
+        logger("warn", "terminal_snapshot_collection_failed", error);
+      });
     async function gatherCore() {
       // 파일 작업 전에 이벤트 시점의 Problems를 동기적으로 확보한다.
       diagnosticResult ??= evidence.dashboardDiagnostics();
@@ -946,38 +979,6 @@ function createWorkSnapshots({
           };
         });
       if (openNotebooks.length > 4) markPartial("notebook", "limit");
-      const terminalCapture =
-        terminalFailure?.terminalCapture ??
-        evidence.captureDashboardTerminals();
-
-      snapshot.terminalExecutions = terminalCapture.initial;
-      if (
-        aiAnalysisAllowed &&
-        ["terminal_error", "task_error"].includes(trigger) &&
-        terminalCapture.initialErrorExecution
-      )
-        snapshot.terminalErrorExecution = terminalCapture.initialErrorExecution;
-      snapshot.terminalCoverage = terminalCapture.coverage;
-      const terminalResult = terminalCapture
-        .complete(coreSignal)
-        .then((result) => {
-          snapshot.terminalExecutions = result.records;
-          if (
-            aiAnalysisAllowed &&
-            ["terminal_error", "task_error"].includes(trigger) &&
-            result.errorExecution
-          )
-            snapshot.terminalErrorExecution = result.errorExecution;
-          snapshot.terminalCoverage =
-            result.partial && result.coverage !== "none"
-              ? "partial"
-              : result.coverage;
-          if (result.partial) markPartial("terminal", "incomplete");
-        })
-        .catch((error) => {
-          markPartial("terminal", "failed");
-          logger("warn", "terminal_snapshot_collection_failed", error);
-        });
       const [active, opened, diagnostics, workspace] = await Promise.all([
         collect("get_active_document"),
         openedAtEvent,
@@ -1289,6 +1290,7 @@ function createWorkSnapshots({
           scheduleProjectRetry();
         })
         .then(async () => {
+          await terminalResult;
           clearTimeout(timer);
           captureControllers.delete(controller);
           logger("info", "work_snapshot_captured", undefined, {
@@ -1297,6 +1299,8 @@ function createWorkSnapshots({
             sourceCount: snapshot.sources.length,
             notebookCount: snapshot.notebooks.length,
             diagnosticCount: snapshot.diagnostics.length,
+            terminalCount: snapshot.terminalExecutions.length,
+            terminalCoverage: snapshot.terminalCoverage ?? "unknown",
           });
           // 전송 우선순위가 아니라 이벤트 순서에 따라 수집 상태를 결정한다.
           if (captureSequence >= latestCollectionSequence) {

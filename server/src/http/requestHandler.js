@@ -282,14 +282,16 @@ export function createRequestHandler({
               snapshotId: liveWorkspaceSnapshotId(student),
             }
           : undefined;
-        let syncStartCursor = 0;
+        // 동기화 버퍼 회전 이후에도 모든 순번은 절대 커서로 전달한다.
+        const syncCursor = syncOffset + syncEvents.length;
+        let syncStartCursor = syncOffset;
         for (let index = syncEvents.length - 1; index >= 0; index--) {
           const event = syncEvents[index];
           if (
             event?.hasCompleteProject === true &&
             (!student?.floating || isLiveWorkspaceSnapshot(student, event))
           ) {
-            syncStartCursor = index;
+            syncStartCursor = syncOffset + index;
             break;
           }
         }
@@ -297,7 +299,8 @@ export function createRequestHandler({
         const etagSource = JSON.stringify({
           sessionId: student?.telemetrySessionId ?? null,
           snapshotIds: workSnapshots.map((item) => item.id),
-          syncCursor: syncEvents.length,
+          syncCursor,
+          syncOffset,
           liveWorkspace,
           ...aiAccess,
         });
@@ -319,7 +322,8 @@ export function createRequestHandler({
         return sendJson(response, 200, {
           sessionId: student?.telemetrySessionId ?? null,
           items: workSnapshots,
-          syncCursor: syncEvents.length,
+          syncCursor,
+          syncOffset,
           syncStartCursor,
           liveWorkspace,
           ...aiAccess,

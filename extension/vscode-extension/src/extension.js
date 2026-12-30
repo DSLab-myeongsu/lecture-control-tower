@@ -1385,17 +1385,11 @@ function hasShareableWorkspace() {
   const runtimeRoot = protectedProjectRoot();
   const projectRoot = activeSession?.projectRoot ?? runtimeRoot;
   const folders = vscode.workspace.workspaceFolders;
-  // 창은 연결할 수 있어도 서버 소스 및 해당 경로의 터미널 데이터는 수집하지 않는다.
-  const terminalFolders = (vscode.window.terminals ?? [])
-    .map((terminal) => terminal.shellIntegration?.cwd)
-    .filter((uri) => uri?.scheme === "file")
-    .map((uri) => ({ uri }));
+  // 보호 경로의 터미널은 개별 실행에서 제외하고 다른 실습 터미널은 유지한다.
   return (
     isCurrentWindowEligible() &&
     isWorkspaceShareable(folders, activeSession?.serverUrl, projectRoot) &&
-    !isServerProjectWorkspace(folders, runtimeRoot) &&
-    !isServerProjectWorkspace(terminalFolders, projectRoot) &&
-    !isServerProjectWorkspace(terminalFolders, runtimeRoot)
+    !isServerProjectWorkspace(folders, runtimeRoot)
   );
 }
 
@@ -1407,6 +1401,13 @@ function watchCompanionWorkspace(session) {
       return;
     }
     const shareableWorkspace = hasShareableWorkspace();
+    if (!shareableWorkspace && !session.workspaceCollectionBlocked) {
+      log("info", "work_collection_scope_unavailable", undefined, {
+        trusted: vscode.workspace.isTrusted,
+        workspaceCount: vscode.workspace.workspaceFolders?.length ?? 0,
+      });
+    }
+    session.workspaceCollectionBlocked = !shareableWorkspace;
     powerShellIntegration?.sync(
       session.workSharingAllowed === true && shareableWorkspace,
     );
@@ -1491,7 +1492,10 @@ async function attachWorkCollector(session) {
   if (activeSession !== session || !hasShareableWorkspace()) return;
   const collector = require("./capture/workSnapshots").createWorkSnapshots({
     logger: log,
-    canCollect: () => activeSession === session && hasShareableWorkspace(),
+    canCollect: () =>
+      activeSession === session &&
+      session.workSharingAllowed === true &&
+      hasShareableWorkspace(),
     isProtectedUri,
     deliveryQueue,
     shareEnvironment: true,
@@ -2123,6 +2127,12 @@ function activate(context) {
     context.subscriptions.push(
       vscode.window.onDidCloseTerminal((terminal) =>
         powerShellIntegration.cancelCheck(terminal),
+      ),
+    );
+  if (vscode.window.onDidStartTerminalShellExecution)
+    context.subscriptions.push(
+      vscode.window.onDidStartTerminalShellExecution((event) =>
+        powerShellIntegration.shellExecutionStarted(event),
       ),
     );
   if (vscode.window.onDidChangeTerminalShellIntegration)

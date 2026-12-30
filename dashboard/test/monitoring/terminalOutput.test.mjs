@@ -75,3 +75,46 @@ test("reconstructs incomplete PowerShell virtual environment prompt", async () =
     "(test)",
   );
 });
+
+test("terminal picker distinguishes duplicate names and preserves selection across output updates", async () => {
+  const { getTerminalView } =
+    await import("../../src/features/studentWork/utils/terminalOutput.ts");
+  const older = {
+    executionId: "a",
+    at: "2026-12-30T01:00:00Z",
+    shellName: "PowerShell",
+    transcript: true,
+    output: "first",
+  };
+  const newer = {
+    executionId: "b",
+    at: "2026-12-30T02:00:00Z",
+    shellName: "PowerShell",
+    transcript: true,
+    output: "second",
+  };
+  assert.deepEqual(getTerminalView([newer, older], "").options, [
+    { id: "a", label: "PowerShell 1" },
+    { id: "b", label: "PowerShell 2" },
+  ]);
+  assert.equal(getTerminalView([older, newer], "").selectedId, "b");
+  assert.deepEqual(getTerminalView([older, newer], "a").visibleRecords, [
+    older,
+  ]);
+  const updated = { ...older, at: "2026-12-30T03:00:00Z", output: "updated" };
+  const view = getTerminalView([updated, newer], "a");
+  assert.deepEqual(view.visibleRecords, [updated]);
+  assert.deepEqual(view.options, [
+    { id: "b", label: "PowerShell 2" },
+    { id: "a", label: "PowerShell 1" },
+  ]);
+  assert.equal(getTerminalView([newer], "a").selectedId, "b");
+  assert.deepEqual(getTerminalView([newer], "a").options, []);
+  assert.deepEqual(getTerminalView([], "a").visibleRecords, []);
+  const legacy = [
+    { ...older, transcript: false },
+    { ...newer, transcript: false },
+  ];
+  assert.deepEqual(getTerminalView(legacy, "a").visibleRecords, legacy);
+  assert.deepEqual(getTerminalView(legacy, "a").options, []);
+});

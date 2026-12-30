@@ -257,9 +257,6 @@
   overflow: auto;
   scrollbar-gutter: stable;
 }
-.lct-work-output select {
-  max-width: 100%;
-}
 .lct-work-problem-row {
   cursor: pointer;
   display: flex;
@@ -1291,6 +1288,65 @@
 .lct-workbench .lct-vscode-tabs button:focus-visible {
   outline: 1px solid #3794ff;
   outline-offset: -3px;
+}
+/* 터미널 선택은 출력 영역과 분리해 스크롤 중에도 상단에 유지한다. */
+.lct-vscode-tabs .lct-terminal-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 176px;
+  min-width: 112px;
+  margin: 4px 8px 4px auto;
+  color: #a0a0a0;
+}
+.lct-workbench .lct-terminal-picker .lct-terminal-select {
+  appearance: none;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 27px 0 28px;
+  border: 1px solid #454545;
+  border-radius: 4px;
+  background: #252526;
+  color: #cccccc;
+  color-scheme: dark;
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.lct-workbench .lct-terminal-picker .lct-terminal-select:hover {
+  background: #303030;
+  border-color: #666666;
+  color: #fff;
+}
+.lct-workbench .lct-terminal-picker .lct-terminal-select:focus-visible {
+  outline: 1px solid #3794ff;
+  outline-offset: -1px;
+  border-color: #3794ff;
+  color: #fff;
+}
+.lct-terminal-select option {
+  background: #252526;
+  color: #cccccc;
+}
+.lct-terminal-picker-icon,
+.lct-terminal-picker-chevron {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.lct-terminal-picker-icon {
+  left: 8px;
+}
+.lct-terminal-picker-chevron {
+  right: 8px;
 }
 .lct-workbench .lct-vscode-tabs span {
   background: #3c3c3c;

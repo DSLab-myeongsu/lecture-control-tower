@@ -96,7 +96,6 @@ export function createStudents(count) {
     return {
       clientId: randomUUID(),
       hostId: randomUUID(),
-      seatId: `${online ? "online" : "seat"}-${number}`,
       number,
       online,
       connected: false,
@@ -110,18 +109,43 @@ export async function configureSeats(client, students) {
   const layout = snapshot.events.find(
     ({ event }) => event === "seat-layout",
   ).payload;
-  const seatPositions = students.map((student) => ({
-    id: student.seatId,
-    row: Math.floor((student.number - 1) / 10),
-    column: ((student.number - 1) % 10) + (student.online ? 11 : 0),
-  }));
-  await client.dashboard("seat-layout", {
+  const indexSeatIds = (positions) =>
+    new Map(
+      positions.map(({ id, seatNumber }) => [
+        `${id.split("-")[0]}-${seatNumber}`,
+        id,
+      ]),
+    );
+  const existingIds = indexSeatIds(layout.seatPositions);
+  let nextSeatId = layout.nextSeatId;
+  const seatPositions = students.map((student) => {
+    const prefix = student.online ? "online" : "seat";
+    // 표시 번호와 고유 ID를 구분하고, 신규 ID는 서버의 공용 발급 번호부터 사용한다.
+    const id =
+      existingIds.get(`${prefix}-${student.number}`) ??
+      `${prefix}-${nextSeatId++}`;
+    return {
+      id,
+      row: Math.floor((student.number - 1) / 10),
+      column: ((student.number - 1) % 10) + (student.online ? 11 : 0),
+    };
+  });
+  const updatedLayout = await client.dashboard("seat-layout", {
     ...layout,
     gridRows: Math.max(2, ...seatPositions.map(({ row }) => row + 2)),
     gridColumns: 22,
-    nextSeatId: Math.max(layout.nextSeatId, students.length + 1),
+    nextSeatId,
     seatPositions,
   });
+  // 서버가 확정한 표시 번호와 ID로 이후 접속 및 실시간 통신을 수행한다.
+  const assignedIds = indexSeatIds(updatedLayout.seatPositions);
+  for (const student of students) {
+    const prefix = student.online ? "online" : "seat";
+    const seatId = assignedIds.get(`${prefix}-${student.number}`);
+    if (!seatId)
+      throw Error(`가상 좌석 배정 실패 · ${prefix}-${student.number}`);
+    student.seatId = seatId;
+  }
 }
 
 async function survey(client, student, evaluation = false) {

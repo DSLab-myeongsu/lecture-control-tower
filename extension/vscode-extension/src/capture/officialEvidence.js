@@ -227,17 +227,21 @@ function createOfficialEvidence({
   onTaskError = () => {},
   onRuntimeStatusChange = () => {},
   onTerminalChanged = () => {},
+  logger = () => {},
   onWorkspaceFileChanged = () => {},
   onWorkspaceStructureChanged = () => {},
 } = {}) {
   const subscriptions = [],
     terminals = new Map(),
     executions = new WeakMap(),
+    executionHistories = new WeakMap(),
     terminalHistory = new Map(),
     outputReads = new WeakMap(),
     unavailableTerminals = new Map(),
     pendingTerminalIntegrations = new Map(),
-    observedTerminalCwds = new WeakMap();
+    observedTerminalCwds = new WeakMap(),
+    terminalSkipReasons = new WeakMap(),
+    observedTerminalExecutions = new WeakSet();
   const failedDebugSessions = new Map(),
     failedTasks = new Map();
   // 동일 작업 디렉터리의 동일 명령 성공만 해당 오류를 해결한다.
@@ -290,10 +294,19 @@ function createOfficialEvidence({
   let disposed = false;
   const debugFailed = () => failedDebugSessions.size > 0;
   const taskFailed = () => failedTasks.size > 0;
-  const shareableTerminalCwd = (cwd) =>
-    Boolean(
-      cwd && !isProtectedUri(cwd) && vscode.workspace.getWorkspaceFolder(cwd),
-    );
+  function terminalCwdRestriction(cwd) {
+    if (!cwd) return "cwd_unavailable";
+    if (isProtectedUri(cwd)) return "protected_path";
+    if (!vscode.workspace.getWorkspaceFolder(cwd)) return "outside_workspace";
+    return null;
+  }
+  const shareableTerminalCwd = (cwd) => terminalCwdRestriction(cwd) === null;
+  function reportTerminalSkip(terminal, reason) {
+    if (terminalSkipReasons.get(terminal) === reason) return;
+    terminalSkipReasons.set(terminal, reason);
+    // 명령과 작업 경로 등 수강생 정보는 진단 로그에 남기지 않는다.
+    logger("warn", "terminal_execution_skipped", undefined, { reason });
+  }
   // 기존 터미널도 연동 이후 실행되는 명령은 수집할 수 있다.
   // 통합 스크립트 준비 중인 신규 터미널은 실패로 표시하지 않는다.
   const terminalCoverage = () => {
@@ -350,6 +363,12 @@ function createOfficialEvidence({
   const listen = (event, callback) => {
     if (typeof event === "function") subscriptions.push(event(callback));
   };
+  // 지원 여부와 실제 명령 이벤트를 구분하여 진단한다.
+  if (
+    typeof vscode.window.onDidStartTerminalShellExecution !== "function" ||
+    typeof vscode.window.onDidEndTerminalShellExecution !== "function"
+  )
+    logger("warn", "terminal_execution_api_unavailable");
   // 대시보드용 터미널 출력 외에 Agent 전용 이력은 추가로 저장하지 않는다.
   for (const terminal of vscode.window.terminals ?? []) {
     if (shareableTerminalCwd(terminal.shellIntegration?.cwd))
@@ -361,9 +380,11 @@ function createOfficialEvidence({
       event.shellIntegration?.cwd ??
       event.terminal.shellIntegration?.cwd ??
       observedTerminalCwds.get(event.terminal);
-    if (!canCollect()) return;
+    if (disposed || !canCollect()) return;
     cancelTerminalIntegrationWait(event.terminal);
-    if (!shareableTerminalCwd(cwd)) {
+    const restriction = terminalCwdRestriction(cwd);
+    if (restriction) {
+      reportTerminalSkip(event.terminal, restriction);
       observedTerminalCwds.delete(event.terminal);
       unavailableTerminals.set(event.terminal, "cwd");
       terminals.delete(event.terminal);
@@ -371,6 +392,7 @@ function createOfficialEvidence({
       terminalStatusChanged();
       return;
     }
+    terminalSkipReasons.delete(event.terminal);
     observedTerminalCwds.set(event.terminal, cwd);
     if (unavailableTerminals.get(event.terminal) !== "output")
       unavailableTerminals.delete(event.terminal);
@@ -424,8 +446,7 @@ function createOfficialEvidence({
     }
     terminals.set(event.terminal, record);
     executions.set(event.execution, record);
-    onRuntimeStatusChange();
-    onTerminalChanged();
+    executionHistories.set(record, history);
     // 종료 이벤트보다 스트림 수신 완료가 늦을 수 있어 즉시 읽는다.
     const reader = {
       done: false,
@@ -437,14 +458,14 @@ function createOfficialEvidence({
     reader.promise = (async () => {
       try {
         for await (const chunk of event.execution.read()) {
-          if (disposed || !canCollect()) break;
+          if (disposed || !canCollect() || !shareableTerminalCwd(cwd)) break;
           reader.analysis?.append(chunk);
           const combined = record.output + String(chunk);
           reader.truncated ||= combined.length > 24000;
           const nextOutput = combined.slice(-24000);
           if (nextOutput !== record.output) {
             record.output = nextOutput;
-            if (terminals.has(event.terminal) && canCollect())
+            if (terminalHistory.get(event.terminal) === history && canCollect())
               onTerminalChanged();
           }
         }
@@ -455,6 +476,7 @@ function createOfficialEvidence({
           canCollect() &&
           terminals.get(event.terminal) === record
         ) {
+          reportTerminalSkip(event.terminal, "output_stream_failed");
           unavailableTerminals.set(event.terminal, "output");
           terminalStatusChanged();
         }
@@ -472,13 +494,34 @@ function createOfficialEvidence({
         }
         record.output = dashboardTerminalOutput(record);
         reader.done = true;
-        if (!disposed && terminals.has(event.terminal) && canCollect())
+        if (
+          !disposed &&
+          terminalHistory.get(event.terminal) === history &&
+          canCollect()
+        )
           onTerminalChanged();
       }
     })();
+    logger(
+      observedTerminalExecutions.has(event.terminal) ? "debug" : "info",
+      "terminal_execution_started",
+    );
+    observedTerminalExecutions.add(event.terminal);
+    onRuntimeStatusChange();
+    onTerminalChanged();
   });
   listen(vscode.window.onDidEndTerminalShellExecution, (event) => {
+    if (disposed || !canCollect()) return;
     const record = executions.get(event.execution);
+    if (
+      !record ||
+      record.ended ||
+      terminalHistory.get(event.terminal) !== executionHistories.get(record)
+    )
+      return;
+    logger("debug", "terminal_execution_ended", undefined, {
+      exitCodeKnown: Number.isInteger(event.exitCode),
+    });
     if (record) {
       record.ended = true;
       record.endedAt = new Date().toISOString();
@@ -556,6 +599,8 @@ function createOfficialEvidence({
           observedTerminalCwds.set(terminal, integration.cwd);
           if (unavailableTerminals.get(terminal) === "cwd")
             unavailableTerminals.delete(terminal);
+        } else {
+          observedTerminalCwds.delete(terminal);
         }
       } else if (!integration) {
         observedTerminalCwds.delete(terminal);

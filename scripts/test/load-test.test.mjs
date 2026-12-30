@@ -2,7 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseOptions } from "../load-test/options.mjs";
 import { Metrics } from "../load-test/metrics.mjs";
-import { createStudents, createWorkspace } from "../load-test/workload.mjs";
+import {
+  configureSeats,
+  createStudents,
+  createWorkspace,
+} from "../load-test/workload.mjs";
+import { createSeatLayoutStore } from "../../server/src/repositories/seatLayout.js";
 
 test("부하 유형별 기본값과 명시 옵션을 검증한다", () => {
   assert.equal(parseOptions([]).profile, "normal");
@@ -39,11 +44,61 @@ test("부하 유형별 기본값과 명시 옵션을 검증한다", () => {
     assert.throws(() => parseOptions(args));
 });
 
-test("가상 좌석은 중복되지 않으며 온라인 좌석 수 제한을 준수한다", () => {
-  const students = createStudents(500);
-  assert.equal(new Set(students.map(({ seatId }) => seatId)).size, 500);
-  assert.equal(students.filter(({ online }) => online).length, 100);
-  assert.equal(createStudents(2).filter(({ online }) => online).length, 1);
+test("가상 좌석은 중복되지 않으며 신규 ID 발급 정책을 준수한다", async () => {
+  const store = createSeatLayoutStore();
+  const client = {
+    async get(action) {
+      assert.equal(action, "snapshot");
+      return { events: [{ event: "seat-layout", payload: store.snapshot() }] };
+    },
+    async dashboard(action, layout) {
+      assert.equal(action, "seat-layout");
+      const result = store.update(layout);
+      assert.equal(result.status, 200, result.error);
+      return result.layout;
+    },
+  };
+
+  // 초기 배치 확장, 삭제 후 재확장, 최대 부하, 동일 조건 반복을 검증한다.
+  for (const count of [200, 2, 200, 500, 500, 1]) {
+    const previous = store.snapshot();
+    const previousIds = new Set(previous.seatPositions.map(({ id }) => id));
+    const students = createStudents(count);
+    await configureSeats(client, students);
+
+    const updated = store.snapshot();
+    assert.equal(updated.seatPositions.length, count);
+    assert.equal(new Set(students.map(({ seatId }) => seatId)).size, count);
+    assert.equal(
+      students.filter(({ online }) => online).length,
+      count === 1 ? 0 : Math.max(1, Math.floor(count / 5)),
+    );
+
+    const newIds = students
+      .map(({ seatId }) => seatId)
+      .filter((id) => !previousIds.has(id));
+    assert.deepEqual(
+      newIds.map((id) => Number(id.split("-")[1])),
+      Array.from(
+        { length: newIds.length },
+        (_, index) => previous.nextSeatId + index,
+      ),
+    );
+    assert.equal(updated.nextSeatId, previous.nextSeatId + newIds.length);
+
+    for (const student of students) {
+      const prefix = student.online ? "online-" : "seat-";
+      const previousSeat = previous.seatPositions.find(
+        ({ id, seatNumber }) =>
+          id.startsWith(prefix) && seatNumber === student.number,
+      );
+      if (previousSeat) assert.equal(student.seatId, previousSeat.id);
+      assert.equal(
+        student.seatId,
+        store.seatIdFor(student.number, student.online ? "online" : "onsite"),
+      );
+    }
+  }
 });
 
 test("2000개 이상의 가상 실습 파일 목록과 파일 청크를 원본대로 복원한다", () => {

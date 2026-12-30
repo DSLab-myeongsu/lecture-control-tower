@@ -27,6 +27,11 @@ const EVENT_MESSAGES = {
   work_capture_queue_limit: "실습 정보 수집 대기열 한도 초과",
   work_tool_collection_failed: "실습 정보 조회 실패",
   terminal_snapshot_collection_failed: "터미널 정보 수집 실패",
+  work_collection_scope_unavailable: "실습 정보 수집 범위 확인 필요",
+  terminal_execution_api_unavailable: "터미널 실행 이벤트 API 사용 불가",
+  terminal_execution_skipped: "터미널 실행 수집 제외",
+  terminal_execution_started: "터미널 실행 이벤트 수신",
+  terminal_execution_ended: "터미널 종료 이벤트 수신",
   work_snapshot_collection_failed: "실습 정보 수집 실패",
   work_snapshot_captured: "실습 정보 수집 완료",
   work_recovery_file_exhausted: "실습 파일 복구 재시도 한도 초과",
@@ -34,6 +39,21 @@ const EVENT_MESSAGES = {
   initial_diagnostics_failed: "초기 진단 정보 수집 실패",
   powershell_shell_integration_unavailable: "PowerShell 셸 통합 확인 실패",
   powershell_recovery_copy_failed: "PowerShell 셸 통합 복구 명령 복사 실패",
+  powershell_existing_terminal_check_started:
+    "기존 PowerShell 터미널 상태 검사",
+  powershell_existing_terminal_busy: "기존 PowerShell 터미널 작업 종료 대기",
+  powershell_existing_terminal_recovery_started:
+    "기존 PowerShell 터미널 복구 시작",
+  powershell_terminal_recreated: "PowerShell 터미널 자동 재생성 완료",
+  powershell_terminal_recreation_failed: "PowerShell 터미널 재생성 실패",
+  powershell_terminal_recreation_unverified:
+    "새 PowerShell 셸 통합 확인 실패 · 기존 터미널 유지",
+  powershell_policy_inspection_failed: "PowerShell 실행 정책 확인 실패",
+  powershell_group_policy_restricted:
+    "PowerShell 그룹 정책 제한 · 기존 터미널 유지",
+  powershell_shell_integration_auto_recovery_sent:
+    "PowerShell 셸 통합 자동 복구 요청",
+  powershell_auto_recovery_failed: "PowerShell 셸 통합 자동 복구 실패",
   powershell_shell_integration_recovered: "PowerShell 셸 통합 복구",
   powershell_shell_integration_disabled: "PowerShell 셸 통합 비활성화",
   powershell_environment_cleanup_failed: "PowerShell 환경 변수 정리 실패",

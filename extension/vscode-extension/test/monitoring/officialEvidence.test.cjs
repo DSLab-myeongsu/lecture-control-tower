@@ -1189,3 +1189,188 @@ test("interpreter, launcher and environment errors survive output truncation in 
     );
   }
 });
+
+for (const { policy, initialIntegration } of [
+  { policy: "Restricted", initialIntegration: undefined },
+  { policy: "RemoteSigned", initialIntegration: {} },
+]) {
+  test(`automatic ${policy} PowerShell recreation publishes subsequent command and output to dashboard snapshots`, async (t) => {
+    const state = setup();
+    const {
+      createPowerShellIntegration,
+      POLICY_VARIABLE,
+    } = require("../../src/capture/powerShellIntegration");
+    const cwd = { ...state.uri("/lab"), fsPath: "C:\\lab" };
+    const terminals = state.vscode.window.terminals;
+    const original = {
+      name: "PowerShell",
+      creationOptions: { cwd },
+      shellIntegration: initialIntegration,
+      dispose() {
+        terminals.splice(terminals.indexOf(this), 1);
+        state.events.close(this);
+        integration.cancelCheck(this);
+      },
+    };
+    terminals.push(original);
+    state.vscode.workspace.getConfiguration = () => ({ get: () => true });
+    let replacement;
+    state.vscode.window.createTerminal = (options) => {
+      assert.equal(options.env[POLICY_VARIABLE], "RemoteSigned");
+      replacement = { name: options.name, creationOptions: options };
+      terminals.push(replacement);
+      state.events.terminalOpen(replacement);
+      integration.checkTerminal(replacement);
+      return replacement;
+    };
+    const collector = state
+      .load("workSnapshots.js")
+      .createWorkSnapshots({ aiAnalysisAllowed: true, liveUpdates: true });
+    const integration = createPowerShellIntegration({
+      vscode: state.vscode,
+      platform: "win32",
+      collection: { replace() {}, delete() {} },
+      existingCheckDelayMs: 5,
+      inspectPolicy: async () => ({
+        shellPath:
+          "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        effectivePolicy: policy,
+        groupPolicy: "Undefined",
+      }),
+    });
+    t.after(async () => {
+      integration.dispose();
+      await collector.dispose();
+    });
+    await collector.initialize();
+    await waitFor(() => collector.pending().length);
+    assert.equal(collector.pending()[0].terminalCoverage, "partial");
+    await collector.acknowledge([collector.pending()[0].id]);
+    integration.sync(true);
+    await waitFor(() => Boolean(replacement));
+    // 셸 통합 객체만 먼저 생성된 단계에서는 원본을 보존한다.
+    replacement.shellIntegration = {};
+    integration.shellIntegrationChanged(replacement);
+    assert.deepEqual(terminals, [original, replacement]);
+    replacement.shellIntegration = { cwd };
+    integration.shellIntegrationChanged(replacement);
+    state.events.shellIntegrationChange({ terminal: replacement });
+    assert.deepEqual(terminals, [replacement]);
+
+    const execution = {
+      cwd,
+      commandLine: { value: "Write-Output 'recreated terminal'" },
+      async *read() {
+        yield "recreated terminal output";
+      },
+    };
+    state.events.start({ terminal: replacement, execution });
+    await new Promise(setImmediate);
+    state.events.end({ terminal: replacement, execution, exitCode: 0 });
+
+    // 데이터 전송 큐에 쌓인 연결 스냅샷을 처리하며 실제 대시보드용 터미널 데이터가 생성되는지 확인한다.
+    let collected;
+    await waitFor(() => {
+      for (const snapshot of collector.pending()) {
+        const record = snapshot.terminalExecutions?.find((item) =>
+          item.output.includes("recreated terminal output"),
+        );
+        if (record) {
+          collected = record;
+          return true;
+        }
+        collector.acknowledge([snapshot.id]);
+      }
+      return false;
+    }, 5000);
+    assert.match(collected.output, /Write-Output/);
+    assert.match(collected.output, /recreated terminal output/);
+    assert.equal(collected.exitCode, 0);
+  });
+}
+
+test("protected or unknown terminal cwd does not suppress an eligible terminal stream", async (t) => {
+  const state = setup();
+  const logs = [];
+  const collector = state.load("officialEvidence.js").createOfficialEvidence({
+    isProtectedUri: (cwd) => cwd.path === "/lab/protected",
+    logger: (level, event, error, details) => logs.push({ event, details }),
+  });
+  t.after(() => collector.dispose());
+  const allowedCwd = state.uri("/lab");
+  const restrictedCwd = state.uri("/lab/protected");
+  const allowed = { name: "PowerShell", shellIntegration: { cwd: allowedCwd } };
+  const restricted = {
+    name: "PowerShell",
+    shellIntegration: { cwd: restrictedCwd },
+  };
+  const unknown = { name: "PowerShell", shellIntegration: {} };
+  state.vscode.window.terminals.push(allowed, restricted, unknown);
+  function execution(cwd, output, mustRead) {
+    return {
+      cwd,
+      commandLine: { value: "Write-Output 'test'" },
+      async *read() {
+        assert.ok(mustRead, "수집 범위 밖의 데이터는 읽지 않아야 함");
+        yield output;
+      },
+    };
+  }
+  for (const [terminal, command] of [
+    [restricted, execution(restrictedCwd, "protected", false)],
+    [unknown, execution(undefined, "unknown", false)],
+    [allowed, execution(allowedCwd, "LCT_TEST", true)],
+  ]) {
+    state.events.start({ terminal, execution: command });
+    await new Promise(setImmediate);
+    state.events.end({ terminal, execution: command, exitCode: 0 });
+  }
+  const records = (await collector.captureDashboardTerminals().complete())
+    .records;
+  assert.equal(records.length, 1);
+  assert.match(records[0].output, /LCT_TEST/);
+  assert.deepEqual(
+    logs
+      .filter(({ event }) => event === "terminal_execution_skipped")
+      .map(({ details }) => details.reason),
+    ["protected_path", "cwd_unavailable"],
+  );
+  assert.equal(collector.terminalCoverage(), "partial");
+});
+
+test("terminal output is queued even when other snapshot evidence collection throws", async (t) => {
+  const state = setup();
+  const collector = state
+    .load("workSnapshots.js")
+    .createWorkSnapshots({ liveUpdates: true });
+  t.after(() => collector.dispose());
+  await collector.initialize();
+  await waitFor(() => collector.pending().length);
+  await collector.acknowledge([collector.pending()[0].id]);
+
+  // 탭 조회 실패가 터미널 전송을 막지 않아야 한다.
+  Object.defineProperty(state.vscode.window.tabGroups, "all", {
+    get() {
+      throw Error("editor tabs unavailable");
+    },
+  });
+  const cwd = state.uri("/lab");
+  const terminal = { name: "PowerShell", shellIntegration: { cwd } };
+  state.vscode.window.terminals.push(terminal);
+  const execution = {
+    cwd,
+    commandLine: { value: 'Write-Output "LCT_TEST"' },
+    async *read() {
+      yield "LCT_TEST";
+    },
+  };
+  state.events.start({ terminal, execution });
+  await new Promise(setImmediate);
+  state.events.end({ terminal, execution, exitCode: 0 });
+  await waitFor(() => collector.pending().length, 5000);
+  const snapshot = collector.pending()[0];
+  assert.equal(snapshot.collectionStatus, "partial");
+  assert.equal(snapshot.trigger, "live_update");
+  assert.match(snapshot.terminalExecutions[0].output, /LCT_TEST/);
+  assert.equal(snapshot.terminalExecutions[0].exitCode, 0);
+});

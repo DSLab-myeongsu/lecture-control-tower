@@ -4,10 +4,14 @@ const { setTimeout: delay } = require("node:timers/promises");
 const {
   POLICY_VARIABLE,
   isPowerShellTerminal,
+  inspectTerminalPolicy,
+  replacementOptions,
   recoveryCommand,
   installedIntegrationScript,
   createPowerShellIntegration,
 } = require("../../src/capture/powerShellIntegration");
+
+const INTEGRATED_CWD = { scheme: "file", fsPath: "C:\\lab", path: "/C:/lab" };
 
 function createHarness({
   platform = "win32",
@@ -67,6 +71,7 @@ function createHarness({
     vscode,
     collection: collectionAvailable ? collection : undefined,
     platform,
+    inspectPolicy: null,
     checkDelayMs: 10,
     logger: (level, event) => logs.push([level, event]),
     canRecover,
@@ -83,7 +88,7 @@ function createHarness({
       name: "PowerShell",
       processPolicy,
       ...(integrated || processPolicy === "RemoteSigned"
-        ? { shellIntegration: {} }
+        ? { shellIntegration: { cwd: INTEGRATED_CWD } }
         : {}),
       dispose() {
         assert.fail("An existing terminal must not be terminated");
@@ -203,7 +208,7 @@ test("missing shell integration is logged once, but closed terminals are ignored
   const existing = harness.createTerminal();
   const closed = harness.createTerminal();
   const integrated = harness.createTerminal();
-  integrated.shellIntegration = {};
+  integrated.shellIntegration = { cwd: INTEGRATED_CWD };
   harness.integration.sync(true);
   harness.removeTerminal(closed);
   await delay(40);
@@ -242,7 +247,7 @@ test("native late shell integration recovery cancels checks and allows monitorin
   assert.deepEqual(harness.logs, [
     ["warn", "powershell_shell_integration_unavailable"],
   ]);
-  existing.shellIntegration = {};
+  existing.shellIntegration = { cwd: INTEGRATED_CWD };
   harness.integration.shellIntegrationChanged(existing);
   assert.deepEqual(harness.logs.at(-1), [
     "info",
@@ -250,7 +255,7 @@ test("native late shell integration recovery cancels checks and allows monitorin
   ]);
   delete existing.shellIntegration;
   harness.integration.shellIntegrationChanged(existing);
-  existing.shellIntegration = {};
+  existing.shellIntegration = { cwd: INTEGRATED_CWD };
   harness.integration.shellIntegrationChanged(existing);
   await delay(30);
   assert.equal(harness.logs.length, 2);
@@ -283,10 +288,10 @@ test("preexisting Restricted terminal and first-terminal environment race receiv
   assert.match(harness.clipboard[0], /shellIntegration\.ps1/);
 
   // 학생이 복구 명령을 실행해 VS Code 셸 통합 이벤트가 발생한 경우의 상태 복구.
-  existing.shellIntegration = {};
+  existing.shellIntegration = { cwd: INTEGRATED_CWD };
   harness.integration.shellIntegrationChanged(existing);
   assert.equal(await harness.integration.copyRecoveryCommand(first), true);
-  first.shellIntegration = {};
+  first.shellIntegration = { cwd: INTEGRATED_CWD };
   harness.integration.shellIntegrationChanged(first);
   assert.equal(await harness.integration.copyRecoveryCommand(first), false);
   assert.equal(
@@ -390,7 +395,9 @@ test("preexisting idle Restricted PowerShell terminal auto-recovers in place wit
         assert.fail("Must not create a new terminal");
       },
       showInformationMessage() {
-        assert.fail("Should not prompt manual copy when auto-recovery succeeds");
+        assert.fail(
+          "Should not prompt manual copy when auto-recovery succeeds",
+        );
       },
     },
   };
@@ -404,7 +411,7 @@ test("preexisting idle Restricted PowerShell terminal auto-recovers in place wit
       sent.push({ text, addNewLine });
       // PowerShell이 shellIntegration.ps1을 로드한 직후 셸 통합 이벤트를 발생시키는 동작을 모의한다.
       queueMicrotask(() => {
-        existing.shellIntegration = {};
+        existing.shellIntegration = { cwd: INTEGRATED_CWD };
         integration.shellIntegrationChanged(existing);
       });
     },
@@ -415,11 +422,13 @@ test("preexisting idle Restricted PowerShell terminal auto-recovers in place wit
     vscode,
     collection,
     platform: "win32",
+    inspectPolicy: null,
     checkDelayMs: 20,
     existingCheckDelayMs: 5,
     verifyDelayMs: 30,
     logger: (level, event) => logs.push([level, event]),
-    findIntegrationScript: () => "C:\\Program Files\\VS Code\\shellIntegration.ps1",
+    findIntegrationScript: () =>
+      "C:\\Program Files\\VS Code\\shellIntegration.ps1",
     isTerminalIdle: async () => true,
   });
 
@@ -467,7 +476,7 @@ test("busy preexisting PowerShell terminal defers auto-recovery until child proc
     sendText(text, addNewLine) {
       sent.push({ text, addNewLine });
       queueMicrotask(() => {
-        existing.shellIntegration = {};
+        existing.shellIntegration = { cwd: INTEGRATED_CWD };
         integration.shellIntegrationChanged(existing);
       });
     },
@@ -478,19 +487,25 @@ test("busy preexisting PowerShell terminal defers auto-recovery until child proc
     vscode,
     collection,
     platform: "win32",
+    inspectPolicy: null,
     checkDelayMs: 10,
     existingCheckDelayMs: 5,
     busyRetryDelayMs: 15,
     maxBusyRetries: 3,
     verifyDelayMs: 30,
     logger: (level, event) => logs.push([level, event]),
-    findIntegrationScript: () => "C:\\Program Files\\VS Code\\shellIntegration.ps1",
+    findIntegrationScript: () =>
+      "C:\\Program Files\\VS Code\\shellIntegration.ps1",
     isTerminalIdle: async () => idle,
   });
 
   integration.sync(true);
   await delay(12);
-  assert.equal(sent.length, 0, "실행 중인 프로그램이 있을 때는 명령을 주입하지 않는다");
+  assert.equal(
+    sent.length,
+    0,
+    "실행 중인 프로그램이 있을 때는 명령을 주입하지 않는다",
+  );
   idle = true;
   await delay(40);
   assert.equal(sent.length, 1);
@@ -538,11 +553,13 @@ test("revoking consent during async idle check cancels auto-recovery and failed 
     vscode,
     collection,
     platform: "win32",
+    inspectPolicy: null,
     checkDelayMs: 10,
     existingCheckDelayMs: 5,
     verifyDelayMs: 15,
     logger: (level, event) => logs.push([level, event]),
-    findIntegrationScript: () => "C:\\Program Files\\VS Code\\shellIntegration.ps1",
+    findIntegrationScript: () =>
+      "C:\\Program Files\\VS Code\\shellIntegration.ps1",
     isTerminalIdle: () =>
       new Promise((resolve) => {
         resolveIdle = resolve;
@@ -554,7 +571,11 @@ test("revoking consent during async idle check cancels auto-recovery and failed 
   integration.sync(false);
   resolveIdle(true);
   await delay(20);
-  assert.equal(sent.length, 0, "동의 철회 후에는 자동 복구 명령을 전송하지 않는다");
+  assert.equal(
+    sent.length,
+    0,
+    "동의 철회 후에는 자동 복구 명령을 전송하지 않는다",
+  );
 
   // 그룹 정책 등으로 자동 복구 후에도 셸 통합이 활성화되지 않으면 수동 복구 안내로 폴백하고 재주입하지 않는다.
   integration.sync(true);
@@ -571,8 +592,412 @@ test("revoking consent during async idle check cancels auto-recovery and failed 
 });
 
 test("recoveryCommand relaxes both Restricted and AllSigned process execution policies safely", () => {
-  const command = recoveryCommand("C:\\Program Files\\VS Code\\shellIntegration.ps1");
+  const command = recoveryCommand(
+    "C:\\Program Files\\VS Code\\shellIntegration.ps1",
+  );
   assert.match(command, /Restricted/);
   assert.match(command, /AllSigned/);
-  assert.match(command, /Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned/);
+  assert.match(
+    command,
+    /Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned/,
+  );
+});
+
+const POWERSHELL_PATH = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+
+test("policy inspection uses the terminal PID and its real PowerShell executable", async () => {
+  const calls = [];
+  const terminal = {
+    processId: Promise.resolve(123),
+    creationOptions: {
+      shellArgs: ["-NoLogo", "-ExecutionPolicy", "Restricted"],
+    },
+  };
+  const policy = await inspectTerminalPolicy(terminal, {
+    environment: { SystemRoot: "C:\\Windows" },
+    async run(executable, args, options) {
+      calls.push({ executable, args, options });
+      return {
+        stdout:
+          calls.length === 1
+            ? POWERSHELL_PATH + "\r\n"
+            : "Restricted\r\nUndefined\r\nUndefined\r\n",
+      };
+    },
+  });
+  assert.match(calls[0].args.at(-1), /Get-Process -Id 123/);
+  assert.equal(calls[1].executable, POWERSHELL_PATH);
+  assert.ok(calls[1].args.includes("Restricted"));
+  assert.deepEqual(policy, {
+    shellPath: POWERSHELL_PATH,
+    effectivePolicy: "Restricted",
+    groupPolicy: "Undefined",
+  });
+  const notPowerShell = await inspectTerminalPolicy(terminal, {
+    async run() {
+      return { stdout: "C:\\Windows\\System32\\cmd.exe" };
+    },
+  });
+  assert.equal(notPowerShell.shellPath, "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(notPowerShell.effectivePolicy, undefined);
+});
+
+test("recreation preserves available launch settings and explicitly overrides process policy only", () => {
+  const options = replacementOptions(
+    {
+      name: "실습",
+      creationOptions: {
+        cwd: "C:\\lab",
+        shellArgs: ["-NoLogo", "-ExecutionPolicy", "Restricted"],
+        env: { Path: "keep", psexecutionpolicypreference: "Restricted" },
+      },
+    },
+    POWERSHELL_PATH,
+  );
+  assert.equal(options.name, "실습");
+  assert.equal(options.shellPath, POWERSHELL_PATH);
+  assert.equal(options.cwd, "C:\\lab");
+  assert.deepEqual(options.shellArgs, [
+    "-NoLogo",
+    "-ExecutionPolicy",
+    "RemoteSigned",
+  ]);
+  assert.deepEqual(options.env, {
+    Path: "keep",
+    [POLICY_VARIABLE]: "RemoteSigned",
+  });
+});
+
+function recreationHarness({
+  inspectPolicy,
+  trusted = true,
+  remoteName,
+  platform = "win32",
+  failCreation = false,
+  isTerminalIdle,
+} = {}) {
+  const terminals = [];
+  const created = [];
+  const notifications = [];
+  const logs = [];
+  const environment = new Map();
+  const vscode = {
+    env: { remoteName },
+    workspace: {
+      isTrusted: trusted,
+      getConfiguration: () => ({ get: () => true }),
+    },
+    window: {
+      terminals,
+      showInformationMessage(...args) {
+        notifications.push(args);
+      },
+      createTerminal(options) {
+        if (failCreation) throw Error("terminal unavailable");
+        const replacement = addTerminal({
+          name: options.name,
+          creationOptions: options,
+          policy: "RemoteSigned",
+        });
+        created.push(replacement);
+        return replacement;
+      },
+    },
+  };
+  const integration = createPowerShellIntegration({
+    vscode,
+    platform,
+    collection: {
+      replace: (key, value) => environment.set(key, value),
+      delete: (key) => environment.delete(key),
+    },
+    existingCheckDelayMs: 2,
+    checkDelayMs: 5,
+    replacementVerifyDelayMs: 50,
+    isTerminalIdle,
+    busyRetryDelayMs: 5,
+    inspectPolicy:
+      inspectPolicy ??
+      (async (terminal) => ({
+        shellPath: terminal.actualShell ?? POWERSHELL_PATH,
+        effectivePolicy: terminal.policy,
+        groupPolicy: terminal.groupPolicy ?? "Undefined",
+      })),
+    findIntegrationScript: () => null,
+    logger: (level, event) => logs.push([level, event]),
+  });
+  function addTerminal(properties = {}) {
+    const terminal = {
+      name: "PowerShell",
+      policy: "Restricted",
+      ...properties,
+      dispose() {
+        terminal.disposed = true;
+        const index = terminals.indexOf(terminal);
+        if (index >= 0) terminals.splice(index, 1);
+        integration.cancelCheck(terminal);
+      },
+      show() {
+        terminal.wasShown = true;
+      },
+      sendText() {
+        assert.fail("재생성 대상에 명령을 주입하면 안 된다");
+      },
+    };
+    terminals.push(terminal);
+    integration.checkTerminal(terminal);
+    return terminal;
+  }
+  function integrate(terminal) {
+    terminal.shellIntegration = { cwd: INTEGRATED_CWD };
+    integration.shellIntegrationChanged(terminal);
+  }
+  return {
+    vscode,
+    created,
+    terminals,
+    notifications,
+    logs,
+    environment,
+    integration,
+    addTerminal,
+    integrate,
+  };
+}
+
+test("only existing Restricted PowerShell terminals are recreated without additional confirmation", async () => {
+  const h = recreationHarness();
+  const first = h.addTerminal({ name: "PowerShell" });
+  const renamed = h.addTerminal({ name: "실습 터미널" });
+  const cmd = h.addTerminal({
+    name: "Command Prompt",
+    actualShell: "C:\\Windows\\System32\\cmd.exe",
+  });
+  const misleading = h.addTerminal({
+    name: "PowerShell",
+    actualShell: "C:\\Windows\\System32\\cmd.exe",
+  });
+  const normal = h.addTerminal({
+    policy: "RemoteSigned",
+    shellIntegration: { cwd: INTEGRATED_CWD },
+  });
+  const integrated = h.addTerminal({
+    shellIntegration: { cwd: INTEGRATED_CWD },
+  });
+  const custom = h.addTerminal({ creationOptions: { pty: {} } });
+  const blocked = h.addTerminal({ groupPolicy: "Restricted" });
+  h.vscode.window.activeTerminal = first;
+  h.integration.sync(true);
+  h.integration.sync(true);
+  const newTerminal = h.addTerminal({
+    policy: "RemoteSigned",
+    shellIntegration: { cwd: INTEGRATED_CWD },
+  });
+  await delay(20);
+  assert.equal(h.created.length, 2);
+  assert.equal(
+    first.disposed,
+    undefined,
+    "새 터미널의 셸 통합 확인 전에는 원본을 종료하지 않는다",
+  );
+  for (const replacement of h.created) {
+    assert.equal(
+      replacement.creationOptions.env[POLICY_VARIABLE],
+      "RemoteSigned",
+    );
+    h.integrate(replacement);
+  }
+  assert.equal(first.disposed, true);
+  assert.equal(renamed.disposed, true);
+  assert.equal(h.created[0].wasShown, true);
+  for (const untouched of [
+    cmd,
+    misleading,
+    normal,
+    integrated,
+    custom,
+    blocked,
+    newTerminal,
+  ])
+    assert.equal(untouched.disposed, undefined);
+  assert.equal(h.notifications.length, 0);
+  assert.equal(
+    h.logs.filter(([, event]) => event === "powershell_terminal_recreated")
+      .length,
+    2,
+  );
+  assert.ok(
+    h.logs.some(([, event]) => event === "powershell_group_policy_restricted"),
+  );
+  h.integration.sync(true);
+  await delay(20);
+  assert.equal(h.created.length, 2);
+  h.integration.dispose();
+});
+
+test("failed replacement startup preserves the original and never loops", async () => {
+  const h = recreationHarness();
+  const original = h.addTerminal();
+  h.integration.sync(true);
+  await delay(90);
+  assert.equal(h.created.length, 1);
+  assert.equal(h.created[0].disposed, true);
+  assert.equal(original.disposed, undefined);
+  assert.ok(
+    h.logs.some(
+      ([, event]) => event === "powershell_terminal_recreation_unverified",
+    ),
+  );
+  h.integration.checkTerminal(original, { existing: true });
+  await delay(15);
+  assert.equal(h.created.length, 1);
+  h.integration.dispose();
+});
+
+test("creation API failure and disconnect during pending checks preserve original terminal", async () => {
+  const failed = recreationHarness({ failCreation: true });
+  const original = failed.addTerminal();
+  failed.integration.sync(true);
+  await delay(20);
+  assert.equal(original.disposed, undefined);
+  assert.ok(
+    failed.logs.some(
+      ([, event]) => event === "powershell_terminal_recreation_failed",
+    ),
+  );
+  failed.integration.dispose();
+
+  let resolvePolicy;
+  const pending = recreationHarness({
+    inspectPolicy: () =>
+      new Promise((resolve) => {
+        resolvePolicy = resolve;
+      }),
+  });
+  const pendingOriginal = pending.addTerminal();
+  pending.integration.sync(true);
+  await delay(10);
+  pending.integration.sync(false);
+  resolvePolicy({
+    shellPath: POWERSHELL_PATH,
+    effectivePolicy: "Restricted",
+    groupPolicy: "Undefined",
+  });
+  await delay(10);
+  assert.equal(pending.created.length, 0);
+  assert.equal(pendingOriginal.disposed, undefined);
+  assert.equal(pending.environment.has(POLICY_VARIABLE), false);
+  pending.integration.dispose();
+
+  const unverified = recreationHarness();
+  const unverifiedOriginal = unverified.addTerminal();
+  unverified.integration.sync(true);
+  await delay(15);
+  assert.equal(unverified.created.length, 1);
+  unverified.integration.sync(false);
+  assert.equal(unverifiedOriginal.disposed, undefined);
+  assert.equal(unverified.created[0].disposed, true);
+});
+
+test("non-Windows, remote and untrusted workspaces do not recreate terminals", async () => {
+  for (const options of [
+    { platform: "linux" },
+    { remoteName: "ssh-remote" },
+    { trusted: false },
+  ]) {
+    const h = recreationHarness(options);
+    const original = h.addTerminal();
+    h.integration.sync(true);
+    await delay(15);
+    assert.equal(h.created.length, 0);
+    assert.equal(original.disposed, undefined);
+    h.integration.dispose();
+  }
+});
+
+test("existing shell integration without cwd is recovered even if policy probe reports RemoteSigned", async (t) => {
+  const harness = recreationHarness();
+  t.after(() => harness.integration.dispose());
+  const incomplete = harness.addTerminal({
+    shellIntegration: {},
+    policy: "RemoteSigned",
+  });
+  const restricted = harness.addTerminal({
+    shellIntegration: {},
+    policy: "Restricted",
+  });
+  const working = harness.addTerminal({
+    shellIntegration: { cwd: INTEGRATED_CWD },
+  });
+  const organizationManaged = harness.addTerminal({
+    shellIntegration: {},
+    groupPolicy: "Restricted",
+  });
+  harness.integration.sync(true);
+  await delay(20);
+  assert.equal(harness.created.length, 2);
+  for (const replacement of harness.created) {
+    replacement.shellIntegration = {};
+    harness.integration.shellIntegrationChanged(replacement);
+  }
+  assert.equal(incomplete.disposed, undefined);
+  assert.equal(restricted.disposed, undefined);
+  for (const replacement of harness.created) {
+    // 별도 상태 변경 이벤트 없이 CWD가 뒤늦게 보고되는 경우도 검증한다.
+    replacement.shellIntegration.cwd = INTEGRATED_CWD;
+  }
+  await delay(60);
+  assert.equal(incomplete.disposed, true);
+  assert.equal(restricted.disposed, true);
+  assert.equal(working.disposed, undefined);
+  assert.equal(organizationManaged.disposed, undefined);
+  assert.equal(harness.created.length, 2);
+});
+
+test("observed execution cwd preserves an existing working shell with temporarily missing integration cwd", async (t) => {
+  const harness = recreationHarness();
+  t.after(() => harness.integration.dispose());
+  const original = harness.addTerminal({ shellIntegration: {} });
+  harness.integration.sync(true);
+  harness.integration.shellExecutionStarted({
+    terminal: original,
+    execution: { cwd: INTEGRATED_CWD },
+  });
+  await delay(20);
+  assert.equal(harness.created.length, 0);
+  assert.equal(original.disposed, undefined);
+});
+
+test("incomplete replacement preserves previous terminal when cwd never arrives", async (t) => {
+  const harness = recreationHarness();
+  t.after(() => harness.integration.dispose());
+  const original = harness.addTerminal({ shellIntegration: {} });
+  harness.integration.sync(true);
+  await delay(15);
+  assert.equal(harness.created.length, 1);
+  const replacement = harness.created[0];
+  replacement.shellIntegration = {};
+  harness.integration.shellIntegrationChanged(replacement);
+  await delay(60);
+  assert.equal(original.disposed, undefined);
+  assert.equal(replacement.disposed, true);
+});
+
+test("busy incomplete existing terminal waits before starting automatic recreation", async (t) => {
+  let idle = false;
+  const harness = recreationHarness({ isTerminalIdle: async () => idle });
+  t.after(() => harness.integration.dispose());
+  const original = harness.addTerminal({
+    shellIntegration: {},
+    policy: "RemoteSigned",
+  });
+  harness.integration.sync(true);
+  await delay(15);
+  assert.equal(harness.created.length, 0);
+  assert.equal(original.disposed, undefined);
+  idle = true;
+  await delay(20);
+  assert.equal(harness.created.length, 1);
+  harness.integrate(harness.created[0]);
+  assert.equal(original.disposed, true);
 });

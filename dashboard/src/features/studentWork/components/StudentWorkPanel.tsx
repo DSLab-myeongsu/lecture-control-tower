@@ -78,6 +78,7 @@ import type {
 import {
   cleanTerminalOutput,
   formatTerminalExecution,
+  getTerminalView,
 } from "../utils/terminalOutput";
 
 import {
@@ -1146,28 +1147,19 @@ const ProblemsPanel = memo(function ProblemsPanel({
 
 const TerminalPanel = memo(function TerminalPanel({
   records,
-  initialSelection,
+  terminalCount,
   coverage,
 }: {
   coverage: WorkSnapshot["terminalCoverage"];
   records: WorkSnapshot["terminalExecutions"];
-  initialSelection: string;
+  terminalCount: number;
 }) {
-  const executions = (records ?? [])
-    .map((record) => ({
-      ...record,
-      ...(record.transcript
-        ? { commandLine: "", output: cleanTerminalOutput(record.output) }
-        : formatTerminalExecution(record)),
-    }))
-    .sort((first, second) => Date.parse(first.at) - Date.parse(second.at));
-  const [selectedTerminal, setSelectedTerminal] = useState(initialSelection);
-  const visibleExecutions = executions.some((record) => record.transcript)
-    ? [
-        executions.find((record) => record.executionId === selectedTerminal) ??
-          executions[executions.length - 1],
-      ].filter(Boolean)
-    : executions;
+  const executions = (records ?? []).map((record) => ({
+    ...record,
+    ...(record.transcript
+      ? { commandLine: "", output: cleanTerminalOutput(record.output) }
+      : formatTerminalExecution(record)),
+  }));
   return (
     <section className="lct-work-card lct-work-terminal">
       <div className="lct-work-card-heading">
@@ -1175,27 +1167,13 @@ const TerminalPanel = memo(function TerminalPanel({
           <Terminal size={17} /> Terminal
         </h4>
         <span>
-          터미널 {executions.length}개
+          터미널 {terminalCount}개
           {coverage === "partial" ? " · 일부 수집 제한" : ""}
         </span>
       </div>
       <div className="lct-work-output" tabIndex={0} aria-label="터미널 출력">
-        {executions.length > 1 &&
-          executions.some((record) => record.transcript) && (
-            <select
-              aria-label="터미널 선택"
-              value={visibleExecutions[0]?.executionId ?? ""}
-              onChange={(event) => setSelectedTerminal(event.target.value)}
-            >
-              {executions.map((record) => (
-                <option key={record.executionId} value={record.executionId}>
-                  {record.shellName || "Terminal"}
-                </option>
-              ))}
-            </select>
-          )}
-        {visibleExecutions.length ? (
-          visibleExecutions.map(({ executionId, commandLine, output }) => (
+        {executions.length ? (
+          executions.map(({ executionId, commandLine, output }) => (
             <div className="lct-work-execution" key={executionId}>
               {commandLine && (
                 <pre className="lct-work-command">{commandLine}</pre>
@@ -1311,6 +1289,7 @@ export default function StudentWorkPanel({
           items: Pick<WorkSnapshot, "id" | "capturedAt" | "trigger">[];
           sessionId: string | null;
           syncCursor: number;
+          syncOffset?: number;
           syncStartCursor?: number;
           liveWorkspace?: { revision: number; snapshotId: string | null };
           aiConfigured?: boolean;
@@ -1331,6 +1310,9 @@ export default function StudentWorkPanel({
         if (
           observedSession.current !== data.sessionId ||
           observedWorkspaceRevision.current !== data.liveWorkspace?.revision ||
+          // 서버의 보관 범위를 벗어난 커서는 현재 범위에서 다시 초기화한다.
+          (observedSyncCursor.current !== null &&
+            observedSyncCursor.current < (data.syncOffset ?? 0)) ||
           !firstLiveItem
         ) {
           observedSession.current = data.sessionId;
@@ -1453,6 +1435,10 @@ export default function StudentWorkPanel({
                 signal: dashboardReadSignal(controller.signal, 90000),
               },
             );
+            if (syncResponse.status === 409) {
+              observedSyncCursor.current = null;
+              snapshotEtag = null;
+            }
             if (!syncResponse.ok)
               throw Error(
                 `작업 변경 이력 조회 실패 (HTTP ${syncResponse.status})`,
@@ -2042,10 +2028,14 @@ function SnapshotView({
     },
     [],
   );
-  const [initialTerminalSelection] = useState(() =>
+  const [selectedTerminal, setSelectedTerminal] = useState(() =>
     snapshot.trigger === "terminal_error"
       ? (snapshot.terminalExecutions?.[0]?.executionId ?? "")
       : "",
+  );
+  const terminalView = useMemo(
+    () => getTerminalView(snapshot.terminalExecutions, selectedTerminal),
+    [snapshot.terminalExecutions, selectedTerminal],
   );
   const [panel, setPanel] = useState<"problems" | "terminal">("problems");
   const [panelHeight, setPanelHeight] = useState(220);
@@ -2206,6 +2196,37 @@ function SnapshotView({
                 </span>
               )}
             </button>
+            {panel === "terminal" && terminalView.options.length > 0 && (
+              <div className="lct-terminal-picker">
+                <Terminal
+                  className="lct-terminal-picker-icon"
+                  size={15}
+                  aria-hidden="true"
+                />
+                <select
+                  className="lct-terminal-select"
+                  aria-label="터미널 선택"
+                  value={terminalView.selectedId}
+                  onChange={(event) => setSelectedTerminal(event.target.value)}
+                  title={
+                    terminalView.options.find(
+                      (option) => option.id === terminalView.selectedId,
+                    )?.label
+                  }
+                >
+                  {terminalView.options.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="lct-terminal-picker-chevron"
+                  size={14}
+                  aria-hidden="true"
+                />
+              </div>
+            )}
           </div>
           <div hidden={panel !== "problems"}>
             <ProblemsPanel
@@ -2216,13 +2237,13 @@ function SnapshotView({
           </div>
           <div hidden={panel !== "terminal"}>
             <TerminalPanel
-              records={snapshot.terminalExecutions}
+              records={terminalView.visibleRecords}
+              terminalCount={terminalView.count}
               coverage={
                 liveScope
                   ? (liveTerminalCoverage ?? snapshot.terminalCoverage)
                   : snapshot.terminalCoverage
               }
-              initialSelection={initialTerminalSelection}
             />
           </div>
         </div>
