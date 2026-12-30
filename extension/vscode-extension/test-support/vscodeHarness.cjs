@@ -93,6 +93,8 @@ function setup() {
       terminals: [],
       onDidStartTerminalShellExecution: event("start"),
       onDidEndTerminalShellExecution: event("end"),
+      onDidOpenTerminal: event("terminalOpen"),
+      onDidChangeTerminalShellIntegration: event("shellIntegrationChange"),
       onDidCloseTerminal: event("close"),
     },
     tasks: { taskExecutions: [], onDidEndTaskProcess: event("taskEnd") },

@@ -115,6 +115,9 @@ test("unified revision, aisle validation, collision validation and connection pr
   assert.equal(store.seatIdFor(1), "seat-1");
   assert.equal(store.numberFor("seat-2"), 3);
   assert.equal(store.numberFor("seat-3"), 2);
+  assert.equal(store.seatIdFor(2), "seat-3");
+  assert.equal(store.seatIdFor(3), "seat-2");
+  assert.equal(store.seatIdFor(1, "online"), "online-1");
   assert.equal(store.update(original).status, 409);
   const current = store.snapshot();
   assert.equal(

@@ -46,6 +46,7 @@ _ASYNC_FLUSH_INTERVAL_SECONDS = 0.15
 _ASYNC_BATCH_SIZE = 64
 _MAX_BUFFERED_FILE_ENTRIES = 2048
 _FILE_QUEUE_LOCK = threading.Lock()
+_FILE_DRAIN_LOCK = threading.Lock()
 _FILE_REPEAT_LOCK = threading.Lock()
 _win32_vt_cache: dict[int, bool] = {}
 _FILE_QUEUE_EVENT = threading.Event()
@@ -55,6 +56,12 @@ _flush_thread: threading.Thread | None = None
 
 
 def _drain_file_queue() -> None:
+    # 종료 시 호출한 flush도 이전 배치가 디스크에 기록될 때까지 기다린다.
+    with _FILE_DRAIN_LOCK:
+        _write_pending_file_queue()
+
+
+def _write_pending_file_queue() -> None:
     global _file_dropped_count
     with _FILE_QUEUE_LOCK:
         if not _file_queue and _file_dropped_count == 0:
@@ -248,7 +255,7 @@ def _write_file_records(log_file: str, entries: list[dict[str, str]]) -> None:
                 _file_write_warned = True
                 try:
                     print(
-                        f"[Report] 파일 로그 기록 실패 ({log_path}): {_redact_secrets(str(error))}",
+                        f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  ERROR  {'Report':<12}  파일 로그 기록 실패 ({log_path}): {_redact_secrets(str(error))}",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -260,10 +267,14 @@ def use_color(stream) -> bool:
     setting = os.environ.get("LOG_COLOR", "").strip().lower()
     if setting == "never" or "NO_COLOR" in os.environ:
         return False
-    if setting != "always" and (
-        not stream.isatty() or os.environ.get("CI") or os.environ.get("TERM") == "dumb"
-    ):
-        return False
+    # 종료 파이프로 중계되는 출력은 부모 콘솔의 색상 지원 여부를 사용한다.
+    relay_key = "LCT_RELAY_STDERR_COLOR" if stream is sys.stderr else "LCT_RELAY_STDOUT_COLOR"
+    relay_color = os.environ.get(relay_key)
+    if setting != "always":
+        if os.environ.get("CI") or os.environ.get("TERM") == "dumb":
+            return False
+        if not stream.isatty():
+            return relay_color == "1"
     if sys.platform == "win32" and stream.isatty():
         # Windows 콘솔에서는 VT 처리가 가능한 경우에만 ANSI 색상을 사용하고 스트림별로 1회만 조회·설정한다.
         fd = stream.fileno()

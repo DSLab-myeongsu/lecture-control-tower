@@ -451,11 +451,39 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
   }
 
   let linkFlush;
+  let linkRetryTimer = null;
+  let closed = false;
   const linkBackoff = new Map();
   const LINK_BACKOFF_STEPS_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
+  function clearLinkRetry() {
+    if (linkRetryTimer) {
+      clearTimeout(linkRetryTimer);
+      linkRetryTimer = null;
+    }
+  }
+  function scheduleLinkRetry(writeLink, onError) {
+    if (closed || pendingLinkRuns.size === 0 || linkRetryTimer) return;
+    const now = Date.now();
+    let earliestAt = Infinity;
+    for (const wait of linkBackoff.values()) {
+      if (wait.nextAt < earliestAt) earliestAt = wait.nextAt;
+    }
+    const delayMs = Number.isFinite(earliestAt)
+      ? Math.max(250, earliestAt - now)
+      : LINK_BACKOFF_STEPS_MS[0];
+    linkRetryTimer = setTimeout(() => {
+      linkRetryTimer = null;
+      void flushLinks(writeLink, onError);
+    }, delayMs);
+    linkRetryTimer.unref?.();
+  }
   function flushLinks(writeLink, onError = () => {}) {
-    if (pendingLinkRuns.size === 0) return Promise.resolve();
+    if (pendingLinkRuns.size === 0) {
+      clearLinkRetry();
+      return Promise.resolve();
+    }
     if (linkFlush) return linkFlush;
+    clearLinkRetry();
     linkFlush = Promise.resolve()
       .then(async () => {
         const now = Date.now();
@@ -522,6 +550,8 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
       .catch(onError)
       .finally(() => {
         linkFlush = null;
+        if (!closed && pendingLinkRuns.size > 0)
+          scheduleLinkRetry(writeLink, onError);
       });
     return linkFlush;
   }
@@ -604,5 +634,9 @@ export function createHelpRequestStore(filePath, run, scope = {}) {
     snapshot,
     listRuns,
     flushLinks,
+    close() {
+      closed = true;
+      clearLinkRetry();
+    },
   };
 }

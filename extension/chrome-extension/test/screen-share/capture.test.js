@@ -50,3 +50,34 @@ test("an inactive floating tab is never captured", async () => {
     /활성화된 Chrome 탭/,
   );
 });
+
+test("automatic help capture excludes privileged browser pages", async () => {
+  const chromeApi = {
+    tabs: {
+      query: async () => [{ id: 12, url: "chrome://settings/" }],
+      captureVisibleTab: async () => assert.fail("privileged page"),
+    },
+  };
+  await assert.rejects(
+    captureActiveTab({ tab: { id: 12, windowId: 7 } }, chromeApi, {
+      webOnly: true,
+    }),
+    /일반 웹페이지/,
+  );
+});
+
+test("automatic capture discards images if the active tab navigates", async () => {
+  let queries = 0;
+  const chromeApi = {
+    tabs: {
+      query: async () => [{ id: 12, url: "https://example.com/" + ++queries }],
+      captureVisibleTab: async () => "data:image/jpeg;base64,/9j/2Q==",
+    },
+  };
+  await assert.rejects(
+    captureActiveTab({ tab: { id: 12, windowId: 7 } }, chromeApi, {
+      webOnly: true,
+    }),
+    /활성 탭이 변경/,
+  );
+});

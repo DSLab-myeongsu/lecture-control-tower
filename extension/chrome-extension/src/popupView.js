@@ -25,19 +25,20 @@ export function renderSurveyConsents(
   document,
   editorConsent,
   helpCaptureConsent,
+  online = false,
 ) {
   const consentItems = [
     ["survey-share-consent", editorConsent?.workSharingAllowed === true],
     ["survey-ai-consent", editorConsent?.aiAnalysisAllowed === true],
-    ["survey-capture-consent", helpCaptureConsent === true],
+    ["survey-capture-consent", online === true || helpCaptureConsent === true],
   ];
-  for (const [id, accepted] of consentItems) {
+  for (const [id, hidden] of consentItems) {
     const checkbox = document.getElementById(id);
-    checkbox.closest("label").hidden = accepted;
-    if (accepted) checkbox.checked = false;
+    checkbox.closest("label").hidden = hidden;
+    if (hidden) checkbox.checked = false;
   }
   document.getElementById("survey-consents").hidden = consentItems.every(
-    ([, accepted]) => accepted,
+    ([, hidden]) => hidden,
   );
 }
 
@@ -147,5 +148,94 @@ export function createPopupScrollReset(window) {
     window.requestAnimationFrame(() => {
       window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     });
+  };
+}
+
+// 비동기 작업 진행 중 버튼의 로딩 표시와 중복 클릭 방지를 일관되게 관리한다.
+export function createButtonLoadingManager() {
+  const active = new WeakSet();
+  return {
+    isLoading(button) {
+      return Boolean(button && active.has(button));
+    },
+    async run(button, task) {
+      if (!button) return await task();
+      if (active.has(button)) return undefined;
+      active.add(button);
+      button.disabled = true;
+      setAttribute(button, "data-loading", "true");
+      setAttribute(button, "aria-busy", "true");
+      try {
+        return await task();
+      } finally {
+        active.delete(button);
+        setAttribute(button, "data-loading", "false");
+        setAttribute(button, "aria-busy", "false");
+        button.disabled = false;
+      }
+    },
+  };
+}
+
+// 사용자 클릭의 권한 요청 흐름을 유지하며 응답이 올 때까지만 안내한다.
+export async function requestCapturePermission(
+  permissions,
+  notice,
+  onVisibilityChange,
+) {
+  if (notice) notice.hidden = false;
+  onVisibilityChange?.(true);
+  try {
+    return await permissions.request({ origins: ["<all_urls>"] });
+  } finally {
+    if (notice) notice.hidden = true;
+    onVisibilityChange?.(false);
+  }
+}
+
+// 서버의 active 상태를 우선하여 선택 안내와 시작 버튼을 즉시 숨긴다.
+export function screenShareView(state, selectionOpen = false) {
+  const active = state === "active";
+  const accepted = state === "accepted";
+  const preparing = accepted && selectionOpen;
+  return {
+    showStart: !active,
+    showCancel: active || accepted,
+    preparing,
+    startText:
+      state === "student_pending"
+        ? "화면 공유 요청 취소"
+        : preparing
+          ? "화면 공유 연결 준비 중"
+          : accepted
+            ? "화면 선택 및 공유 시작"
+            : "실시간 화면 공유 요청",
+    status:
+      state === "student_pending"
+        ? "조교의 수락을 기다리는 중입니다."
+        : preparing
+          ? "공유 탭에서 화면을 선택하고 공유를 시작하세요."
+          : accepted
+            ? "조교가 요청을 수락했습니다. 화면을 선택하세요."
+            : state === "declined"
+              ? "화면 공유 요청이 거절되었습니다."
+              : "",
+  };
+}
+
+// 상태 갱신 중 수신한 알림을 하나로 합쳐 현재 작업이 끝나는 즉시 처리한다.
+export function createDeferredRefresh(isBusy, refresh) {
+  let pending = false;
+  function flush() {
+    if (!pending || isBusy()) return;
+    pending = false;
+    refresh();
+  }
+  return {
+    request() {
+      pending = true;
+      flush();
+    },
+    flush,
   };
 }

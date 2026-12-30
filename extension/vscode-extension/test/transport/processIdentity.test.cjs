@@ -12,6 +12,7 @@ const {
   ancestorIdentities,
   processIdentity,
   readProcessTable,
+  isProcessIdle,
   isServerWindow,
 } = require("../../src/network/processIdentity");
 const {
@@ -220,4 +221,37 @@ test("managed launcher cleans the current watcher run only when its process iden
     }),
     null,
   );
+});
+
+test("isProcessIdle detects idle shells, active child processes, PID reuse, and missing entries safely", () => {
+  const table = new Map([
+    [100, { pid: 100, ppid: 50, startedAt: "1000", birth: "win32:1000" }],
+    [200, { pid: 200, ppid: 50, startedAt: "1000", birth: "win32:1000" }],
+    [201, { pid: 201, ppid: 200, startedAt: "2000", birth: "win32:2000" }],
+    // PID 재사용으로 부모보다 먼저 시작된 과거 프로세스는 자식으로 취급하지 않는다.
+    [300, { pid: 300, ppid: 50, startedAt: "5000", birth: "win32:5000" }],
+    [301, { pid: 301, ppid: 300, startedAt: "4000", birth: "win32:4000" }],
+  ]);
+  assert.equal(isProcessIdle(100, table), true);
+  assert.equal(isProcessIdle(200, table), false);
+  assert.equal(isProcessIdle(300, table), true);
+  assert.equal(isProcessIdle(999, table), false);
+  assert.equal(isProcessIdle(100, new Map()), false);
+});
+
+test("isProcessIdle ignores Windows console host helpers while still detecting real child processes", () => {
+  const entries = parseWindowsProcesses(
+    [
+      "100,50,638973940000000000,powershell.exe",
+      "101,100,638973940000000100,conhost.exe",
+      "102,100,638973940000000200,OpenConsole.exe",
+      "200,50,638973940000000000,pwsh.exe",
+      "201,200,638973940000000100,conhost.exe",
+      "202,200,638973940000000300,python.exe",
+    ].join("\r\n"),
+  );
+  const processTable = new Map(entries.map((item) => [item.pid, item]));
+  assert.equal(processTable.get(101).name, "conhost.exe");
+  assert.equal(isProcessIdle(100, processTable), true);
+  assert.equal(isProcessIdle(200, processTable), false);
 });

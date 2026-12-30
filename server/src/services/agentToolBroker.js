@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import contract from "./vscodeTools.cjs";
 const { validateCall, validateDashboardSourceCall } = contract;
 
-// 수강생별 최대 4개 조회와 재전송 확인용 응답 ID를 관리한다.
+// 분석·일반 조회 4개와 진단 이력 전용 조회 2개를 독립적으로 제한한다.
 export function createAgentToolBroker({
   timeoutMs = 30000,
   now = Date.now,
@@ -38,19 +38,34 @@ export function createAgentToolBroker({
       name,
       args,
       canSend,
-      { signal, remainingMs = timeoutMs, purpose = "analysis" } = {},
+      { signal, remainingMs = timeoutMs, purpose = "analysis", captureId } = {},
     ) {
       if (
         signal?.aborted ||
         !canSend() ||
         !(
           validateCall(name, args) ||
-          (purpose === "dashboard" && validateDashboardSourceCall(name, args))
+          (purpose === "diagnosis" &&
+            name === "find_workspace_files" &&
+            Number.isSafeInteger(args?.offset) &&
+            args.offset >= 0 &&
+            validateCall(name, { ...args, offset: 0 })) ||
+          (["dashboard", "diagnosis"].includes(purpose) &&
+            validateDashboardSourceCall(name, args))
         ) ||
-        current(student).length >= 4 ||
         remainingMs <= 0
       )
         return Promise.reject(Error("Tool unavailable"));
+      if (
+        current(student).filter(
+          (job) => (job.purpose === "diagnosis") === (purpose === "diagnosis"),
+        ).length >= (purpose === "diagnosis" ? 2 : 4)
+      )
+        return Promise.reject(
+          Object.assign(Error("Tool unavailable"), {
+            code: "TOOL_CAPACITY_BUSY",
+          }),
+        );
       return new Promise((resolve, reject) => {
         const duration = Math.min(timeoutMs, remainingMs);
         const job = {
@@ -58,6 +73,7 @@ export function createAgentToolBroker({
           name,
           args,
           purpose,
+          captureId,
           resolve,
           reject,
           canSend,
@@ -91,7 +107,8 @@ export function createAgentToolBroker({
         id: job.id,
         name: job.name,
         args: job.args,
-        ...(job.purpose === "dashboard" ? { purpose: job.purpose } : {}),
+        ...(job.purpose !== "analysis" ? { purpose: job.purpose } : {}),
+        ...(job.purpose === "diagnosis" ? { captureId: job.captureId } : {}),
         remainingMs: Math.max(0, job.deadline - now()),
       }));
     },

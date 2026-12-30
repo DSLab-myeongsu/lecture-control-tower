@@ -952,3 +952,240 @@ test("server and extension terminal evidence agree on error locations and bounde
     extension.compactTerminalOutput(transcript, 750),
   );
 });
+
+test("new and replacement integrated PowerShell terminals collect real shell event streams", async () => {
+  const state = setup();
+  const {
+    createPowerShellIntegration,
+    POLICY_VARIABLE,
+  } = require("../../src/capture/powerShellIntegration");
+  const environment = new Map();
+  state.vscode.workspace.getConfiguration = () => ({ get: () => true });
+  const integration = createPowerShellIntegration({
+    vscode: state.vscode,
+    platform: "win32",
+    collection: {
+      replace: (key, value) => environment.set(key, value),
+      delete: (key) => environment.delete(key),
+    },
+  });
+  const collector = state.load("officialEvidence.js").createOfficialEvidence();
+  integration.sync(true);
+
+  for (const output of [
+    "first PowerShell output",
+    "replacement PowerShell output",
+  ]) {
+    assert.equal(environment.get(POLICY_VARIABLE), "RemoteSigned");
+    const terminal = {
+      name: "PowerShell",
+      shellIntegration: { cwd: state.uri("/lab") },
+    };
+    state.vscode.window.terminals.push(terminal);
+    integration.checkTerminal(terminal);
+    const execution = {
+      cwd: terminal.shellIntegration.cwd,
+      commandLine: { value: "Write-Output 'test'" },
+      async *read() {
+        yield output;
+      },
+    };
+    state.events.start({ terminal, execution });
+    await new Promise(setImmediate);
+    state.events.end({ terminal, execution, exitCode: 0 });
+    const records = (
+      await collector.invoke("get_terminal_execution", {}, undefined, {
+        dashboard: true,
+      })
+    ).records;
+    assert.ok(records.some((record) => record.output.includes(output)));
+    state.vscode.window.terminals.splice(
+      state.vscode.window.terminals.indexOf(terminal),
+      1,
+    );
+    state.events.close(terminal);
+    integration.cancelCheck(terminal);
+  }
+  integration.dispose();
+  collector.dispose();
+  assert.equal(environment.has(POLICY_VARIABLE), false);
+});
+
+test("preexisting integrated terminals are available; new and recovered terminals update status", async () => {
+  const state = setup();
+  const cwd = state.uri("/lab");
+  const existingTerminal = { name: "PowerShell", shellIntegration: { cwd } };
+  state.vscode.window.terminals.push(existingTerminal);
+  let changes = 0;
+  const collector = state.load("officialEvidence.js").createOfficialEvidence({
+    onRuntimeStatusChange: () => changes++,
+  });
+  assert.equal(collector.terminalCoverage(), "integrated");
+
+  const newTerminal = { name: "PowerShell" };
+  state.vscode.window.terminals.push(newTerminal);
+  state.events.terminalOpen(newTerminal);
+  assert.equal(collector.terminalCoverage(), "unknown");
+  newTerminal.shellIntegration = { cwd };
+  state.events.shellIntegrationChange({ terminal: newTerminal });
+  assert.equal(collector.terminalCoverage(), "integrated");
+
+  const failed = {
+    cwd,
+    commandLine: { value: "echo test" },
+    async *read() {
+      throw Error("stream unavailable");
+    },
+  };
+  state.events.start({ terminal: existingTerminal, execution: failed });
+  await new Promise(setImmediate);
+  assert.equal(collector.terminalCoverage(), "partial");
+
+  const recovered = {
+    cwd,
+    commandLine: { value: "echo recovery" },
+    async *read() {
+      yield "recovered";
+    },
+  };
+  state.events.start({ terminal: existingTerminal, execution: recovered });
+  await new Promise(setImmediate);
+  state.events.end({
+    terminal: existingTerminal,
+    execution: recovered,
+    exitCode: 0,
+  });
+  assert.equal(collector.terminalCoverage(), "integrated");
+  assert.ok(changes >= 4);
+
+  state.vscode.window.terminals.splice(0, 2);
+  state.events.close(existingTerminal);
+  state.events.close(newTerminal);
+  assert.equal(collector.terminalCoverage(), "none");
+  collector.dispose();
+});
+
+test("existing and first restricted PowerShell recover in place and collect subsequent commands", async () => {
+  const state = setup();
+  const {
+    createPowerShellIntegration,
+  } = require("../../src/capture/powerShellIntegration");
+  const cwd = state.uri("/lab");
+  const existing = { name: "PowerShell" };
+  const first = { name: "PowerShell" };
+  state.vscode.window.terminals.push(existing);
+  state.vscode.workspace.getConfiguration = () => ({ get: () => true });
+  state.vscode.env.clipboard = { writeText: async () => {} };
+  const integration = createPowerShellIntegration({
+    vscode: state.vscode,
+    platform: "win32",
+    collection: { replace() {}, delete() {} },
+    findIntegrationScript: () => "C:\\VS Code\\shellIntegration.ps1",
+  });
+  const collector = state.load("officialEvidence.js").createOfficialEvidence();
+  integration.sync(true);
+  state.vscode.window.terminals.push(first);
+  state.events.terminalOpen(first);
+  integration.checkTerminal(first);
+  assert.equal(collector.terminalCoverage(), "partial");
+  for (const [terminal, output] of [
+    [existing, "existing output"],
+    [first, "first terminal output"],
+  ]) {
+    assert.equal(await integration.copyRecoveryCommand(terminal), true);
+    terminal.shellIntegration = { cwd };
+    integration.shellIntegrationChanged(terminal);
+    state.events.shellIntegrationChange({ terminal });
+    const execution = {
+      cwd,
+      commandLine: { value: "Write-Output 'test'" },
+      async *read() {
+        yield output;
+      },
+    };
+    state.events.start({ terminal, execution });
+    await new Promise(setImmediate);
+    state.events.end({ terminal, execution, exitCode: 0 });
+    const records = (
+      await collector.invoke("get_terminal_execution", {}, undefined, {
+        dashboard: true,
+      })
+    ).records;
+    assert.ok(records.some((record) => record.output.includes(output)));
+  }
+  assert.equal(collector.terminalCoverage(), "integrated");
+  integration.dispose();
+  collector.dispose();
+});
+
+test("first shell execution received before work collector initialization is present in initial snapshot", async () => {
+  const state = setup();
+  const collector = state.load("workSnapshots.js").createWorkSnapshots();
+  const cwd = state.uri("/lab");
+  const terminal = { name: "PowerShell", shellIntegration: { cwd } };
+  state.vscode.window.terminals.push(terminal);
+  state.events.terminalOpen(terminal);
+  const execution = {
+    cwd,
+    commandLine: { value: "Write-Output 'first'" },
+    async *read() {
+      yield "first command output";
+    },
+  };
+  state.events.start({ terminal, execution });
+  await new Promise(setImmediate);
+  state.events.end({ terminal, execution, exitCode: 0 });
+  // 대기열 시작이 끝난 뒤 수집기를 초기화해도 최초 명령을 보존한다.
+  await collector.initialize();
+  await waitFor(() => collector.pending().length);
+  const snapshot = collector.pending()[0];
+  assert.ok(
+    snapshot.terminalExecutions.some((record) =>
+      record.output.includes("first command output"),
+    ),
+  );
+  await collector.dispose();
+});
+
+test("interpreter, launcher and environment errors survive output truncation in both packages", () => {
+  const server = require("../../../../server/src/services/terminalEvidence.cjs");
+  const extension = require("../../src/capture/terminalEvidence.cjs");
+  const errors = [
+    "Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases.",
+    "No installed Python found!",
+    "No suitable Python runtime found",
+    "No Python at 'C:\\Python311\\python.exe'",
+    'Fatal error in launcher: Unable to create process using "python.exe script.py"',
+    "/usr/bin/env: 'python': No such file or directory",
+    "python: command not found",
+    "The system cannot find the path specified.",
+    "JAVA_HOME is set to an invalid directory: C:\\Java",
+  ];
+  for (const implementation of [server, extension]) {
+    for (const message of errors) {
+      const output = [
+        ...Array.from({ length: 100 }, () => "normal output"),
+        message,
+        ...Array.from({ length: 100 }, () => "normal output"),
+      ].join("\n");
+      const lines = implementation.terminalErrorLines(output);
+      assert.equal(lines.length, 1, message);
+      assert.equal(
+        output.slice(lines[0].offset, lines[0].offset + message.length),
+        message,
+      );
+      assert.ok(
+        implementation
+          .compactTerminalOutput(output, 1000)
+          .output.includes(message),
+        message,
+      );
+    }
+    assert.deepEqual(
+      implementation.terminalErrorLines(
+        "Python 3.13.14\nJAVA_HOME is set\n0 errors",
+      ),
+      [],
+    );
+  }
+});

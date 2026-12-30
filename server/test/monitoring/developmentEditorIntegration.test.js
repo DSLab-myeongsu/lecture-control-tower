@@ -155,9 +155,16 @@ for (const startupScenario of ["normal", "queue", "initialize", "trust"]) {
           const actual = extensionRequire(name);
           return {
             ...actual,
-            async createScopedSnapshotQueue(...args) {
-              if (startupFailures++ === 0)
-                throw Error("Temporary local queue startup failure");
+            createScopedSnapshotQueue(...args) {
+              if (startupFailures++ === 0) {
+                const queue = actual.createScopedSnapshotQueue(...args);
+                return {
+                  ...queue,
+                  ready: queue.ready.then(() => {
+                    throw Error("Temporary local queue startup failure");
+                  }),
+                };
+              }
               return actual.createScopedSnapshotQueue(...args);
             },
           };

@@ -28,6 +28,10 @@
         "title": "Lecture Control: Disconnect"
       },
       {
+        "command": "lectureControl.recoverPowerShell",
+        "title": "Lecture Control: PowerShell 셸 통합 복구"
+      },
+      {
         "command": "lectureControl.shareScreen",
         "title": "Lecture Control: 화면 공유 시작"
       },

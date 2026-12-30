@@ -12,6 +12,8 @@ test("local screen bridge preserves a share during transient recovery but never 
     module,
     __dirname: join(__dirname, "../../src/screenShare"),
     require(name) {
+      if (name === "./capture/powerShellIntegration")
+        return require("../../src/capture/powerShellIntegration");
       if (name === "vscode")
         return {
           env: {
@@ -103,10 +105,12 @@ test("Chrome editor preserves sharing during transient heartbeat failure and clo
       setTimeout,
       clearTimeout,
       require(name) {
+        if (name === "./capture/powerShellIntegration")
+          return require("../../src/capture/powerShellIntegration");
         if (name === "vscode")
           return { workspace: { isTrusted: false }, window: {} };
         if (name === "ws") return undefined;
-        if (name.startsWith("./network/"))
+        if (name.startsWith("./network/") || name.startsWith("./logging/"))
           return require("../../src/" + name.slice(2));
         return require(name);
       },

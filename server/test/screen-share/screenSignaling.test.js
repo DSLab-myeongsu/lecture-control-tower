@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   closeScreenViewer,
+  activeRelayViewers,
+  updateRelayViewer,
   mergeIceCandidates,
   registerScreenViewer,
 } from "../../src/services/screenSignaling.js";
@@ -110,4 +112,13 @@ test("mergeIceCandidates deduplicates valid entries and ignores malformed items"
   ]);
   assert.equal(list.length, 1);
   assert.deepEqual(list[0], valid);
+});
+
+test("relay lease expiry and renewal do not affect another viewer", () => {
+  const share = {};
+  assert.equal(updateRelayViewer(share, "viewer-a", true, 1000), 200);
+  assert.equal(updateRelayViewer(share, "viewer-b", true, 1000), 200);
+  assert.equal(updateRelayViewer(share, "viewer-b", true, 20000), 200);
+  assert.deepEqual([...activeRelayViewers(share, 26000).keys()], ["viewer-b"]);
+  assert.equal(activeRelayViewers(share, 45000).size, 0);
 });

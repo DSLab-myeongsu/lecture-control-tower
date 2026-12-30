@@ -55,3 +55,24 @@ test("retryable failures are never cached and completed entries remain bounded",
     204,
   );
 });
+
+test("clearing an in-flight request cannot overwrite a newly registered request", async () => {
+  const cache = createActionDeduplication();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const previousRequest = cache.execute("same-key", () => first.promise);
+  cache.clear();
+  const newRequest = cache.execute("same-key", () => second.promise);
+  first.resolve({ status: 200, data: "old" });
+  await previousRequest;
+  const retry = cache.execute("same-key", () =>
+    assert.fail("duplicate operation"),
+  );
+  second.resolve({ status: 201, data: "new" });
+  assert.deepEqual(await newRequest, { status: 201, data: "new" });
+  assert.deepEqual(await retry, await newRequest);
+  assert.deepEqual(
+    await cache.execute("same-key", () => assert.fail("not cached")),
+    await newRequest,
+  );
+});

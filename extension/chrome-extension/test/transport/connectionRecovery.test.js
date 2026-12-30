@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { initializeBackground } from "../../src/background.js";
+import { closeRealtime, setRealtimeHandlers } from "../../src/protocol.js";
 
 function setup(t, request) {
   const values = {};
@@ -59,6 +60,8 @@ function setup(t, request) {
   };
   t.mock.method(globalThis, "fetch", (url, init) => request(String(url), init));
   t.after(() => {
+    closeRealtime();
+    setRealtimeHandlers({});
     globalThis.chrome = previousChrome;
     globalThis.WebSocket = previousWebSocket;
   });
@@ -163,7 +166,10 @@ test("successful seat registration is retained despite failed state and question
     }
     throw Error("Unexpected request");
   });
-  const first = await dispatch(registration);
+  const first = await dispatch(
+    registration,
+    "popup.html#parentOrigin=https%3A%2F%2Fexample.com",
+  );
   assert.equal(first.ok, true);
   assert.equal(first.result.connected, true);
   assert.equal(first.result.state, null);
@@ -666,18 +672,24 @@ test("instructor login is blocked while a student session or pending registratio
   assert.equal((await dispatch(instructor)).ok, false);
 });
 
+const onsiteRegistration = { ...registration, mode: "onsite" };
+const onsiteSessionResponse = { ...sessionResponse, seatId: "seat-1" };
+
 for (const surveyAction of ["survey-open", "survey-skip"]) {
   test(`${surveyAction} keeps onboarding visible until next`, async (t) => {
     let completed = false;
     const { dispatch, values, advance } = setup(t, async (url) => {
-      if (url.endsWith("/connect")) return Response.json(sessionResponse);
+      if (url.endsWith("/connect")) return Response.json(onsiteSessionResponse);
       if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
       if (url.endsWith("/questions/list"))
         return Response.json({ questions: [] });
       if (url.includes("/survey/status?")) return Response.json({ completed });
       throw Error("Unexpected request: " + url);
     });
-    assert.equal((await dispatch(registration)).result.surveyPending, true);
+    assert.equal(
+      (await dispatch(onsiteRegistration)).result.surveyPending,
+      true,
+    );
     assert.equal((await dispatch({ type: "survey-next" })).ok, false);
     const selected = await dispatch({ type: surveyAction });
     assert.equal(selected.result.surveyPending, true);
@@ -747,13 +759,13 @@ test("completed survey survives disconnect and reconnect", async (t) => {
 test("consents survive disconnect and reconnect after skipping survey", async (t) => {
   const { dispatch, restart } = setup(t, async (url) => {
     if (url.endsWith("/disconnect")) return Response.json({ ok: true });
-    if (url.endsWith("/connect")) return Response.json(sessionResponse);
+    if (url.endsWith("/connect")) return Response.json(onsiteSessionResponse);
     if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
     if (url.endsWith("/questions/list"))
       return Response.json({ questions: [] });
     throw Error("Unexpected request: " + url);
   });
-  await dispatch(registration);
+  await dispatch(onsiteRegistration);
   await dispatch({ type: "survey-skip" });
   await dispatch({
     type: "survey-next",
@@ -768,7 +780,7 @@ test("consents survive disconnect and reconnect after skipping survey", async (t
     false,
   );
   restart();
-  const reconnected = await dispatch(registration);
+  const reconnected = await dispatch(onsiteRegistration);
   assert.deepEqual(reconnected.result.editorConsent, {
     workSharingAllowed: true,
     aiAnalysisAllowed: true,
@@ -865,5 +877,46 @@ test("a stale popup cannot send a request to a different server", async (t) => {
     serverUrl: "http://127.0.0.1:3000",
   });
   assert.equal(result.ok, false);
+  assert.equal(values.session, undefined);
+});
+
+test("proxy 502 and 503 preserve the seat until the server confirms a new run", async (t) => {
+  let outageStatus = 502;
+  let runChanged = false;
+  const { values, dispatch, advance } = setup(t, async (url) => {
+    if (url.endsWith("/connect")) return Response.json(sessionResponse);
+    if (url.endsWith("/chrome/state")) {
+      if (outageStatus)
+        return new Response("<html>Bad Gateway</html>", {
+          status: outageStatus,
+        });
+      if (runChanged)
+        return Response.json(
+          { code: "SERVER_RUN_CHANGED", error: "Server restarted" },
+          { status: 409 },
+        );
+      return Response.json(stateResponse);
+    }
+    return Response.json({ questions: [] });
+  });
+  const result = await dispatch(registration);
+  assert.equal(result.result.connected, true);
+  assert.equal(result.result.state, null);
+  assert.equal(values.session.sessionToken, sessionResponse.sessionToken);
+  outageStatus = 503;
+  advance();
+  assert.equal((await dispatch({ type: "state" })).result.state, null);
+  assert.equal(values.session.sessionToken, sessionResponse.sessionToken);
+
+  outageStatus = 0;
+  advance();
+  assert.deepEqual(
+    (await dispatch({ type: "state" })).result.state,
+    stateResponse,
+  );
+
+  runChanged = true;
+  advance();
+  assert.equal((await dispatch({ type: "state" })).disconnected, true);
   assert.equal(values.session, undefined);
 });

@@ -270,10 +270,19 @@ test("monitoring reports upload failures and terminal coverage independently fro
   assert.equal(collector.pendingSummary().monitoring.deliveryFailed, true);
   assert.equal(collector.pendingSummary().runtimeError, false);
   collector.setDeliveryFailed(false);
-  state.vscode.window.terminals[0].shellIntegration = {};
+  const terminal = state.vscode.window.terminals[0];
+  terminal.shellIntegration = { cwd: state.uri("/lab") };
+  state.events.shellIntegrationChange({
+    terminal,
+    shellIntegration: terminal.shellIntegration,
+  });
+  await waitFor(
+    () =>
+      collector.pendingSummary().monitoring.terminalCoverage === "integrated",
+  );
   assert.equal(
     collector.pendingSummary().monitoring.terminalCoverage,
-    "partial",
+    "integrated",
   );
   assert.equal(collector.pendingSummary().monitoring.deliveryFailed, false);
   await collector.dispose();

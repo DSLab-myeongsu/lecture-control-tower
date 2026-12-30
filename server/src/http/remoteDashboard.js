@@ -3,15 +3,16 @@ import {
   createAuthRateLimit,
   authenticationSource,
 } from "../services/authRateLimit.js";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { createVersionedFileCache } from "../storage/versionedFileCache.js";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { matchesSecret } from "../services/studentAuth.js";
 import { sendJson, readBinary, RequestBodyError } from "./json.js";
+import { isTrustedTunnelHttps } from "./connectionSecurity.js";
 
 const accessAttempts = createAuthRateLimit();
 
-const loopback = /^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/;
 const defaultDist = fileURLToPath(
   new URL("../../../dashboard/dist/", import.meta.url),
 );
@@ -32,11 +33,7 @@ function validateDashboardRequest(request, response, isApi) {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "same-origin");
   response.setHeader("X-Frame-Options", "DENY");
-  if (
-    request.socket.encrypted !== true &&
-    (!loopback.test(request.socket.remoteAddress ?? "") ||
-      request.headers["x-forwarded-proto"] !== "https")
-  ) {
+  if (request.socket.encrypted !== true && !isTrustedTunnelHttps(request)) {
     sendJson(response, 403, {
       error: "HTTPS dashboard tunnel required",
       code: "DASHBOARD_HTTPS_REQUIRED",
@@ -166,39 +163,9 @@ export function authorizeRemoteDashboard(request, response, accessCode, isApi) {
 }
 
 // Vite 빌드 결과만 제공한다. 소스, .env, 로그 및 학생 데이터 디렉터리는 정적 경로에 포함하지 않는다.
-const MAX_STATIC_CACHE_ENTRIES = 64;
-const MAX_STATIC_CACHE_BYTES = 16 * 1024 * 1024;
-
 export function createRemoteDashboardSite(distDirectory = defaultDist) {
   const dist = resolve(distDirectory);
-  const fileCache = new Map();
-  let cachedBytes = 0;
-
-  const getCachedFile = async (filePath, metadata) => {
-    const version = `${metadata.size}:${metadata.mtimeMs}`;
-    const cached = fileCache.get(filePath);
-    if (cached && cached.version === version) return cached.bytes;
-    const bytes = await readFile(filePath);
-    if (cached) {
-      cachedBytes -= cached.bytes.length;
-      fileCache.delete(filePath);
-    }
-    if (bytes.length <= MAX_STATIC_CACHE_BYTES) {
-      while (
-        fileCache.size >= MAX_STATIC_CACHE_ENTRIES ||
-        cachedBytes + bytes.length > MAX_STATIC_CACHE_BYTES
-      ) {
-        const oldestKey = fileCache.keys().next().value;
-        if (oldestKey === undefined) break;
-        const oldest = fileCache.get(oldestKey);
-        fileCache.delete(oldestKey);
-        if (oldest) cachedBytes -= oldest.bytes.length;
-      }
-      fileCache.set(filePath, { version, bytes });
-      cachedBytes += bytes.length;
-    }
-    return bytes;
-  };
+  const fileCache = createVersionedFileCache();
 
   return async (request, response, pathname) => {
     if (!["GET", "HEAD"].includes(request.method))
@@ -220,7 +187,10 @@ export function createRemoteDashboardSite(distDirectory = defaultDist) {
       const metadata = await stat(filePath);
       if (!metadata.isFile())
         return sendJson(response, 404, { error: "Not found" });
-      const bytes = await getCachedFile(filePath, metadata);
+      const bytes = await fileCache.get(
+        filePath,
+        `${metadata.size}:${metadata.mtimeMs}`,
+      );
       const headers = {
         "Content-Type": contentType,
         "Content-Length": bytes.length,

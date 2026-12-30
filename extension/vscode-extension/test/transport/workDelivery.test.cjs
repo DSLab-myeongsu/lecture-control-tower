@@ -37,6 +37,10 @@ function harness(responses, options = {}) {
     setTimeout: () => 1,
     clearTimeout() {},
     require(name) {
+      if (name.startsWith("./logging/"))
+        return require("../../src/" + name.slice(2));
+      if (name === "./capture/powerShellIntegration")
+        return require("../../src/capture/powerShellIntegration");
       if (name === "vscode") return vscode;
       if (name === "./network/processIdentity")
         return require("../../src/network/processIdentity");

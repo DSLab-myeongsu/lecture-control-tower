@@ -168,6 +168,32 @@ button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
+button[data-loading="true"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+button[data-loading="true"]::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: lct-spin 0.7s linear infinite;
+}
+@keyframes lct-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button[data-loading="true"]::before {
+    animation-duration: 1.8s;
+  }
+}
 :where(input, textarea, select, button):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -360,6 +386,25 @@ body.embedded header {
   margin: 0;
   color: var(--secondary);
 }
+.share-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.share-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: share-spin 0.8s linear infinite;
+}
+@keyframes share-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .share-page button {
   width: 100%;
 }
@@ -371,10 +416,14 @@ body.embedded header {
     padding: 8px 6px;
     gap: 5px;
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  * {
-    transition: none !important;
+  :is(.card-heading, .field-heading, .questions-heading) {
+    flex-wrap: wrap;
+  }
+  :is(#questions-dialog, #compose-dialog) {
+    padding: 14px;
+  }
+  #compose-dialog textarea {
+    min-height: min(240px, 40dvh);
   }
 }
 @media (max-width: 300px) {
@@ -407,7 +456,7 @@ body.questions-expanded:not(.embedded) {
   width: 780px;
   min-height: 520px;
 }
-#questions-dialog {
+:is(#questions-dialog, #compose-dialog) {
   width: calc(100% - 32px);
   max-width: 920px;
   max-height: calc(100% - 32px);
@@ -422,7 +471,7 @@ body.questions-expanded:not(.embedded) {
   overflow: auto;
   box-shadow: 0 20px 50px #17213540;
 }
-#questions-dialog::backdrop {
+:is(#questions-dialog, #compose-dialog)::backdrop {
   background: rgba(23, 33, 53, 0.3);
 }
 .questions-heading {
@@ -497,24 +546,6 @@ body.questions-expanded:not(.embedded) {
 }
 .survey-status:empty {
   display: none;
-}
-#compose-dialog {
-  width: calc(100% - 32px);
-  max-width: 920px;
-  max-height: calc(100% - 32px);
-  margin: auto;
-  padding: 22px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 16px;
-  line-height: 1.65;
-  overflow: auto;
-  box-shadow: 0 20px 50px #17213540;
-}
-#compose-dialog::backdrop {
-  background: rgba(23, 33, 53, 0.3);
 }
 #compose-dialog textarea {
   min-height: 240px;
@@ -796,5 +827,38 @@ body:not(.embedded) :is(#questions-dialog, #compose-dialog)[open] {
   *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
+}
+
+#reply-notice {
+  margin: 6px 0 0;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+#cancel-screen-share {
+  margin-top: 6px;
+}
+
+/* 권한 요청 안내는 기존 카드 및 질문 작성 영역 안에서만 표시한다. */
+.capture-permission-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--muted);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.capture-permission-notice p {
+  margin: 0;
+}
+.capture-permission-notice p + p {
+  margin-top: 4px;
+  color: var(--secondary);
+}
+#onsite > .capture-permission-notice {
+  margin: 10px 0;
 }

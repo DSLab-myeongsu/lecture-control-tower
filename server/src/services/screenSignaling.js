@@ -3,6 +3,7 @@ const VIEWER_TIMEOUT_MS = 120_000;
 const MAX_VIEWERS = 16;
 const MAX_CANDIDATES = 32;
 const MAX_CLOSED_IDS = 256;
+const RELAY_LEASE_MS = 25_000;
 
 export function pruneScreenViewers(share, now = Date.now()) {
   const viewers = (share.viewers ??= new Map());
@@ -50,8 +51,29 @@ export function registerScreenViewer(
     trickle: share.trickle === true && trickle === true,
     offerCandidates: [],
     answerCandidates: [],
-    relayRequested: false,
   });
+  return 200;
+}
+
+// 중계는 P2P 연결과 다른 식별자로 요청할 수 있으며 시청자마다 만료 시간을 관리한다.
+export function activeRelayViewers(share, now = Date.now()) {
+  const relayViewers = (share.relayViewers ??= new Map());
+  for (const [id, expiresAt] of relayViewers)
+    if (expiresAt <= now) relayViewers.delete(id);
+  return relayViewers;
+}
+
+export function updateRelayViewer(
+  share,
+  viewerId,
+  requested,
+  now = Date.now(),
+) {
+  const { closed } = pruneScreenViewers(share, now);
+  if (closed.has(viewerId)) return 409;
+  const relayViewers = activeRelayViewers(share, now);
+  if (requested === true) relayViewers.set(viewerId, now + RELAY_LEASE_MS);
+  else if (requested === false) relayViewers.delete(viewerId);
   return 200;
 }
 

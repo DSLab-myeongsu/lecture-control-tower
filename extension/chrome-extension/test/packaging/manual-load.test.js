@@ -13,11 +13,10 @@ test("MV3 manifest keeps the approved Chrome permissions and toolbar entry", () 
     "activeTab",
     "notifications",
   ]);
-  assert.deepEqual(manifest.optional_host_permissions, [
-    "<all_urls>",
+  assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"]);
+  assert.deepEqual(manifest.host_permissions, [
     "https://dslab-teaching-assistant.com/*",
   ]);
-  assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.content_security_policy, undefined);
   assert.deepEqual(manifest.action, {
     default_title: "Lecture Control Tower",
@@ -46,8 +45,13 @@ test("floating UI is injected only into top-level web documents", () => {
   );
   assert.deepEqual(manifest.web_accessible_resources, [
     {
-      resources: ["popup.html", "assistant.webp"],
+      resources: ["popup.html"],
       matches: ["http://*/*", "https://*/*"],
+    },
+    {
+      resources: ["assistant.webp"],
+      matches: ["http://*/*", "https://*/*"],
+      use_dynamic_url: true,
     },
   ]);
 });

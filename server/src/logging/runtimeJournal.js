@@ -1,5 +1,5 @@
-import { appendFileSync, renameSync, rmSync } from "node:fs";
-import { appendFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFileSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeJsonRecords } from "./jsonJournal.js";
 
@@ -36,7 +36,19 @@ export function createRuntimeJournal(
     join(directory, `runtime.${String(index).padStart(6, "0")}.jsonl`);
   let currentBytes = 0;
   let archiveIndex = 0;
-  writeJsonRecords(currentPath, []);
+  let directoryEnsured = false;
+
+  function ensureDirectorySync() {
+    if (directoryEnsured) return;
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    directoryEnsured = true;
+  }
+
+  async function ensureDirectoryAsync() {
+    if (directoryEnsured) return;
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    directoryEnsured = true;
+  }
 
   function rotateSync() {
     if (maxArchives === 0) {
@@ -64,6 +76,7 @@ export function createRuntimeJournal(
   function writeLineSync(serializedLine) {
     const entryBytes = Buffer.byteLength(serializedLine, "utf8");
     if (currentBytes && currentBytes + entryBytes > maxBytes) rotateSync();
+    ensureDirectorySync();
     // 진단용 런타임 로그는 줄 단위 fsync·statSync를 생략해 운영 중 이벤트 루프 블로킹을 줄인다.
     appendFileSync(currentPath, serializedLine, { mode: 0o600, flush: false });
     currentBytes += entryBytes;
@@ -141,6 +154,7 @@ export function createRuntimeJournal(
           if (!chunk || generation !== syncGeneration) return;
           tracker.dispatched += chunkCount;
           try {
+            await ensureDirectoryAsync();
             await appendFile(currentPath, chunk, { mode: 0o600, flush: false });
           } catch (error) {
             tracker.dispatched -= chunkCount;

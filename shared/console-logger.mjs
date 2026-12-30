@@ -1,8 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
+import consoleFormat from "./console-format.cjs";
+
+const { cleanMessage, formatConsoleLine, redactMessageSecrets } = consoleFormat;
+export { formatConsoleLine, redactMessageSecrets };
 
 export const LOG_LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
-const COLORS = { debug: 90, info: 36, warn: 33, error: 31 };
 const SETTINGS = [
   "LOG_LEVEL",
   "LOG_FORMAT",
@@ -14,10 +17,6 @@ const SETTINGS = [
 ];
 const SENSITIVE_FIELD_KEY =
   /(?:token|secret|password|authorization|cookie|api[-_]?key|access[-_]?code)/i;
-const SENSITIVE_MESSAGE_TOKEN =
-  /(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|\b(?:sk-or-v1-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|tvly-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}))/gi;
-const SENSITIVE_QUERY_PARAM =
-  /([?&](?:api[-_]?key|access[-_]?token|access[-_]?code|token|key|password|secret|cookie|authorization)=)[^&#\s]+/gi;
 
 function sanitizeValue(value, ancestors = new Set()) {
   if (typeof value === "string") return redactMessageSecrets(value);
@@ -44,12 +43,6 @@ function sanitizeValue(value, ancestors = new Set()) {
 function sanitizeJsonFields(fields) {
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) return {};
   return sanitizeValue(fields);
-}
-
-export function redactMessageSecrets(value) {
-  return value
-    .replace(SENSITIVE_MESSAGE_TOKEN, "[REDACTED]")
-    .replace(SENSITIVE_QUERY_PARAM, "$1[REDACTED]");
 }
 
 // 실행 스크립트에는 서버 .env의 로그 설정만 전달한다. 셸 설정이 우선한다.
@@ -81,42 +74,24 @@ export function resolveLogLevel(environment = process.env) {
   return Object.hasOwn(LOG_LEVELS, normalized) ? normalized : "info";
 }
 
-export function useColor(stream, environment = process.env) {
+export function useColor(stream, environment = process.env, destination) {
   const setting = String(environment.LOG_COLOR ?? "")
     .trim()
     .toLowerCase();
   if (setting === "never" || "NO_COLOR" in environment) return false;
   if (setting === "always") return true;
+  // Windows 종료 파이프의 실제 출력 대상은 자식 프로세스의 pipe가 아닌 부모 콘솔이다.
+  const relayColor =
+    destination === "stdout"
+      ? environment.LCT_RELAY_STDOUT_COLOR
+      : destination === "stderr"
+        ? environment.LCT_RELAY_STDERR_COLOR
+        : undefined;
+  if (!stream.isTTY && (relayColor === "1" || relayColor === "0"))
+    return relayColor === "1" && !environment.CI && environment.TERM !== "dumb";
   return Boolean(
     stream.isTTY && !environment.CI && environment.TERM !== "dumb",
   );
-}
-
-function cleanMessage(value) {
-  // 외부 입력이 로그 줄을 위조하거나 터미널 제어 명령을 실행하지 못하게 하고 민감 토큰을 마스킹한다.
-  return redactMessageSecrets(
-    String(value ?? "")
-      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-      .replace(/\r\n/g, "\n")
-      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, " ")
-      .replace(/\t/g, " "),
-  );
-}
-
-export function formatConsoleLine(
-  { timestamp = new Date(), level = "info", module, message },
-  { color = false } = {},
-) {
-  const date = new Date(timestamp);
-  const pad = (value) => String(value).padStart(2, "0");
-  const time = Number.isNaN(date.getTime())
-    ? "----/--/-- --:--:--"
-    : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-  const label = level.toUpperCase().padEnd(5);
-  const coloredLabel = color
-    ? `\x1b[${COLORS[level] ?? 36}m${label}\x1b[0m`
-    : label;
-  return `${time}  ${coloredLabel}  ${cleanMessage(module).replace(/\n/g, " ").padEnd(12)}  ${cleanMessage(message).replace(/\n/g, " ")}`;
 }
 
 export function createConsoleLogger(
@@ -148,7 +123,13 @@ export function createConsoleLogger(
             )
             .join(" ")
         : "";
-    const color = jsonMode ? false : useColor(stream, environment);
+    const color =
+      !jsonMode &&
+      useColor(
+        stream,
+        environment,
+        level === "warn" || level === "error" ? "stderr" : "stdout",
+      );
     for (const line of cleanMessage(message).split("\n")) {
       if (!line.trim()) continue;
       const timestamp = new Date().toISOString();

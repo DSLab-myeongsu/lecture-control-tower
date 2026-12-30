@@ -276,7 +276,7 @@ test("workspace changes bind pending captures to the original queue without mixi
     aiAnalysisAllowed: false,
   };
   let folders = ["file:///first"];
-  const queue = await createScopedSnapshotQueue(root, session, () => folders);
+  const queue = createScopedSnapshotQueue(root, session, () => folders);
   const enqueueFirst = queue.bindCapture();
   folders = ["file:///second"];
   const enqueueSecond = queue.bindCapture();

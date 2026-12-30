@@ -1,3 +1,9 @@
+import {
+  floatingPopupUrl,
+  isMessageFrom,
+  postWindowMessage,
+} from "./floatingMessages.js";
+
 const PANEL_ID = "lecture-control-floating";
 
 export function mountFloatingPanel(
@@ -30,6 +36,11 @@ export function mountFloatingPanel(
     .panel.help-expanded .toolbar { flex:none; }
     .panel.help-expanded iframe { flex:1; min-height:0; height:0; }
     .backdrop { position:fixed; inset:0; background:rgba(23,33,53,.30); z-index:1; }
+    /* 페이지 배경막 위에 불투명한 고대비 안내를 유지한다. Chrome 자체의 화면 어둡게 처리는 CSS로 제어할 수 없다. */
+    .permission-notice { position:fixed; top:12px; right:16px; z-index:3; width:min(360px,calc(100vw - 32px)); padding:14px 16px; border:1px solid #ded9ed; border-radius:16px; background:#fff; box-shadow:0 4px 12px #322a6210,0 16px 40px #322a6226; font:500 14px/1.6 Pretendard,"Noto Sans KR","Segoe UI","Malgun Gothic",system-ui,sans-serif; color:#172135; }
+    .permission-notice p { margin:0; }
+    .permission-notice p:first-child { font-weight:650; }
+    .permission-notice p + p { margin-top:6px; }
     .toolbar { display:flex; align-items:center; justify-content:space-between; padding:12px 18px; gap:12px; background:linear-gradient(110deg,#fff 55%,#f1edff); border-bottom:1px solid #dfd9ec; font-weight:650; }
     .handle { font-size:15px; font-weight:700; letter-spacing:-.025em; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .connection { margin-left:auto; margin-right:0; font-size:12px; font-weight:650; color:#665c80; white-space:nowrap; display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border-radius:999px; background:#eae7f3; }
@@ -42,14 +53,18 @@ export function mountFloatingPanel(
     .quick-help { display:grid; gap:2px; justify-items:center; border:1px solid #ded9ed; border-radius:16px; padding:10px 14px; background:#f7f6fc; color:#5940a4; box-shadow:0 4px 12px #322a6226; font:700 14px/1.4 system-ui,sans-serif; }
     .quick-help:hover { background:#eee9fb; }
     .quick-help:disabled { opacity:.75; cursor:default; }
+    .quick-label { display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+    .quick-help[data-loading="true"] .quick-label::before { content:""; width:13px; height:13px; flex:none; border-radius:50%; border:2px solid currentColor; border-top-color:transparent; animation:lct-spin .7s linear infinite; }
+    @keyframes lct-spin { to { transform:rotate(360deg); } }
     .quick-note { font-size:11px; font-weight:500; color:#665c80; }
-    .launcher { display:block; width:76px; height:76px; border:0; padding:0; background:transparent; border-radius:50%; filter:drop-shadow(0 4px 8px #322a6240); transition:transform .15s ease; }
+    .launcher-badge { position:absolute; right:0; top:0; min-width:22px; padding:2px 5px; border-radius:12px; color:white; background:#b42339; font:700 12px/18px system-ui,sans-serif; }
+    .launcher { position:relative; display:block; width:76px; height:76px; border:0; padding:0; background:transparent; border-radius:50%; filter:drop-shadow(0 4px 8px #322a6240); transition:transform .15s ease; }
     .launcher:hover { transform:scale(1.06); }
     .launcher img { display:block; width:100%; height:100%; object-fit:contain; }
     button:focus-visible { outline:3px solid #8066d4; outline-offset:3px; }
     iframe { display:block; width:100%; height:min(660px,max(80px,calc(100dvh - 170px))); border:0; background:#f7f6fc; }
     [hidden] { display:none!important; }
-    @media(prefers-reduced-motion:reduce) { .launcher { transition:none; } .launcher:hover { transform:none; } }
+    @media(prefers-reduced-motion:reduce) { .launcher { transition:none; } .launcher:hover { transform:none; } .quick-help[data-loading="true"] .quick-label::before { animation-duration:1.8s; } }
     @media(max-height:280px) { .launcher { width:44px; height:44px; } iframe { height:max(40px,calc(100dvh - 125px)); } }
   `);
   shadow.adoptedStyleSheets = [style];
@@ -69,7 +84,6 @@ export function mountFloatingPanel(
   closeButton.textContent = "−";
   closeButton.setAttribute("aria-label", "접기");
   const frame = document.createElement("iframe");
-  frame.src = popupUrl;
   frame.title = "Lecture Control Tower";
   frame.referrerPolicy = "no-referrer";
   const launcher = document.createElement("button");
@@ -80,7 +94,19 @@ export function mountFloatingPanel(
   image.src = imageUrl;
   image.alt = "";
   image.draggable = false;
-  launcher.append(image);
+  const replyBadge = document.createElement("span");
+  replyBadge.className = "launcher-badge";
+  replyBadge.hidden = true;
+  replyBadge.setAttribute("role", "status");
+  launcher.append(image, replyBadge);
+  function renderReplyBadge(count) {
+    replyBadge.hidden = count === 0;
+    replyBadge.textContent = count > 99 ? "99+" : String(count);
+    launcher.setAttribute(
+      "aria-label",
+      count ? `새 답변 ${count}개 · 패널 열기` : "Lecture Control Tower",
+    );
+  }
   const actions = document.createElement("div");
   actions.className = "quick-actions";
   const quickHelp = document.createElement("button");
@@ -88,6 +114,7 @@ export function mountFloatingPanel(
   quickHelp.className = "quick-help";
   quickHelp.hidden = true;
   const quickLabel = document.createElement("span");
+  quickLabel.className = "quick-label";
   quickLabel.textContent = "조교 호출";
   const quickNote = document.createElement("span");
   quickNote.className = "quick-note";
@@ -99,6 +126,8 @@ export function mountFloatingPanel(
   function renderQuickHelp() {
     quickHelp.hidden = !quickState?.available;
     quickHelp.disabled = requestingHelp;
+    quickHelp.setAttribute("data-loading", String(requestingHelp));
+    quickHelp.setAttribute("aria-busy", String(requestingHelp));
     quickLabel.textContent = quickState?.active ? "호출 취소" : "조교 호출";
     quickNote.textContent =
       quickState?.captureAllowed === true || quickState?.active
@@ -109,17 +138,13 @@ export function mountFloatingPanel(
   quickHelp.addEventListener("click", async (event) => {
     if (!event.isTrusted || requestingHelp || !quickState?.available) return;
     if ((!quickState.active && !quickState.captureAllowed) || !requestHelp) {
-      if (
-        !quickState.active &&
-        !quickState.captureAllowed &&
-        frame.contentWindow
-      ) {
+      if (!quickState.active && !quickState.captureAllowed && frameReady) {
         // 미동의 빠른 호출은 iframe이 모달 상태를 준비한 뒤 바로 모달로 연다.
         pendingHelpModal = true;
-        frame.contentWindow.postMessage({ showHelp: true }, popupOrigin);
+        sendFrameMessage({ showHelp: true });
       } else {
         setExpanded(true);
-        frame.contentWindow?.postMessage({ showHelp: true }, popupOrigin);
+        sendFrameMessage({ showHelp: true });
       }
       return;
     }
@@ -158,13 +183,68 @@ export function mountFloatingPanel(
     new URL(popupUrl, "https://example.invalid").href.match(
       /^chrome-extension:\/\/[^/]+/,
     )?.[0] ?? new URL(popupUrl, "https://example.invalid").origin;
+  let frameLoaded = false;
+  let frameAnnouncedReady = false;
+  let frameReady = false;
+  function sendFrameMessage(message) {
+    if (!frameReady) return false;
+    return postWindowMessage(frame.contentWindow, popupOrigin, message);
+  }
+  function resetFrameReadiness() {
+    frameLoaded = false;
+    frameAnnouncedReady = false;
+    frameReady = false;
+    quickState = null;
+    renderQuickHelp();
+    renderReplyBadge(0);
+    pendingHelpModal = false;
+    questionsExpanded = false;
+    helpExpanded = false;
+    panel.classList.toggle("questions-expanded", false);
+    panel.classList.toggle("help-expanded", false);
+    permissionNotice.hidden = true;
+    resetModalPosition();
+    syncQuestionsModal();
+    connection.textContent = "미접속";
+    connection.setAttribute("data-connected", "false");
+  }
+  function activateFrameChannel() {
+    if (!frameLoaded || !frameAnnouncedReady || frameReady) return;
+    frameReady = true;
+    // 로딩 중 발생한 여러 열기/접기 요청은 마지막 상태만 동기화한다.
+    sendFrameMessage({ popupReadyAck: true, panelExpanded: !panel.hidden });
+  }
+  function handleFrameLoad() {
+    if (frameLoaded) resetFrameReadiness();
+    frameLoaded = true;
+    activateFrameChannel();
+  }
   function updateConnection(event) {
-    if (event.source !== frame.contentWindow || event.origin !== popupOrigin)
+    if (!isMessageFrom(event, frame.contentWindow, popupOrigin)) return;
+    if (event.data?.popupReady === false) {
+      resetFrameReadiness();
       return;
+    }
+    if (event.data?.popupReady === true) {
+      frameAnnouncedReady = true;
+      // BFCache 복원에서는 load 이벤트가 다시 발생하지 않는다.
+      if (event.data.restored === true) frameLoaded = true;
+      activateFrameChannel();
+      return;
+    }
+    if (!frameReady) return;
+    if (typeof event.data?.capturePermissionNotice === "boolean") {
+      permissionNotice.hidden = !event.data.capturePermissionNotice;
+    }
+    if (
+      Number.isSafeInteger(event.data?.unreadReplies) &&
+      event.data.unreadReplies >= 0
+    )
+      renderReplyBadge(event.data.unreadReplies);
     if (typeof event.data?.helpExpanded === "boolean") {
       if (event.data.helpExpanded) {
         if (panel.hidden && !pendingHelpModal) {
-          frame.contentWindow?.postMessage({ closeHelp: true }, popupOrigin);
+          sendFrameMessage({ closeHelp: true });
           return;
         }
         const openingFromQuickHelp = pendingHelpModal;
@@ -173,8 +253,7 @@ export function mountFloatingPanel(
         panel.classList.toggle("help-expanded", true);
         if (panel.hidden) setExpanded(true);
         else syncQuestionsModal();
-        if (openingFromQuickHelp)
-          frame.contentWindow?.postMessage({ focusHelp: true }, popupOrigin);
+        if (openingFromQuickHelp) sendFrameMessage({ focusHelp: true });
       } else {
         const fallbackExpand = pendingHelpModal && panel.hidden;
         pendingHelpModal = false;
@@ -229,12 +308,23 @@ export function mountFloatingPanel(
   backdrop.className = "backdrop";
   backdrop.hidden = true;
   backdrop.addEventListener("click", () => {
-    frame.contentWindow?.postMessage({ closeModal: true }, popupOrigin);
+    sendFrameMessage({ closeModal: true });
     setExpanded(false);
   });
+  const permissionNotice = document.createElement("aside");
+  permissionNotice.className = "permission-notice";
+  permissionNotice.setAttribute("role", "status");
+  permissionNotice.setAttribute("aria-live", "polite");
+  permissionNotice.hidden = true;
+  const permissionNoticePrimary = document.createElement("p");
+  permissionNoticePrimary.textContent =
+    "조교 호출 시 화면 캡처 기능을 이용하려면 Chrome의 추가 권한 승인이 필요합니다.";
+  const permissionNoticeSecondary = document.createElement("p");
+  permissionNoticeSecondary.textContent =
+    "권한 승인은 선택 사항이며, 거부하더라도 화면 캡처 외의 모든 기능을 정상적으로 이용할 수 있습니다.";
+  permissionNotice.append(permissionNoticePrimary, permissionNoticeSecondary);
   panel.append(toolbar, frame);
-  shadow.append(panel, actions, backdrop);
-  document.documentElement.append(host);
+  shadow.append(panel, actions, backdrop, permissionNotice);
 
   let questionsExpanded = false;
   let helpExpanded = false;
@@ -305,17 +395,14 @@ export function mountFloatingPanel(
   function setExpanded(expanded) {
     pendingHelpModal = false;
     panel.hidden = !expanded;
-    frame.contentWindow?.postMessage(
-      { panelExpanded: Boolean(expanded) },
-      popupOrigin,
-    );
+    sendFrameMessage({ panelExpanded: Boolean(expanded) });
     if (!expanded) {
       endDrag();
       if (helpExpanded) {
         helpExpanded = false;
         panel.classList.toggle("help-expanded", false);
         resetModalPosition();
-        frame.contentWindow?.postMessage({ closeHelp: true }, popupOrigin);
+        sendFrameMessage({ closeHelp: true });
       }
     }
     syncQuestionsModal();
@@ -333,12 +420,18 @@ export function mountFloatingPanel(
   }
   document.addEventListener("click", handleOutsideClick, true);
   setExpanded(false);
+  // 수신기와 UI 상태 초기화 후 iframe 탐색을 시작한다.
+  frame.addEventListener("load", handleFrameLoad);
+  frame.src = floatingPopupUrl(popupUrl, window.location.origin);
+  document.documentElement.append(host);
   launcher.addEventListener("click", () => setExpanded(panel.hidden));
   closeButton.addEventListener("click", () => {
     setExpanded(false);
     launcher.focus();
   });
   function dispose() {
+    frameReady = false;
+    frame.removeEventListener("load", handleFrameLoad);
     document.removeEventListener("click", handleOutsideClick, true);
     window.removeEventListener("message", updateConnection);
     window.removeEventListener("pointermove", onPointerMove);
@@ -348,7 +441,10 @@ export function mountFloatingPanel(
   }
   dispose.setVisible = (visible) => {
     host.style.setProperty("display", visible ? "block" : "none", "important");
-    if (!visible) setExpanded(false);
+    if (!visible) {
+      permissionNotice.hidden = true;
+      setExpanded(false);
+    }
   };
   return dispose;
 }

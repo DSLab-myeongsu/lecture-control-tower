@@ -348,7 +348,7 @@ async function createSnapshotQueue(directory, options = {}) {
       lastCanRecover || Date.now() - lastCanRecoverCheckedAt >= 15000,
   };
 }
-async function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
+function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
   const queues = new Map();
   const openedQueues = new Map();
   const idToScope = new Map();
@@ -367,7 +367,7 @@ async function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
     }
     return queues.get(scope);
   }
-  await open(scopeKey());
+  const ready = open(scopeKey());
   const allQueues = async () => Promise.all(queues.values());
   async function finishByScope(action, ids) {
     if (!ids?.length) return;
@@ -387,6 +387,7 @@ async function createScopedSnapshotQueue(root, session, getWorkspaceScope) {
     for (const id of ids) idToScope.delete(id);
   }
   return {
+    ready,
     // 이벤트 발생 당시 작업 공간에 스냅샷을 귀속한다.
     bindCapture() {
       const scope = scopeKey();

@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 from pathlib import Path
 import threading
+import os
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -28,7 +29,23 @@ class Client:
 
 
 class ShutdownTest(unittest.TestCase):
-    def exercise_state(self, state):
+    def test_launcher_pipe_eof_requests_shutdown(self):
+        request = cli.ShutdownRequest()
+        read_fd, write_fd = os.pipe()
+        try:
+            watcher = cli.watch_shutdown_pipe(request, read_fd)
+            self.assertFalse(request.is_set())
+            os.close(write_fd)
+            write_fd = None
+            watcher.join(2)
+            self.assertFalse(watcher.is_alive())
+            self.assertTrue(request.is_set())
+        finally:
+            if write_fd is not None:
+                os.close(write_fd)
+            os.close(read_fd)
+
+    def exercise_state(self, state, *, http_close_fails=False):
         order, messages, models = [], [], []
         search, reader = Client("search", order), Client("reader", order)
         request = cli.ShutdownRequest()
@@ -80,6 +97,8 @@ class ShutdownTest(unittest.TestCase):
 
             def server_close(self):
                 order.append("http")
+                if http_close_fails:
+                    raise OSError("HTTP cleanup failed")
 
         with tempfile.TemporaryDirectory() as folder, ExitStack() as mocks:
             root = Path(folder)
@@ -95,7 +114,11 @@ class ShutdownTest(unittest.TestCase):
             mocks.enter_context(patch("app.service.is_registered", return_value=True))
             mocks.enter_context(patch("app.service.get_report", side_effect=make_report))
             mocks.enter_context(patch.object(cli.LLM, "from_env", side_effect=make_model))
-            cli.run_service(request)
+            if http_close_fails:
+                with self.assertRaisesRegex(OSError, "HTTP cleanup failed"):
+                    cli.run_service(request)
+            else:
+                cli.run_service(request)
         self.assertEqual(search.closed, 1)
         self.assertEqual(reader.closed, 1)
         self.assertTrue(all(model.closed == 1 for model in models))
@@ -104,7 +127,11 @@ class ShutdownTest(unittest.TestCase):
         if state != "waiting":
             self.assertIn("worker-" + ("stopped" if state == "generating" else "completed"), order)
             self.assertEqual(len(models), 4)
-        self.assertEqual(messages[-1][0], "리포트 기능 종료 완료")
+        if http_close_fails:
+            self.assertNotIn("리포트 기능 종료 완료", [text for text, _ in messages])
+        else:
+            self.assertEqual(messages[-1][0], "리포트 기능 종료 완료")
+        self.assertEqual(sum(text == "리포트 기능 종료 중 · 진행 중인 작업 정리" for text, _ in messages), 1)
         self.assertFalse(any(level in ("warn", "error") for _, level in messages), messages)
 
     def test_shutdown_while_waiting(self):
@@ -115,6 +142,9 @@ class ShutdownTest(unittest.TestCase):
 
     def test_shutdown_after_generation(self):
         self.exercise_state("completed")
+
+    def test_http_cleanup_failure_still_stops_workers_and_closes_clients(self):
+        self.exercise_state("generating", http_close_fails=True)
 
     def test_partial_shared_initialization_releases_search(self):
         search = Client("search", [])

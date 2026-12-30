@@ -240,6 +240,32 @@ function createWorkSnapshots({
           !prefix || file === prefix || file.startsWith(prefix + "/"),
       )
       .sort((first, second) => second.prefix.length - first.prefix.length)[0];
+  const diagnosisCaptures = new Map();
+  const diagnosisDocumentVersion = (document) =>
+    document.version ??
+    createHash("sha256").update(document.getText()).digest("hex");
+  const diagnosisNotebookVersion = (notebook) =>
+    JSON.stringify([
+      notebook.version,
+      ...notebook
+        .getCells()
+        .map((cell) => diagnosisDocumentVersion(cell.document)),
+    ]);
+  const diagnosisOpenVersions = () =>
+    new Map([
+      ...vscode.workspace.textDocuments
+        .filter((document) => relativeFile(document.uri))
+        .map((document) => [
+          relativeFile(document.uri),
+          diagnosisDocumentVersion(document),
+        ]),
+      ...(vscode.workspace.notebookDocuments ?? [])
+        .filter((notebook) => fileName(notebook.uri))
+        .map((notebook) => [
+          fileName(notebook.uri),
+          diagnosisNotebookVersion(notebook),
+        ]),
+    ]);
   let previousRoots = workspaceRoots();
   const sameRoot = (file, before, after) => {
     const previous = rootFor(file, before),
@@ -2004,7 +2030,7 @@ function createWorkSnapshots({
         ? capture("help_requested", null, null, null, [], null, [], snapshotId)
         : undefined,
     // 조교 조회는 외부 AI 전송 없이 동일 읽기 전용 도구를 사용한다.
-    async readDashboardSource(args, signal) {
+    async readDashboardSource(args, signal, diagnosisOptions = {}) {
       // 서버가 아직 작업 공간 변경 이벤트를 받지 못했더라도 이전 루트의 조회 권한을 재사용하지 않는다.
       const verifyWorkspace = () => {
         if (
@@ -2021,9 +2047,60 @@ function createWorkSnapshots({
         signal,
         args.dashboardOffset === undefined
           ? {}
-          : { dashboard: true, fullSource: true },
+          : { dashboard: true, fullSource: true, ...diagnosisOptions },
       );
       verifyWorkspace();
+      return result;
+    },
+    // 진단 이력은 AI 도구의 미리보기 제한과 분리하되 기존 공유 동의를 요구한다.
+    async readDiagnosisFile(name, args, signal, captureId) {
+      if (!aiAnalysisAllowed || !canCollect())
+        throw Error("Diagnosis consent required");
+      if (typeof captureId !== "string" || !/^[a-f0-9-]{36}$/i.test(captureId))
+        throw Error("Invalid diagnosis capture ID");
+      const now = Date.now();
+      // 중단된 요청의 캐시만 정리하며 진행 중인 전체 수집 시간은 제한하지 않는다.
+      for (const [id, capture] of diagnosisCaptures)
+        if (now - capture.lastAccess > 600_000) diagnosisCaptures.delete(id);
+      if (name === "find_workspace_files" && (args.offset ?? 0) === 0) {
+        diagnosisCaptures.set(captureId, {
+          startedAt: now,
+          lastAccess: now,
+          roots: workspaceRoots(),
+          openVersions: diagnosisOpenVersions(),
+        });
+      }
+      const capture = diagnosisCaptures.get(captureId);
+      if (
+        !capture ||
+        JSON.stringify(capture.roots) !== JSON.stringify(workspaceRoots())
+      )
+        throw Error("Workspace changed during diagnosis");
+
+      capture.lastAccess = now;
+      if (name === "find_workspace_files") {
+        const result = await evidence.invoke(name, args, signal, {
+          dashboard: true,
+          diagnosis: true,
+          diagnosisCaptureId: captureId,
+        });
+        if (JSON.stringify(capture.roots) !== JSON.stringify(workspaceRoots()))
+          throw Error("Workspace changed during diagnosis");
+        return { ...result, workspaceRoots: capture.roots };
+      }
+      if (name !== "read_source_file") throw Error("Invalid diagnosis tool");
+      // 요청 이후 변경된 파일을 당시 내용으로 오인하지 않도록 첫 조각에서 검증한다.
+      const verifyOpenVersion = () => {
+        const opened = diagnosisOpenVersions();
+        if (capture.openVersions.get(args.file) !== opened.get(args.file))
+          throw Error("File changed after diagnosis request");
+      };
+      if (args.dashboardOffset === 0) verifyOpenVersion();
+      const result = await this.readDashboardSource(args, signal, {
+        diagnosis: true,
+        capturedBefore: capture.startedAt,
+      });
+      if (args.dashboardOffset === 0) verifyOpenVersion();
       return result;
     },
     invokeTool: (name, args, signal) => {
@@ -2127,6 +2204,7 @@ function createWorkSnapshots({
       for (const subscription of subscriptions) subscription.dispose();
       for (const controller of captureControllers) controller.abort();
       await Promise.allSettled([...pendingCaptures]);
+      diagnosisCaptures.clear();
       evidence.dispose();
       notebookFailures.clear();
       closedNotebookFailures.clear();

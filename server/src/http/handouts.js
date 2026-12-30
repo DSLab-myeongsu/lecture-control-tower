@@ -40,6 +40,7 @@ export function createHandoutsHandler({
   const recentByIp = new Map();
   const recentInvalidByIp = new Map();
   const recentByEvaluation = new Map();
+  const shutdown = new AbortController();
   let activePrepares = 0;
   let totalBytes = 0;
 
@@ -111,6 +112,12 @@ export function createHandoutsHandler({
 
   async function prepare(request, response, tunnel = false) {
     const { submission, evaluation } = await readJson(request, 1000);
+    if (response.destroyed) return;
+    if (shutdown.signal.aborted)
+      return sendJson(response, 503, {
+        error: UNAVAILABLE,
+        code: "SERVER_CLOSING",
+      });
     if (!SUBMISSION_ID.test(evaluation)) {
       const invalidLimit = checkRateLimit(request, tunnel, null);
       if (!invalidLimit.allowed) {
@@ -131,16 +138,23 @@ export function createHandoutsHandler({
       return sendJson(response, 503, { error: UNAVAILABLE });
     }
     activePrepares++;
-    let answer;
+    const clientCancellation = new AbortController();
+    const cancel = () => clientCancellation.abort();
+    response.once("close", cancel);
+    const signal = AbortSignal.any([
+      shutdown.signal,
+      clientCancellation.signal,
+      AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    ]);
     try {
-      answer = await fetch(`http://127.0.0.1:${port}/handout`, {
+      const answer = await fetch(`http://127.0.0.1:${port}/handout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           submission: SUBMISSION_ID.test(submission) ? submission : "",
           evaluation,
         }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal,
       });
       // 403에만 수강생에게 표시할 안내가 들어 있다.
       if (answer.status === 403) {
@@ -154,7 +168,10 @@ export function createHandoutsHandler({
         }
         return sendJson(response, 403, { error: message });
       }
-      if (!answer.ok) throw new Error("Handout failed");
+      if (!answer.ok) {
+        await answer.body?.cancel();
+        throw new Error("Handout failed");
+      }
       const declaredLength = Number(answer.headers.get("content-length"));
       if (Number.isFinite(declaredLength) && declaredLength > maxTotalBytes) {
         await answer.body?.cancel();
@@ -175,12 +192,19 @@ export function createHandoutsHandler({
           chunks.push(Buffer.from(value));
         }
       }
+      signal.throwIfAborted();
       const pdf = Buffer.concat(chunks, receivedBytes);
       const disposition = answer.headers.get("content-disposition");
       return sendJson(response, 200, {
         path: keep(evaluation, pdf, disposition),
       });
     } catch (error) {
+      if (response.destroyed || clientCancellation.signal.aborted) return;
+      if (shutdown.signal.aborted)
+        return sendJson(response, 503, {
+          error: UNAVAILABLE,
+          code: "SERVER_CLOSING",
+        });
       try {
         onError(error, { statusCode: 503 });
       } catch {
@@ -188,6 +212,7 @@ export function createHandoutsHandler({
       }
       return sendJson(response, 503, { error: UNAVAILABLE });
     } finally {
+      response.off("close", cancel);
       activePrepares--;
     }
   }
@@ -227,6 +252,7 @@ export function createHandoutsHandler({
   }
 
   handleHandout.close = () => {
+    shutdown.abort();
     for (const key of [...links.keys()]) remove(key);
     recentByIp.clear();
     recentInvalidByIp.clear();

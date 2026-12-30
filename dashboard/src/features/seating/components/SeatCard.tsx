@@ -13,6 +13,8 @@ import type { Seat, StudentStatus } from "../../../shared/types/dashboard";
 import {
   getSeatTone,
   getSeatConnectionLabel,
+  getSeatScreenShareLabel,
+  getSeatScreenShareState,
   isSeatProtected,
   type ActiveSeatHelpStatus,
 } from "../utils/seatStatus";
@@ -44,11 +46,11 @@ function SeatCard({
   const isSupporting = helpStatus === "in_progress";
   const hasError = !!studentStatus?.hasError;
   const isConnected = !!studentStatus?.isConnected;
-  const hasScreenShareRequest =
-    statusKnown &&
-    !isEditing &&
-    isConnected &&
-    studentStatus?.screenShareRequestState === "student_pending";
+  const screenShareState = !isEditing
+    ? getSeatScreenShareState(studentStatus, statusKnown)
+    : null;
+  const hasScreenShareIndicator = screenShareState !== null;
+  const screenShareLabel = getSeatScreenShareLabel(screenShareState);
 
   const isRecovering = Boolean(studentStatus?.isRecovering);
   const isProtected = isSeatProtected(studentStatus);
@@ -68,7 +70,7 @@ function SeatCard({
         connectionLabel,
         isSupporting && "지원 중",
         hasHelpRequest && "조교 호출",
-        hasScreenShareRequest && "화면 공유 요청",
+        screenShareLabel,
         hasError && "오류 발생",
       ]
         .filter(Boolean)
@@ -76,15 +78,18 @@ function SeatCard({
   return (
     <button
       type="button"
-      className={`lct-seat ${isOnline ? `online-seat ${!statusKnown ? "" : isConnected ? "online-connected" : "online-disconnected"}` : ""} ${tone} ${hasScreenShareRequest ? "share-pending" : ""} ${isEditing && isOnline && isProtected ? "protected" : ""} ${isSelected ? "selected" : ""} ${isEditing ? "editable" : ""}`}
+      className={`lct-seat ${isOnline ? `online-seat ${!statusKnown ? "" : isConnected ? "online-connected" : "online-disconnected"}` : ""} ${tone} ${hasScreenShareIndicator ? "share-pending" : ""} ${isEditing && isOnline && isProtected ? "protected" : ""} ${isSelected ? "selected" : ""} ${isEditing ? "editable" : ""}`}
       title={`${seat.label} · ${statusLabel}${isEditing && statusKnown ? (isProtected ? " · 번호 유지 · 이동·삭제 불가" : " · 클릭: 삭제 · 오른쪽 클릭: 선택 · 드래그: 이동") : ""}`}
       aria-label={`${seat.label}, ${statusLabel}`}
       aria-pressed={isSelected}
       disabled={disabled}
       onClick={onSelect}
     >
-      {hasScreenShareRequest && (
-        <span className="lct-seat-share-notification" title="화면 공유 요청">
+      {hasScreenShareIndicator && (
+        <span
+          className="lct-seat-share-notification"
+          title={screenShareLabel ?? "화면 공유"}
+        >
           <MonitorUp size={12} aria-hidden="true" />
         </span>
       )}

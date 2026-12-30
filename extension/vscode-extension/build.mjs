@@ -57,6 +57,11 @@ try {
     if (result.error || result.status !== 0)
       throw new Error(result.error?.message ?? "Extension compilation failed");
     await copyAssets(resolve(root, "src"), staging);
+    // 설치된 VSIX는 프로젝트 외부 경로에 의존하지 않도록 공통 포매터를 포함한다.
+    await cp(
+      resolve(root, "../../shared/console-format.cjs"),
+      resolve(staging, "logging/console-format.cjs"),
+    );
     const digest = createHash("sha256");
     async function hashFiles(directory) {
       for (const entry of (

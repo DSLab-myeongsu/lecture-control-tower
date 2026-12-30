@@ -7,7 +7,7 @@ if (!globalThis.crypto) {
   Object.defineProperty(globalThis, "crypto", { value: webcrypto });
 }
 
-function createHarness(t, fetchImpl) {
+function createHarness(t, fetchImpl, initialShareState = "active") {
   const session = {
     serverUrl: "http://127.0.0.1:3000",
     seatId: "online-1",
@@ -22,6 +22,12 @@ function createHarness(t, fetchImpl) {
   };
   const sessionValues = {};
   const rpcCalls = [];
+  const notifications = [];
+  const createdTabs = [];
+  const tabs = new Map();
+  let shareState = initialShareState;
+  const invite = "invite-1";
+  const shareId = "share-1";
 
   class FakeSocket {
     static OPEN = 1;
@@ -32,14 +38,25 @@ function createHarness(t, fetchImpl) {
     send(text) {
       const { requestId, action, packet } = JSON.parse(text);
       rpcCalls.push({ action, body: packet.body });
-      const data =
-        action === "chrome/state"
-          ? {
-              seatNumber: 1,
-              questionReplyCount: 0,
-              screenShareRequestState: "active",
-            }
-          : { ok: true };
+      let data = { ok: true };
+      if (action === "chrome/state") {
+        data = {
+          seatNumber: 1,
+          questionReplyCount: 0,
+          screenShareRequestState: shareState,
+          screenShareId: shareState === "active" ? shareId : null,
+          screenShareInvite: shareState === "accepted" ? invite : null,
+        };
+      } else if (action === "chrome/screen-share/start") {
+        shareState = "active";
+        data = { shareId };
+      } else if (action === "chrome/screen-share/stop") {
+        shareState = null;
+      } else if (action === "chrome/screen-share/cancel") {
+        shareState = "cancelled";
+      } else if (action === "questions/list") {
+        data = { questions: [] };
+      }
       queueMicrotask(() =>
         this.onmessage?.({
           data: JSON.stringify({
@@ -67,6 +84,9 @@ function createHarness(t, fetchImpl) {
   globalThis.chrome = {
     runtime: {
       id: "ext-test",
+      sendMessage: async (message) => {
+        notifications.push(message);
+      },
       getURL: (path) => `chrome-extension://ext-test/${path}`,
       onMessage: {
         addListener(fn) {
@@ -80,6 +100,18 @@ function createHarness(t, fetchImpl) {
       },
       onStartup: { addListener() {} },
       onInstalled: { addListener() {} },
+    },
+    tabs: {
+      async create(options) {
+        const tab = { id: createdTabs.length + 1, url: options.url };
+        createdTabs.push(tab);
+        tabs.set(tab.id, tab);
+        return tab;
+      },
+      async get(tabId) {
+        if (!tabs.has(tabId)) throw Error("Tab closed");
+        return tabs.get(tabId);
+      },
     },
     storage: {
       local: {
@@ -149,7 +181,14 @@ function createHarness(t, fetchImpl) {
     };
   };
 
-  return { sendMessage, connectPort, rpcCalls };
+  return {
+    sendMessage,
+    connectPort,
+    rpcCalls,
+    notifications,
+    createdTabs,
+    tabs,
+  };
 }
 
 test("slow frame upload does not block stop or state requests", async (t) => {
@@ -238,5 +277,116 @@ test("screen-share port disconnect dispatches cancel when only invite is bound",
         call.action === "chrome/screen-share/cancel" &&
         call.body.invite === "invite-only",
     ),
+  );
+});
+
+test("student floating cancellation stops the current active share", async (t) => {
+  const harness = createHarness(t, async () => Response.json({ ok: true }));
+  const response = await harness.sendMessage(
+    { type: "cancel-screen-share" },
+    "popup.html",
+  );
+  assert.equal(response.ok, true);
+  assert.ok(
+    harness.rpcCalls.some(
+      (call) =>
+        call.action === "chrome/screen-share/stop" &&
+        call.body.shareId === "share-1",
+    ),
+  );
+});
+
+test("accepted share opens only one selection tab and immediately invalidates cached state on start and stop", async (t) => {
+  const harness = createHarness(
+    t,
+    async () => Response.json({ ok: true }),
+    "accepted",
+  );
+  const open = () =>
+    harness.sendMessage({ type: "share-screen" }, "popup.html");
+  const read = () => harness.sendMessage({ type: "state" }, "popup.html");
+
+  const [first, second] = await Promise.all([open(), open()]);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  assert.equal(first.result.screenShareSelectionOpen, true);
+  assert.equal(second.result.screenShareSelectionOpen, true);
+  assert.equal(harness.createdTabs.length, 1);
+  assert.equal((await read()).result.state.screenShareRequestState, "accepted");
+
+  const beforeStart = harness.notifications.length;
+  const start = await harness.sendMessage({
+    type: "share-control",
+    action: "start",
+    invite: "invite-1",
+  });
+  assert.equal(start.ok, true);
+  assert.ok(
+    harness.notifications
+      .slice(beforeStart)
+      .some((message) => message.type === "state-updated"),
+  );
+  const active = await read();
+  assert.equal(active.result.state.screenShareRequestState, "active");
+  assert.equal(active.result.screenShareSelectionOpen, false);
+
+  const beforeStop = harness.notifications.length;
+  const stop = await harness.sendMessage({
+    type: "share-control",
+    action: "stop",
+    shareId: "share-1",
+  });
+  assert.equal(stop.ok, true);
+  assert.ok(
+    harness.notifications
+      .slice(beforeStop)
+      .some((message) => message.type === "state-updated"),
+  );
+  assert.equal((await read()).result.state.screenShareRequestState, null);
+});
+
+test("selection tab closure permits reopening and floating cancellation clears the selection state", async (t) => {
+  const harness = createHarness(
+    t,
+    async () => Response.json({ ok: true }),
+    "accepted",
+  );
+  const open = () =>
+    harness.sendMessage({ type: "share-screen" }, "popup.html");
+  await open();
+  harness.tabs.clear();
+  const reopened = await open();
+  assert.equal(reopened.result.screenShareSelectionOpen, true);
+  assert.equal(harness.createdTabs.length, 2);
+  const cancelled = await harness.sendMessage(
+    { type: "cancel-screen-share" },
+    "popup.html",
+  );
+  assert.equal(cancelled.result.state.screenShareRequestState, "cancelled");
+  assert.equal(cancelled.result.screenShareSelectionOpen, false);
+});
+
+test("a stale floating request button cannot open or cancel an already changed share", async (t) => {
+  const harness = createHarness(
+    t,
+    async () => Response.json({ ok: true }),
+    "accepted",
+  );
+  const response = await harness.sendMessage(
+    {
+      type: "share-screen",
+      expectedShareState: "student_pending",
+      expectedShareInvite: "invite-1",
+    },
+    "popup.html",
+  );
+  assert.equal(response.ok, true);
+  assert.equal(response.result.state.screenShareRequestState, "accepted");
+  assert.equal(harness.createdTabs.length, 0);
+  assert.equal(
+    harness.rpcCalls.some(
+      ({ action }) => action === "chrome/screen-share/cancel",
+    ),
+    false,
   );
 });

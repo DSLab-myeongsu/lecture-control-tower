@@ -877,6 +877,17 @@
   background: #652b2b;
   box-shadow: inset 3px 0 #f14c4c;
 }
+.lct-workbench .lct-work-line.focused.focused-warning {
+  background: #554619;
+  box-shadow: inset 3px 0 #cca700;
+}
+.lct-workbench .lct-work-line.focused.focused-warning > span {
+  color: #e4c442;
+}
+.lct-workbench .lct-work-line.focused.focused-neutral {
+  background: #263c50;
+  box-shadow: inset 3px 0 #3794ff;
+}
 .lct-workbench .lct-work-error,
 .lct-workbench .lct-work-explorer svg.lct-work-error {
   color: #f14c4c;
@@ -1147,12 +1158,48 @@
 .lct-editor-tab button:hover {
   background: #37373d;
 }
-.lct-editor-tabs {
+.lct-editor-tabbar {
   display: flex;
+  align-items: stretch;
   flex: 0 0 auto;
-  overflow-x: auto;
+  min-width: 0;
   background: #252526;
   border-bottom: 1px solid #383838;
+}
+.lct-editor-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  background: #252526;
+}
+.lct-editor-close-all {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border: 0;
+  border-left: 1px solid #383838;
+  padding: 0 9px;
+  background: #252526;
+  color: #ccc;
+  cursor: pointer;
+}
+.lct-editor-close-all:hover:not(:disabled) {
+  background: #37373d;
+  color: #fff;
+}
+.lct-editor-close-all:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.lct-work-resource-icon {
+  flex: 0 0 auto;
+}
+.lct-work-explorer details:not([open]) > summary .lct-folder-open,
+.lct-work-explorer details[open] > summary .lct-folder-closed {
+  display: none;
 }
 .lct-editor-tab {
   display: flex;
@@ -1410,4 +1457,53 @@
 .lct-diagnosis-snapshot {
   border-top: 1px solid var(--color-border);
   padding-top: 14px;
+}
+
+/* VS Code 계열 다크 팔레트. Highlight.js 문법 토큰은 원문 텍스트로 렌더링한다. */
+.lct-workbench .hljs-keyword,
+.lct-workbench .hljs-selector-tag {
+  color: #569cd6;
+}
+.lct-workbench .hljs-string,
+.lct-workbench .hljs-regexp {
+  color: #ce9178;
+}
+.lct-workbench .hljs-comment,
+.lct-workbench .hljs-quote {
+  color: #6a9955;
+}
+.lct-workbench .hljs-number,
+.lct-workbench .hljs-literal {
+  color: #b5cea8;
+}
+.lct-workbench .hljs-title,
+.lct-workbench .hljs-built_in,
+.lct-workbench .hljs-function {
+  color: #dcdcaa;
+}
+.lct-workbench .hljs-type,
+.lct-workbench .hljs-class {
+  color: #4ec9b0;
+}
+.lct-workbench .hljs-variable,
+.lct-workbench .hljs-attr,
+.lct-workbench .hljs-property,
+.lct-workbench .hljs-attribute {
+  color: #9cdcfe;
+}
+.lct-workbench .hljs-meta,
+.lct-workbench .hljs-symbol,
+.lct-workbench .hljs-selector-class {
+  color: #c586c0;
+}
+.lct-workbench .hljs-tag,
+.lct-workbench .hljs-name {
+  color: #569cd6;
+}
+.lct-workbench .lct-vscode-tabs .lct-terminal-updated {
+  background: #f5bd4b;
+  color: #242424;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 4px;
 }

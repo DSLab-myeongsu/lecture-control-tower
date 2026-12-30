@@ -52,8 +52,8 @@ test("Vite creates complete MV3 bundles with a fixed server for each build", asy
     assert.ok(!existsSync(resolve(directory, "options.html")));
     assert.doesNotMatch(manifest.name, /\(Dev\)$/);
     const configured = new URL(publicUrl);
-    assert.deepEqual(manifest.optional_host_permissions, [
-      "<all_urls>",
+    assert.deepEqual(manifest.optional_host_permissions, ["<all_urls>"]);
+    assert.deepEqual(manifest.host_permissions, [
       configured.protocol + "//" + configured.hostname + "/*",
     ]);
     for (const file of [

@@ -66,6 +66,20 @@ test("development debug host and production package inputs are isolated", async 
   assert.ok(existsSync(resolve(developmentRoot, developmentManifest.main)));
   assert.ok(existsSync(resolve(developmentRoot, "extension/extension.js.map")));
   assert.ok(!existsSync(resolve(productionRoot, "extension.js.map")));
+  // 두 배포 모드에 외부 프로젝트 경로가 필요 없는 동일한 공통 포매터를 포함한다.
+  const sharedFormatter = await readFile(
+    resolve(fixtureRoot, "shared/console-format.cjs"),
+  );
+  assert.deepEqual(
+    await readFile(resolve(productionRoot, "logging/console-format.cjs")),
+    sharedFormatter,
+  );
+  assert.deepEqual(
+    await readFile(
+      resolve(developmentRoot, "extension/logging/console-format.cjs"),
+    ),
+    sharedFormatter,
+  );
   assert.deepEqual(await readFile(productionMarker), productionDigest);
   assert.deepEqual(
     await readFile(resolve(productionRoot, "extension.js")),

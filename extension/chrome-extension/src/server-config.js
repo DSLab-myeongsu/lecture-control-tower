@@ -11,6 +11,9 @@ export async function authorizeStudentServer(
   permissions,
   serverUrl = SERVER_URL,
 ) {
-  if (!(await permissions.request(hostPermission(serverUrl))))
+  // 이미 부여된 서버 권한에는 추가 승인 요청이 필요 없다.
+  const permission = hostPermission(serverUrl);
+  if (await permissions.contains(permission)) return;
+  if (!(await permissions.request(permission)))
     throw Error("서버 접근 권한이 필요합니다.");
 }

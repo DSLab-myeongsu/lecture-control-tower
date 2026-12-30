@@ -129,6 +129,25 @@ export function createActivityLogStore(
   let lastFlushErrorAt = 0;
   let flushRetryDelayMs = 1_000;
   let nextFlushAttemptAt = 0;
+  let pendingRetryTimer = null;
+  let closed = false;
+
+  function clearPendingRetry() {
+    if (pendingRetryTimer) {
+      clearTimeout(pendingRetryTimer);
+      pendingRetryTimer = null;
+    }
+  }
+
+  function schedulePendingRetry() {
+    if (closed || !pendingWrites.size || pendingRetryTimer) return;
+    const delayMs = Math.max(0, nextFlushAttemptAt - Date.now());
+    pendingRetryTimer = setTimeout(() => {
+      pendingRetryTimer = null;
+      flushPending();
+    }, delayMs);
+    pendingRetryTimer.unref?.();
+  }
 
   function occurredAtMs(log) {
     let timestamp = occurredAtMsCache.get(log);
@@ -187,8 +206,15 @@ export function createActivityLogStore(
   }
 
   function flushPending({ force = false } = {}) {
-    if (!pendingWrites.size) return;
-    if (!force && Date.now() < nextFlushAttemptAt) return;
+    if (!pendingWrites.size) {
+      clearPendingRetry();
+      return;
+    }
+    if (!force && Date.now() < nextFlushAttemptAt) {
+      schedulePendingRetry();
+      return;
+    }
+    clearPendingRetry();
     for (const [entryId, pending] of pendingWrites) {
       try {
         ensureRunDirectory();
@@ -222,6 +248,7 @@ export function createActivityLogStore(
         if (!force) break;
       }
     }
+    if (pendingWrites.size) schedulePendingRetry();
   }
 
   function recoverPending(directory) {
@@ -757,6 +784,10 @@ export function createActivityLogStore(
     saveSurveySeatLayout,
     surveySeatRoster,
     flushPending,
+    close() {
+      closed = true;
+      clearPendingRetry();
+    },
     recordQuestion,
     recordAnalysis,
     recordHelpCapture,

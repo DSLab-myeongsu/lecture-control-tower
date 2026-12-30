@@ -10,6 +10,7 @@ test("source fallback is production and permissions target only the configured o
   ]) {
     await authorizeStudentServer(
       {
+        contains: async () => false,
         request: async (permission) => {
           assert.deepEqual(permission, { origins: [origin] });
           return true;
@@ -18,8 +19,23 @@ test("source fallback is production and permissions target only the configured o
       serverUrl,
     );
     await assert.rejects(
-      authorizeStudentServer({ request: async () => false }, serverUrl),
+      authorizeStudentServer(
+        { contains: async () => false, request: async () => false },
+        serverUrl,
+      ),
       /권한/,
     );
   }
+});
+
+test("already-granted fixed server permission does not request approval", async () => {
+  await authorizeStudentServer({
+    contains: async (permission) => {
+      assert.deepEqual(permission, {
+        origins: ["https://dslab-teaching-assistant.com/*"],
+      });
+      return true;
+    },
+    request: async () => assert.fail("already granted"),
+  });
 });

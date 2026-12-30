@@ -203,6 +203,7 @@ export default function SeatDetailPanel({
             sessionId={studentStatus.sessionId}
             available={studentStatus.screenShareAvailable !== false}
             requestState={studentStatus.screenShareRequestState}
+            operationId={studentStatus.screenShareOperationId}
             controlConnected={connectionStatus === "connected"}
           />
         )}
@@ -210,6 +211,9 @@ export default function SeatDetailPanel({
         <StudentWorkPanel
           key={`student-work:${seat.id}:${studentStatus?.sessionId ?? "empty"}`}
           seatId={seat.id}
+          liveTerminalCoverage={
+            studentStatus?.telemetrySummary?.monitoring?.terminalCoverage
+          }
           awaitingEditor={
             studentStatus?.floating && !studentStatus.editorConnected
           }

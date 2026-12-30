@@ -258,6 +258,12 @@ test("Chrome state retries over HTTP after an established socket drops or times 
   assert.equal((await second).seatNumber, 1);
   assert.equal(requests[2].packet.id, secondId);
 
+  await assert.rejects(
+    realtimePost(session, "chrome/signal"),
+    /다시 시도하는 중/,
+  );
+  assert.equal(sockets.length, 2);
+  t.mock.timers.tick(10_000);
   const action = realtimePost(session, "chrome/signal", { signal: "green" });
   const rejection = assert.rejects(action, /실시간 연결이 종료/);
   await new Promise(setImmediate);
@@ -329,7 +335,11 @@ test("transient RPC server errors fall back only for reads and respect cooldown"
   assert.equal(sockets[0].readyState, 3);
   await realtimePost(session, "chrome/state");
   assert.equal(sockets.length, 1);
-  await assert.rejects(realtimePost(session, "chrome/signal"), { status: 503 });
+  await assert.rejects(
+    realtimePost(session, "chrome/signal"),
+    /다시 시도하는 중/,
+  );
+  assert.equal(sockets.length, 1);
   assert.equal(requests.length, 2);
   await realtimePost(session, "disconnect");
 });
@@ -489,4 +499,125 @@ test("idempotent student mutations fall back to HTTP with the same request ID wh
   assert.equal(httpRequests[0].body.id, questionId);
   assert.equal(httpRequests[1].body.id, helpId);
   await realtimePost(session, "disconnect");
+});
+
+test("initial handshake failure and tunnel outage reconnect automatically without another popup request", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 100_000 });
+  t.mock.method(Math, "random", () => 0);
+  const sockets = [];
+  class FakeSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 0;
+      sockets.push(this);
+    }
+    close() {
+      this.readyState = 3;
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen?.();
+    }
+  }
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = FakeSocket;
+  const outages = [];
+  const opened = [];
+  setRealtimeHandlers({
+    onClose: (info) => outages.push(info),
+    onOpen: (info) => opened.push(info),
+  });
+  t.after(() => {
+    closeRealtime();
+    setRealtimeHandlers({});
+    globalThis.WebSocket = original;
+  });
+  const session = {
+    ...identity,
+    serverUrl: "https://dslab-teaching-assistant.com",
+    sessionToken: identity.ticket,
+  };
+  let httpStatus = 502;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({}, { status: httpStatus }),
+  );
+
+  // 502 Upgrade 실패는 브라우저에서 일반 error/close 이벤트로 전달된다.
+  const first = realtimePost(session, "chrome/state");
+  const rejected = assert.rejects(first, { status: 502 });
+  const staleClose = sockets[0].onclose;
+  sockets[0].onerror();
+  staleClose();
+  await rejected;
+  assert.equal(outages.length, 1);
+  ensureRealtime(session);
+  await assert.rejects(
+    realtimePost(session, "chrome/signal"),
+    /다시 시도하는 중/,
+  );
+  assert.equal(sockets.length, 1);
+  t.mock.timers.tick(3_749);
+  assert.equal(sockets.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(sockets.length, 2);
+  sockets[1].onerror();
+  t.mock.timers.tick(7_500);
+  assert.equal(sockets.length, 3);
+
+  httpStatus = 200;
+  sockets[2].open();
+  assert.equal(isRealtimeConnected(session), true);
+  assert.equal(opened.length, 1);
+  sockets[2].onmessage({
+    data: JSON.stringify({ event: "realtime:heartbeat" }),
+  });
+  // 서버 종료 또는 무응답 연결도 자동 재시도.
+  t.mock.timers.tick(45_000);
+  assert.equal(isRealtimeConnected(session), false);
+  t.mock.timers.tick(3_750);
+  assert.equal(sockets.length, 4);
+  sockets[3].open();
+  assert.equal(opened.at(-1).reconnected, true);
+
+  sockets[3].onclose();
+  closeRealtime();
+  t.mock.timers.tick(120_000);
+  assert.equal(
+    sockets.length,
+    4,
+    "명시적으로 연결을 종료하면 재시도하지 않는다",
+  );
+});
+
+test("switching sessions while connecting cancels the old handshake and timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 100_000 });
+  const sockets = [];
+  class ConnectingSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 0;
+      sockets.push(this);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = ConnectingSocket;
+  t.after(() => {
+    closeRealtime();
+    globalThis.WebSocket = original;
+  });
+  const session = { ...identity, sessionToken: identity.ticket };
+  const first = realtimePost(session, "chrome/signal");
+  const rejected = assert.rejects(first, /실시간 연결이 종료/);
+  ensureRealtime({ ...session, clientId: crypto.randomUUID() });
+  await rejected;
+  assert.equal(sockets[0].readyState, 3);
+  assert.equal(sockets.length, 2);
+  closeRealtime();
+  t.mock.timers.tick(120_000);
+  assert.equal(sockets.length, 2);
 });

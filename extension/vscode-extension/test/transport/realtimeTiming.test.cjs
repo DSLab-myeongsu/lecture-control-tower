@@ -79,9 +79,11 @@ test("wake notifications coalesce during a request and socket loss restores fast
         });
       },
       require(name) {
+        if (name === "./capture/powerShellIntegration")
+          return require("../../src/capture/powerShellIntegration");
         if (name === "vscode") return {};
         if (name === "ws") return FakeSocket;
-        if (name.startsWith("./network/"))
+        if (name.startsWith("./network/") || name.startsWith("./logging/"))
           return require("../../src/" + name.slice(2));
         return require(name);
       },
@@ -190,6 +192,8 @@ test("large realtime RPC response falls back to HTTP with the original request I
       setTimeout,
       clearTimeout,
       require(name) {
+        if (name === "./capture/powerShellIntegration")
+          return require("../../src/capture/powerShellIntegration");
         if (name === "vscode") return {};
         if (name === "./network/httpClient") {
           return {
@@ -207,7 +211,7 @@ test("large realtime RPC response falls back to HTTP with the original request I
             },
           };
         }
-        if (name.startsWith("./network/"))
+        if (name.startsWith("./network/") || name.startsWith("./logging/"))
           return require("../../src/" + name.slice(2));
         return require(name);
       },
@@ -254,10 +258,12 @@ test("editor reconnect waits for server heartbeat confirmation before resuming u
       setTimeout,
       clearTimeout,
       require(name) {
+        if (name === "./capture/powerShellIntegration")
+          return require("../../src/capture/powerShellIntegration");
         if (name === "vscode") return { workspace: { isTrusted: false } };
         if (name === "./network/helpCapture")
           return { captureHelpRequest() {} };
-        if (name.startsWith("./network/"))
+        if (name.startsWith("./network/") || name.startsWith("./logging/"))
           return require("../../src/" + name.slice(2));
         return require(name);
       },
@@ -317,6 +323,8 @@ test("heartbeat falls back to HTTP with the same request ID when realtime socket
       setTimeout,
       clearTimeout,
       require(name) {
+        if (name === "./capture/powerShellIntegration")
+          return require("../../src/capture/powerShellIntegration");
         if (name === "vscode") return {};
         if (name === "./network/httpClient") {
           return {
@@ -334,7 +342,7 @@ test("heartbeat falls back to HTTP with the same request ID when realtime socket
             },
           };
         }
-        if (name.startsWith("./network/"))
+        if (name.startsWith("./network/") || name.startsWith("./logging/"))
           return require("../../src/" + name.slice(2));
         return require(name);
       },

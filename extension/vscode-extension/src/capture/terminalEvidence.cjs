@@ -23,6 +23,15 @@ function terminalErrorLines(output) {
     /^.+?:\d+(?::\d+)?:\s*(?:fatal\s+)?error\b\s*[: ]*\S/i,
 
     /^.+?\(\d+(?:,\d+)*\):\s*(?:fatal\s+)?error\b\s*[: ]*\S/i,
+    // 실행 파일 탐색 및 런처 실패는 Traceback 없이도 직접 오류 근거가 된다.
+    /^Python was not found(?:;\s*run without arguments to install from the Microsoft Store\b.*|[.!]?)$/i,
+    /^No (?:suitable|installed) Python(?: (?:runtime|installation))?(?: was)? found[.!]?(?:\s.*)?$/i,
+    /^No Python at ['"].+?['"][.!]?$/i,
+    /^(?:Fatal error in launcher:\s*)?Unable to create process using\s+\S.+/i,
+    /^(?:\/usr\/bin\/)?env:\s*.+?:\s*(?:No such file or directory|Permission denied|not found)[.!]?$/i,
+    /^(?:[^:\s]+:\s*)?[^:\s]+:\s*(?:command not found|bad interpreter:\s*(?:No such file or directory|Permission denied))[.!]?$/i,
+    /^The system cannot find the (?:file|path) specified[.!]?$/i,
+    /^JAVA_HOME (?:is not set|is set to an invalid directory)\b/i,
     /^(?:[^:]+:\s*)?the term ['"].+?['"] is not recognized as the name of a cmdlet\b/i,
     /^['"].+?['"] is not recognized as an internal or external command\b/i,
     /^(?:[^:]+:\s*)?(?:용어|명령).*?(?:cmdlet|실행할 수 있는 프로그램).*?인식되지 않/i,

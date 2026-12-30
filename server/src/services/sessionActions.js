@@ -1,4 +1,8 @@
 import {
+  clearDiagnosisHistory,
+  clearPendingDiagnosisSnapshots,
+} from "./diagnosisHistory.js";
+import {
   issueSession,
   sessionToken,
   validReconnect,
@@ -26,8 +30,8 @@ function revokeAnalysisConsent(student) {
   for (const snapshot of student.analysisEventReferences?.values() ?? [])
     snapshot.aiAllowedAtCapture = false;
   student.aiResults?.clear();
-  student.diagnosisHistory?.clear();
-  student.pendingDiagnosisSnapshots?.clear();
+  clearDiagnosisHistory(student);
+  clearPendingDiagnosisSnapshots(student);
 }
 
 import {
@@ -45,6 +49,8 @@ import {
   closeScreenViewer,
   registerScreenViewer,
   mergeIceCandidates,
+  activeRelayViewers,
+  updateRelayViewer,
 } from "./screenSignaling.js";
 const MAX_SCREEN_FRAME_LENGTH = 900_000;
 const MAX_SCREEN_FRAME_BODY_BYTES = MAX_SCREEN_FRAME_LENGTH + 8192;
@@ -256,7 +262,11 @@ export function createSessionActions({
         )
           return reply(409, { error: "Session changed" });
         if (
-          (offer || close || candidates || iceComplete) &&
+          (offer ||
+            close ||
+            candidates ||
+            iceComplete ||
+            (relayRequested !== undefined && shareId !== undefined)) &&
           shareId !== share?.id
         )
           return reply(409, { error: "Share changed" });
@@ -284,16 +294,18 @@ export function createSessionActions({
             });
         }
         const now = Date.now();
-        const relayViewers = (share.relayViewers ??= new Map());
-        for (const [id, expiresAt] of relayViewers)
-          if (expiresAt <= now) relayViewers.delete(id);
-        if (relayRequested === true) relayViewers.set(viewerKey, now + 25_000);
-        else if (relayRequested === false) relayViewers.delete(viewerKey);
+        if (relayRequested !== undefined) {
+          const status = updateRelayViewer(
+            share,
+            viewerKey,
+            relayRequested,
+            now,
+          );
+          if (status !== 200) return reply(status, { error: "Viewer closed" });
+        }
         const viewer = viewers.get(viewerKey);
         if (viewer) {
           viewer.updatedAt = now;
-          if (relayRequested !== undefined)
-            viewer.relayRequested = relayRequested === true;
           if (viewer.trickle && offerSdp === viewer.offer.sdp) {
             mergeIceCandidates(viewer.offerCandidates, candidates);
             if (iceComplete === true) viewer.offerIceComplete = true;
@@ -316,7 +328,8 @@ export function createSessionActions({
         });
       }
       if (actionKey === "dashboard/screen-share/request") {
-        const { seatId, cancel, accept, sessionId } = readBody();
+        const { seatId, cancel, accept, sessionId, stop, operationId } =
+          readBody();
         const student = students.get(seatId);
         if (
           !student ||
@@ -329,6 +342,29 @@ export function createSessionActions({
             error:
               "수강생이 HTTPS 서버 주소로 다시 연결해야 화면 공유를 사용할 수 있습니다.",
           });
+        if (stop === true) {
+          const currentOperationId =
+            student.screenShare?.id ?? student.acceptedScreenShareInvite;
+          // 오래된 대시보드가 새로운 요청이나 공유를 종료하지 않도록 검증한다.
+          if (
+            sessionId !== student.telemetrySessionId ||
+            typeof operationId !== "string" ||
+            operationId !== currentOperationId ||
+            (!student.screenShare &&
+              student.screenShareRequestState !== "accepted")
+          )
+            return reply(409, { error: "화면 공유 상태가 변경되었습니다." });
+          const wasActive = Boolean(student.screenShare);
+          delete student.screenShare;
+          student.screenShareInvite = null;
+          student.acceptedScreenShareInvite = null;
+          student.screenShareRequestState = "cancelled";
+          student.screenShareRequestExpiresAt = null;
+          broadcastStudents();
+          if (wasActive) notify("screen:ended", { seatId });
+          wakeStudent(student);
+          return reply(200, { ok: true });
+        }
         if (accept === true) {
           if (
             sessionId !== student.telemetrySessionId ||
@@ -430,6 +466,7 @@ export function createSessionActions({
           student.screenShareRequestState = "cancelled";
           student.screenShareRequestExpiresAt = null;
           broadcastStudents();
+          wakeStudent(student);
           return reply(200, { ok: true });
         }
         if (action === "dismiss") {
@@ -489,6 +526,7 @@ export function createSessionActions({
             ...(browserShare ? { channel: "chrome" } : {}),
           };
           broadcastStudents();
+          if (browserShare) wakeStudent(student);
           return reply(200, {
             shareId: student.screenShare.id,
             iceServers: screenIceServers(stunUrls),
@@ -524,16 +562,8 @@ export function createSessionActions({
               if (entry.iceComplete === true) viewer.answerIceComplete = true;
             }
           }
-          const now = Date.now();
-          const relayViewers = (share.relayViewers ??= new Map());
-          for (const [id, expiresAt] of relayViewers)
-            if (expiresAt <= now) relayViewers.delete(id);
           return reply(200, {
-            relayRequested:
-              relayViewers.size > 0 ||
-              [...viewers.values()].some(
-                (viewer) => viewer.relayRequested === true,
-              ),
+            relayRequested: activeRelayViewers(share).size > 0,
             viewers: [...viewers].map(([viewerId, viewer]) => ({
               viewerId,
               offer: viewer.offer,
@@ -552,6 +582,7 @@ export function createSessionActions({
           delete student.screenShare;
           broadcastStudents();
           notify("screen:ended", { seatId });
+          wakeStudent(student);
           return reply(200, { ok: true });
         }
         if (

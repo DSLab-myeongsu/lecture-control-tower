@@ -235,7 +235,9 @@ function createOfficialEvidence({
     executions = new WeakMap(),
     terminalHistory = new Map(),
     outputReads = new WeakMap(),
-    unavailableTerminals = new Set();
+    unavailableTerminals = new Map(),
+    pendingTerminalIntegrations = new Map(),
+    observedTerminalCwds = new WeakMap();
   const failedDebugSessions = new Map(),
     failedTasks = new Map();
   // 동일 작업 디렉터리의 동일 명령 성공만 해당 오류를 해결한다.
@@ -285,23 +287,61 @@ function createOfficialEvidence({
         observation.candidates.push({ terminal, record });
     }
   };
-  const preexistingTerminals = new Set(vscode.window.terminals ?? []);
   let disposed = false;
   const debugFailed = () => failedDebugSessions.size > 0;
   const taskFailed = () => failedTasks.size > 0;
-  // 수집 시작 이후 Shell Integration이 관측한 명령만 사용한다.
+  const shareableTerminalCwd = (cwd) =>
+    Boolean(
+      cwd && !isProtectedUri(cwd) && vscode.workspace.getWorkspaceFolder(cwd),
+    );
+  // 기존 터미널도 연동 이후 실행되는 명령은 수집할 수 있다.
+  // 통합 스크립트 준비 중인 신규 터미널은 실패로 표시하지 않는다.
   const terminalCoverage = () => {
     const availableTerminals = vscode.window.terminals ?? [];
     if (!availableTerminals.length) return "none";
-    return availableTerminals.every(
-      (terminal) =>
-        Boolean(terminal.shellIntegration) &&
-        !unavailableTerminals.has(terminal) &&
-        !preexistingTerminals.has(terminal),
-    )
-      ? "integrated"
-      : "partial";
+    let pending = false;
+    for (const terminal of availableTerminals) {
+      if (
+        typeof vscode.window.onDidStartTerminalShellExecution !== "function" ||
+        typeof vscode.window.onDidEndTerminalShellExecution !== "function" ||
+        unavailableTerminals.has(terminal)
+      )
+        return "partial";
+      const cwd =
+        terminal.shellIntegration?.cwd ?? observedTerminalCwds.get(terminal);
+      if (
+        (!terminal.shellIntegration || !cwd) &&
+        pendingTerminalIntegrations.has(terminal)
+      ) {
+        pending = true;
+        continue;
+      }
+      if (!terminal.shellIntegration || !shareableTerminalCwd(cwd))
+        return "partial";
+    }
+    return pending ? "unknown" : "integrated";
   };
+  function terminalStatusChanged() {
+    onRuntimeStatusChange();
+    onTerminalChanged();
+  }
+  function cancelTerminalIntegrationWait(terminal) {
+    clearTimeout(pendingTerminalIntegrations.get(terminal));
+    pendingTerminalIntegrations.delete(terminal);
+  }
+  function waitForTerminalIntegration(terminal) {
+    cancelTerminalIntegrationWait(terminal);
+    if (!terminal.shellIntegration?.cwd) {
+      const timer = setTimeout(() => {
+        pendingTerminalIntegrations.delete(terminal);
+        if (!disposed && (vscode.window.terminals ?? []).includes(terminal))
+          terminalStatusChanged();
+      }, 5000);
+      timer.unref?.();
+      pendingTerminalIntegrations.set(terminal, timer);
+    }
+    terminalStatusChanged();
+  }
   const hasRuntimeError = () =>
     debugFailed() ||
     taskFailed() ||
@@ -311,24 +351,29 @@ function createOfficialEvidence({
     if (typeof event === "function") subscriptions.push(event(callback));
   };
   // 대시보드용 터미널 출력 외에 Agent 전용 이력은 추가로 저장하지 않는다.
+  for (const terminal of vscode.window.terminals ?? []) {
+    if (shareableTerminalCwd(terminal.shellIntegration?.cwd))
+      observedTerminalCwds.set(terminal, terminal.shellIntegration.cwd);
+  }
   listen(vscode.window.onDidStartTerminalShellExecution, (event) => {
     const cwd =
       event.execution.cwd ??
       event.shellIntegration?.cwd ??
-      event.terminal.shellIntegration?.cwd;
+      event.terminal.shellIntegration?.cwd ??
+      observedTerminalCwds.get(event.terminal);
     if (!canCollect()) return;
-    if (
-      !cwd ||
-      isProtectedUri(cwd) ||
-      !vscode.workspace.getWorkspaceFolder(cwd)
-    ) {
-      unavailableTerminals.add(event.terminal);
+    cancelTerminalIntegrationWait(event.terminal);
+    if (!shareableTerminalCwd(cwd)) {
+      observedTerminalCwds.delete(event.terminal);
+      unavailableTerminals.set(event.terminal, "cwd");
       terminals.delete(event.terminal);
       terminalHistory.delete(event.terminal);
-      onRuntimeStatusChange();
+      terminalStatusChanged();
       return;
     }
-    unavailableTerminals.delete(event.terminal);
+    observedTerminalCwds.set(event.terminal, cwd);
+    if (unavailableTerminals.get(event.terminal) !== "output")
+      unavailableTerminals.delete(event.terminal);
     const shellPath = event.terminal.creationOptions?.shellPath ?? "";
     const record = {
       executionId: randomUUID(),
@@ -405,11 +450,26 @@ function createOfficialEvidence({
         }
       } catch {
         reader.failed = true;
-        if (!disposed && terminals.get(event.terminal) === record) {
-          unavailableTerminals.add(event.terminal);
-          onRuntimeStatusChange();
+        if (
+          !disposed &&
+          canCollect() &&
+          terminals.get(event.terminal) === record
+        ) {
+          unavailableTerminals.set(event.terminal, "output");
+          terminalStatusChanged();
         }
       } finally {
+        if (
+          !reader.failed &&
+          !disposed &&
+          canCollect() &&
+          terminals.get(event.terminal) === record &&
+          unavailableTerminals.get(event.terminal) === "output"
+        ) {
+          // 수신 스트림이 실제로 복구된 이후에만 실패 상태를 제거한다.
+          unavailableTerminals.delete(event.terminal);
+          terminalStatusChanged();
+        }
         record.output = dashboardTerminalOutput(record);
         reader.done = true;
         if (!disposed && terminals.has(event.terminal) && canCollect())
@@ -485,21 +545,36 @@ function createOfficialEvidence({
       });
     }
   });
-  listen(vscode.window.onDidOpenTerminal, () => onRuntimeStatusChange());
-  listen(vscode.window.onDidChangeTerminalShellIntegration, () =>
-    onRuntimeStatusChange(),
+  listen(vscode.window.onDidOpenTerminal, waitForTerminalIntegration);
+  listen(
+    vscode.window.onDidChangeTerminalShellIntegration,
+    ({ terminal, shellIntegration }) => {
+      const integration = shellIntegration ?? terminal.shellIntegration;
+      if (integration?.cwd) {
+        cancelTerminalIntegrationWait(terminal);
+        if (shareableTerminalCwd(integration.cwd)) {
+          observedTerminalCwds.set(terminal, integration.cwd);
+          if (unavailableTerminals.get(terminal) === "cwd")
+            unavailableTerminals.delete(terminal);
+        }
+      } else if (!integration) {
+        observedTerminalCwds.delete(terminal);
+      }
+      terminalStatusChanged();
+    },
   );
   listen(vscode.window.onDidCloseTerminal, (terminal) => {
     terminals.delete(terminal);
     terminalHistory.delete(terminal);
     unavailableTerminals.delete(terminal);
+    observedTerminalCwds.delete(terminal);
     for (const [key, target] of terminalTargets.get(terminal)?.entries() ??
       []) {
       if (!unfingerprintedTerminalTargetKeys.delete(key))
         closedTerminalTargets.set(key, target);
     }
     terminalTargets.delete(terminal);
-    preexistingTerminals.delete(terminal);
+    cancelTerminalIntegrationWait(terminal);
     onRuntimeStatusChange();
     onTerminalChanged();
   });
@@ -725,6 +800,7 @@ function createOfficialEvidence({
     closedSourceCache.clear();
     closedSourceBytes = 0;
   }
+  const diagnosisListings = new Map();
   let projectPage = null,
     projectGeneration = 0;
   let fileChangeGeneration = 0;
@@ -789,7 +865,11 @@ function createOfficialEvidence({
   listen(vscode.workspace.onDidChangeWorkspaceFolders, () => {
     invalidateProject();
   });
-  async function dashboardProjectFolders(signal, onProgress = () => {}) {
+  async function dashboardProjectFolders(
+    signal,
+    onProgress = () => {},
+    maxFolders = Infinity,
+  ) {
     const folders = [];
     let limited = false;
     if (!vscode.workspace.fs.readDirectory) return { folders, limited };
@@ -817,6 +897,7 @@ function createOfficialEvidence({
           const uri = vscode.Uri.joinPath(directory, name);
           const file = relativeFile(uri);
           if (!file) continue;
+          if (folders.length >= maxFolders) return { folders, limited: true };
           folders.push(file);
           onProgress([file]);
           pending.push(uri);
@@ -1158,6 +1239,8 @@ function createOfficialEvidence({
     signal,
     {
       dashboard = false,
+      diagnosis = false,
+      diagnosisCaptureId,
       changedUris,
       detectErrors = false,
       capturedBefore,
@@ -1219,13 +1302,24 @@ function createOfficialEvidence({
               }),
         };
       case "find_workspace_files": {
-        const useCache = dashboard && watcher;
+        if (diagnosis) {
+          // 중단된 요청의 캐시만 정리하며 진행 중인 전체 수집 시간은 제한하지 않는다.
+          for (const [id, listing] of diagnosisListings)
+            if (Date.now() - listing.lastAccess > 600_000)
+              diagnosisListings.delete(id);
+        }
+        const useCache = dashboard && watcher && !diagnosis;
         const generation = projectGeneration;
 
+        const offset = args.offset ?? 0;
         let listing =
-          useCache && projectPage && Date.now() - projectPage.at < 30000
-            ? projectPage
-            : null;
+          diagnosis && offset > 0
+            ? diagnosisListings.get(diagnosisCaptureId)
+            : useCache && projectPage && Date.now() - projectPage.at < 30000
+              ? projectPage
+              : null;
+        if (diagnosis && offset > 0 && !listing)
+          throw Error("Diagnosis file listing expired");
         if (!listing) {
           const result = await listFiles(signal, dashboard);
           listing = {
@@ -1234,13 +1328,17 @@ function createOfficialEvidence({
               relativeFile(a).localeCompare(relativeFile(b)),
             ),
             searchLimited: result.searchLimited,
+            generation,
           };
+          if (diagnosis) {
+            diagnosisListings.set(diagnosisCaptureId, listing);
+          }
           if (useCache && generation === projectGeneration)
             projectPage = listing;
         }
+        if (diagnosis) listing.lastAccess = Date.now();
         const { files, searchLimited } = listing;
-        const offset = args.offset ?? 0,
-          pageSize = dashboard ? 400 : 200;
+        const pageSize = diagnosis ? 20 : dashboard ? 400 : 200;
         const page = [];
         let verificationIncomplete = false;
 
@@ -1262,13 +1360,22 @@ function createOfficialEvidence({
           if (dashboard) onProjectProgress(verifiedPaths);
         }
         let directoryListing = null;
-        if (dashboard && offset === 0 && !skipProjectFolders) {
-          directoryListing =
-            useCache && projectPage?.files === files
+        if (dashboard && (diagnosis || offset === 0) && !skipProjectFolders) {
+          directoryListing = diagnosis
+            ? listing.directoryListing
+            : useCache && projectPage?.files === files
               ? projectPage.directoryListing
               : null;
           if (!directoryListing) {
-            directoryListing = await dashboardProjectFolders(signal);
+            directoryListing = await dashboardProjectFolders(
+              signal,
+              undefined,
+              Infinity,
+            );
+            if (diagnosis) {
+              directoryListing.folders.sort();
+              listing.directoryListing = directoryListing;
+            }
             if (
               useCache &&
               projectPage?.files === files &&
@@ -1277,13 +1384,29 @@ function createOfficialEvidence({
               projectPage.directoryListing = directoryListing;
           }
         }
+        const nextOffset =
+          offset + pageSize <
+          Math.max(
+            files.length,
+            diagnosis ? (directoryListing?.folders.length ?? 0) : 0,
+          )
+            ? offset + pageSize
+            : null;
+        if (diagnosis && nextOffset === null)
+          diagnosisListings.delete(diagnosisCaptureId);
         return {
           files: page,
-          ...(directoryListing ? { folders: directoryListing.folders } : {}),
-          nextOffset:
-            offset + pageSize < files.length ? offset + pageSize : null,
+          ...(directoryListing
+            ? {
+                folders: diagnosis
+                  ? directoryListing.folders.slice(offset, offset + pageSize)
+                  : directoryListing.folders,
+              }
+            : {}),
+          nextOffset,
           searchLimited:
             searchLimited ||
+            (diagnosis && listing.generation !== projectGeneration) ||
             verificationIncomplete ||
             directoryListing?.limited === true,
         };
@@ -1973,6 +2096,7 @@ function createOfficialEvidence({
       disposed = true;
       for (const entry of fullReads.values()) clearTimeout(entry.timer);
       fullReads.clear();
+      diagnosisListings.clear();
       for (const subscription of subscriptions) subscription.dispose();
       terminals.clear();
       terminalHistory.clear();
@@ -1983,7 +2107,8 @@ function createOfficialEvidence({
       terminalTargets.clear();
       closedTerminalTargets.clear();
       unfingerprintedTerminalTargetKeys.clear();
-      preexistingTerminals.clear();
+      for (const terminal of pendingTerminalIntegrations.keys())
+        cancelTerminalIntegrationWait(terminal);
       clearClosedSources();
     },
   };

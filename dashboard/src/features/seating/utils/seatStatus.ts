@@ -59,3 +59,34 @@ export function getSeatTone(
 
 export const isSeatProtected = (student?: StudentStatus) =>
   Boolean(student?.isConnected || student?.isRecovering);
+
+export type SeatScreenShareBadgeState =
+  | "student_pending"
+  | "accepted"
+  | "active";
+
+const ACTIVE_SEAT_SCREEN_SHARE_STATES = new Set<string>([
+  "student_pending",
+  "accepted",
+  "active",
+]);
+
+export function getSeatScreenShareState(
+  studentStatus?: StudentStatus,
+  statusKnown = true,
+): SeatScreenShareBadgeState | null {
+  if (!statusKnown || !studentStatus?.isConnected) return null;
+  const state = studentStatus.screenShareRequestState;
+  if (typeof state === "string" && ACTIVE_SEAT_SCREEN_SHARE_STATES.has(state))
+    return state as SeatScreenShareBadgeState;
+  return null;
+}
+
+export function getSeatScreenShareLabel(
+  state: SeatScreenShareBadgeState | null,
+): string | null {
+  if (state === "student_pending") return "화면 공유 요청";
+  if (state === "accepted") return "화면 공유 대기";
+  if (state === "active") return "화면 공유 중";
+  return null;
+}

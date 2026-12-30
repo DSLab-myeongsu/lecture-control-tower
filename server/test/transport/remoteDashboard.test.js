@@ -408,3 +408,130 @@ test("dashboard login requires a same-origin HTTPS POST and never issues a cooki
     assert.equal(rejected.headers.get("set-cookie"), null);
   }
 });
+
+test("two authenticated remote WebSocket dashboards receive the same relay frame independently", async (t) => {
+  const { studentUrl, dashboardUrl, authHeaders, poll, action, request } =
+    await setup(t);
+  const students = makeClient(t, studentUrl, { extraHeaders: proxyHeaders });
+  const viewerHeaders = { ...authHeaders, Origin: `https://${host}` };
+  const remoteClients = Array.from({ length: 2 }, () =>
+    makeClient(t, dashboardUrl, { extraHeaders: viewerHeaders }),
+  );
+  const dashboards = await Promise.all(
+    remoteClients.map((client) => client.dashboard()),
+  );
+  const clientId = randomUUID();
+  const registration = await students.post("student/connect", {
+    seatNumber: 2,
+    attendanceMode: "online",
+    clientId,
+  });
+  assert.equal(registration.status, 200);
+  const student = { seatId: registration.data.seatId, clientId };
+  const snapshot = await poll();
+  const sessionId = snapshot.events
+    .find(({ event }) => event === "students")
+    .payload.find(({ seatId }) => seatId === student.seatId).sessionId;
+  const share = await students.post("student/screen-share/start", student);
+  assert.equal(share.status, 200);
+  const shareId = share.data.shareId;
+  const viewerIds = [randomUUID(), randomUUID()];
+  const relayIds = [randomUUID(), randomUUID()];
+  for (let index = 0; index < dashboards.length; index++) {
+    dashboards[index].emit("screen:subscribe", student.seatId);
+    assert.equal(
+      (
+        await action(
+          "screen-share/signal",
+          {
+            seatId: student.seatId,
+            sessionId,
+            shareId,
+            connectionId: relayIds[index],
+            relayRequested: true,
+          },
+          snapshot,
+          viewerIds[index],
+        )
+      ).status,
+      200,
+    );
+  }
+  assert.equal(
+    (
+      await students.post("student/screen-share/signal", {
+        ...student,
+        shareId,
+      })
+    ).data.relayRequested,
+    true,
+  );
+  const frame = Buffer.from([255, 216, 1, 255, 217]);
+  const received = Promise.all(
+    dashboards.map((dashboard) =>
+      once(dashboard, "screen:frame-available", {
+        signal: AbortSignal.timeout(5000),
+      }),
+    ),
+  );
+  assert.equal(
+    (
+      await students.post("student/screen-share/frame", {
+        ...student,
+        shareId,
+        frame,
+      })
+    ).status,
+    200,
+  );
+  for (const [payload] of await received)
+    assert.equal(payload.seatId, student.seatId);
+  // 각 알림을 수신한 조교가 운영 도메인의 프레임 조회 API를 독립적으로 호출한다.
+  const frames = await Promise.all(
+    dashboards.map(() =>
+      request(`/api/dashboard/screen-frame?seatId=${student.seatId}`, {
+        headers: { Accept: "image/jpeg" },
+      }),
+    ),
+  );
+  for (const response of frames) {
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), frame);
+  }
+
+  assert.equal(
+    (
+      await action(
+        "screen-share/signal",
+        {
+          seatId: student.seatId,
+          sessionId,
+          shareId,
+          connectionId: relayIds[0],
+          close: true,
+        },
+        snapshot,
+        viewerIds[0],
+      )
+    ).status,
+    200,
+  );
+  dashboards[0].emit("screen:subscribe", null);
+  assert.equal(
+    (
+      await students.post("student/screen-share/signal", {
+        ...student,
+        shareId,
+      })
+    ).data.relayRequested,
+    true,
+  );
+  const jpeg = await request(
+    `/api/dashboard/screen-frame?seatId=${student.seatId}`,
+    {
+      headers: { Accept: "image/jpeg" },
+    },
+  );
+  assert.equal(jpeg.status, 200);
+  assert.deepEqual(Buffer.from(await jpeg.arrayBuffer()), frame);
+});

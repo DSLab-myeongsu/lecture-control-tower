@@ -9,6 +9,7 @@ import {
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
+import { createDiagnosisCaptureWriter } from "../storage/diagnosisCaptureStore.js";
 import { writeAtomicJson } from "../storage/atomicFile.js";
 import {
   appendJsonRecordAsync,
@@ -67,7 +68,7 @@ const allowedSource =
 const excludedPath =
   /(?:^|\/)(?:node_modules|\.venv|venv|\.git|\.ssh|\.aws|\.vscode|\.idea|dist|build|__pycache__|\.ipynb_checkpoints|\.env(?:\.[^/]*)?|[^/]*(?:credential|secret|token|password|private[_-]?key)[^/]*)(?:\/|$)|\.(?:pem|key|pfx|p12|lock)$/i;
 
-function redactContent(value) {
+export function redactContent(value) {
   return String(value ?? "")
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
     .replace(
@@ -98,6 +99,20 @@ function redactCommand(value) {
   )
     return "[민감 명령 생략]";
   return redactContent(command);
+}
+
+// 진단 전용 전체 조회에도 일반 실습 스냅샷과 동일한 경로 제외 정책을 적용한다.
+export function diagnosisFilePath(value) {
+  if (
+    typeof value !== "string" ||
+    value.length > 512 ||
+    value.includes("\\") ||
+    value.split("/").some((part) => !part || part === "." || part === "..") ||
+    excludedPath.test(value) ||
+    /(?:^|\/)server\/data(?:\/|$)/i.test(value)
+  )
+    return null;
+  return relativeFile(value) === value ? value : null;
 }
 
 export function normalizeTelemetry(input) {
@@ -438,6 +453,16 @@ export function createTelemetryStore(root, run, { nested = false } = {}) {
     writePendingHelpLink,
     recordWork,
     loadDashboardWork,
+    createDiagnosisCapture(student) {
+      // 세션이 변경되어도 이전 수집이 새 세션 경로에 저장되지 않도록 고정한다.
+      const scope = {
+        seatId: student.seatId,
+        telemetrySessionId: student.telemetrySessionId,
+      };
+      return createDiagnosisCaptureWriter(diagnosisSnapshotRoot, (id) =>
+        diagnosisSnapshotPath(scope, id),
+      );
+    },
     saveDiagnosisSnapshot,
     loadDiagnosisSnapshot,
     linkHelp,

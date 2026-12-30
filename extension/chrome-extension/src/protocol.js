@@ -85,9 +85,12 @@ export async function post(
 
 // 브라우저 세션을 유지하고 동일 RPC 연결을 재사용한다.
 const HEARTBEAT_WATCHDOG_MS = 45_000;
+const CONNECTION_TIMEOUT_MS = 10_000;
+const RPC_TIMEOUT_MS = 10_000;
 let socket;
 let socketKey;
 let opening;
+let cancelOpening;
 let watchdogTimer;
 let reconnectTimer;
 let desiredSession;
@@ -133,15 +136,13 @@ function clearReconnect() {
   }
 }
 function scheduleReconnect() {
-  clearReconnect();
-  if (!desiredSession || !desiredKey) return;
-  const targetSession = desiredSession;
+  if (reconnectTimer !== undefined || !desiredSession || !desiredKey) return;
   const targetKey = desiredKey;
   const delay = Math.max(1_000, retryAt - Date.now());
   reconnectTimer = setTimeout(() => {
     reconnectTimer = undefined;
     if (desiredKey !== targetKey || !desiredSession) return;
-    void connectRealtime(targetSession, targetKey).catch(() => {});
+    void connectRealtime(desiredSession, targetKey).catch(() => {});
   }, delay);
   reconnectTimer.unref?.();
 }
@@ -151,12 +152,17 @@ function armWatchdog(connection, key, session) {
   watchdogTimer = setTimeout(() => {
     watchdogTimer = undefined;
     if (socket !== connection) return;
-    recordFailure(key);
-    disposeRealtime();
-    realtimeHandlers.onClose?.({ session });
-    scheduleReconnect();
+    failRealtime(connection, key, session, Error("실시간 생존 신호 시간 초과"));
   }, HEARTBEAT_WATCHDOG_MS);
   watchdogTimer.unref?.();
+}
+
+function failRealtime(connection, key, session, error) {
+  if (socket !== connection || socketKey !== key) return;
+  recordFailure(key);
+  disposeRealtime(error);
+  scheduleReconnect();
+  realtimeHandlers.onClose?.({ session });
 }
 export function closeRealtime() {
   desiredSession = undefined;
@@ -166,8 +172,12 @@ export function closeRealtime() {
   resetRetry(undefined);
   disposeRealtime();
 }
-function disposeRealtime() {
+function disposeRealtime(error = Error("실시간 연결이 종료되었습니다.")) {
   clearWatchdog();
+  // 연결 중 취소·세션 변경 시에도 대기 중인 호출과 타이머를 즉시 정리한다.
+  cancelOpening?.(error);
+  cancelOpening = undefined;
+  opening = undefined;
   const previousSocket = socket;
   socket = undefined;
   if (previousSocket) {
@@ -190,7 +200,6 @@ function disposeRealtime() {
       }
     }
   }
-  opening = undefined;
   socketKey = undefined;
   for (const { reject, timer } of pending.values()) {
     clearTimeout(timer);
@@ -207,55 +216,67 @@ function realtimeKey(session) {
     session.sessionToken,
   ]);
 }
+function rememberSession(session, key) {
+  if (desiredKey !== key) {
+    clearReconnect();
+    disposeRealtime();
+    resetRetry(key);
+    lastOpenedKey = undefined;
+  }
+  desiredSession = session;
+  desiredKey = key;
+}
+
 export function ensureRealtime(session) {
   if (!session?.sessionToken) return;
   const key = realtimeKey(session);
-  desiredSession = session;
-  desiredKey = key;
-  if (socketKey === key && (socket?.readyState === WebSocket.OPEN || opening))
-    return;
-  if (retryKey === key && Date.now() < retryAt) {
-    scheduleReconnect();
-    return;
-  }
+  rememberSession(session, key);
   void connectRealtime(session, key).catch(() => {});
 }
+
 async function connectRealtime(session, key) {
-  if (socketKey === key && socket?.readyState === WebSocket.OPEN) return socket;
+  if (desiredKey !== key) throw Error("실시간 연결이 변경되었습니다.");
   if (socketKey === key && opening) return opening;
+  if (socketKey === key && socket?.readyState === WebSocket.OPEN) return socket;
+  // 최초 연결, 자동 재연결, 사용자 RPC가 모두 동일한 재시도 제한을 사용한다.
+  if (retryKey === key && Date.now() < retryAt) {
+    scheduleReconnect();
+    throw Error("실시간 연결을 다시 시도하는 중입니다.");
+  }
   clearReconnect();
   disposeRealtime();
   socketKey = key;
-  const url = new URL(
-    "/api/student/companion-socket",
-    normalizeServer(session.serverUrl),
-  );
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  const connection = new WebSocket(url, [
-    "lct-session",
-    session.seatId,
-    session.clientId,
-    session.runId,
-    session.sessionToken,
-  ]);
-  socket = connection;
+  let connection;
+  try {
+    const url = new URL(
+      "/api/student/companion-socket",
+      normalizeServer(session.serverUrl),
+    );
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    connection = new WebSocket(url, [
+      "lct-session",
+      session.seatId,
+      session.clientId,
+      session.runId,
+      session.sessionToken,
+    ]);
+    socket = connection;
+  } catch (error) {
+    failRealtime(connection, key, session, error);
+    throw error;
+  }
   opening = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      if (socket === connection) {
-        recordFailure(key);
-        disposeRealtime();
-        realtimeHandlers.onClose?.({ session });
-        scheduleReconnect();
-      }
-      reject(Error("실시간 연결 시간 초과"));
-    }, 5000);
-    connection.onopen = () => {
+      failRealtime(connection, key, session, Error("실시간 연결 시간 초과"));
+    }, CONNECTION_TIMEOUT_MS);
+    cancelOpening = (error) => {
       clearTimeout(timer);
-      if (socket !== connection) {
-        connection.close();
-        reject(Error("실시간 연결이 변경되었습니다."));
-        return;
-      }
+      reject(error);
+    };
+    connection.onopen = () => {
+      if (socket !== connection) return;
+      clearTimeout(timer);
+      cancelOpening = undefined;
       opening = undefined;
       const reconnected = lastOpenedKey === key;
       lastOpenedKey = key;
@@ -263,15 +284,9 @@ async function connectRealtime(session, key) {
       resolve(connection);
       realtimeHandlers.onOpen?.({ session, reconnected });
     };
+    // 브라우저는 Upgrade 실패의 HTTP 상태(예: 502)를 제공하지 않는다.
     connection.onclose = connection.onerror = () => {
-      clearTimeout(timer);
-      reject(Error("실시간 연결 실패"));
-      if (socket === connection) {
-        recordFailure(key);
-        disposeRealtime();
-        realtimeHandlers.onClose?.({ session });
-        scheduleReconnect();
-      }
+      failRealtime(connection, key, session, Error("실시간 연결 실패"));
     };
     connection.onmessage = ({ data }) => {
       if (socket !== connection) return;
@@ -346,16 +361,14 @@ export async function realtimePost(
   const readOnly = action === "chrome/state";
   const httpFallbackOnDisconnect = readOnly;
   const key = realtimeKey(session);
-  if (retryKey !== key) resetRetry(key);
-  // WebSocket 장애 쿨다운 중에는 실시간 상태 동기화 조회만 HTTP로 대체한다.
-  if (httpFallbackOnDisconnect && Date.now() < retryAt)
-    return post(session, action, body, id);
+  rememberSession(session, key);
+  // 연결을 아직 한 번도 열지 못한 경우에도 상태 조회와 재연결은 독립적으로 진행한다.
   let connection;
   try {
     connection = await connectRealtime(session, key);
   } catch (error) {
-    if (retryKey === key && Date.now() >= retryAt) recordFailure(key);
-    if (httpFallbackOnDisconnect) return post(session, action, body, id);
+    if (httpFallbackOnDisconnect && desiredKey === key)
+      return post(session, action, body, id);
     throw error;
   }
   return new Promise((resolve, reject) => {
@@ -366,13 +379,9 @@ export async function realtimePost(
     const requestId = crypto.randomUUID();
     const timer = setTimeout(() => {
       pending.delete(requestId);
-      if (socket === connection) {
-        recordFailure(key);
-        disposeRealtime();
-        scheduleReconnect();
-      }
+      failRealtime(connection, key, session, Error("실시간 응답 시간 초과"));
       reject(Error("실시간 응답 시간 초과"));
-    }, 10000);
+    }, RPC_TIMEOUT_MS);
     pending.set(requestId, { resolve, reject, timer });
     try {
       connection.send(
@@ -381,27 +390,20 @@ export async function realtimePost(
     } catch (error) {
       pending.delete(requestId);
       clearTimeout(timer);
-      if (socket === connection) {
-        recordFailure(key);
-        disposeRealtime();
-        scheduleReconnect();
-      }
+      failRealtime(connection, key, session, error);
       reject(error);
     }
   }).catch((error) => {
     // 조회 RPC의 일시적 서버 오류는 연결을 정리하고 HTTP로 복구한다.
     if (readOnly && [500, 502, 503, 504].includes(error.status)) {
-      if (socket === connection && retryKey === key) {
-        recordFailure(key);
-        disposeRealtime();
-        scheduleReconnect();
-      }
-      return post(session, action, body, id);
+      failRealtime(connection, key, session, error);
+      if (desiredKey === key) return post(session, action, body, id);
     }
     // 상태 조회는 전송 후 응답을 잃어도 HTTP로 안전하게 다시 조회할 수 있다.
     if (
-      error.code === "REALTIME_HTTP_REQUIRED" ||
-      (readOnly && error.status === undefined)
+      desiredKey === key &&
+      (error.code === "REALTIME_HTTP_REQUIRED" ||
+        (readOnly && error.status === undefined))
     )
       return post(session, action, body, id);
     throw error;

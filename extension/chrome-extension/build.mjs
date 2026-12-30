@@ -115,10 +115,10 @@ export async function buildChromeExtension({
     const serverUrl = new URL(
       development ? developmentServerUrl : productionServerUrl,
     );
-    manifest.optional_host_permissions = [
-      "<all_urls>",
+    manifest.host_permissions = [
       serverUrl.protocol + "//" + serverUrl.hostname + "/*",
     ];
+    manifest.optional_host_permissions = ["<all_urls>"];
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 
     // 동일 소스의 반복 빌드에는 변경되지 않는 식별자를 사용한다.

@@ -21,15 +21,19 @@ const extensionSource = readFileSync(extensionPath, "utf8");
 
 function loadExtension({ storageRoot, fsPromisesOverride } = {}) {
   const channelLines = [];
+  const channelArguments = [];
   const statusBar = { show() {}, hide() {} };
   const vscode = {
     ExtensionMode: { Production: 1, Development: 2 },
     StatusBarAlignment: { Left: 1 },
     window: {
-      createOutputChannel: () => ({
-        appendLine: (line) => channelLines.push(line),
-        dispose() {},
-      }),
+      createOutputChannel: (...args) => {
+        channelArguments.push(args);
+        return {
+          appendLine: (line) => channelLines.push(line),
+          dispose() {},
+        };
+      },
       createStatusBarItem: () => statusBar,
       registerUriHandler: () => ({ dispose() {} }),
       showInformationMessage: () => {},
@@ -74,7 +78,7 @@ function loadExtension({ storageRoot, fsPromisesOverride } = {}) {
       delete: async () => {},
     },
   };
-  return { extension: module.exports, context, channelLines };
+  return { extension: module.exports, context, channelLines, channelArguments };
 }
 
 test("diagnostic logs are written incrementally as JSONL and old log files are pruned", async (t) => {
@@ -137,8 +141,10 @@ test("diagnostic log write failures are isolated and reported to the output chan
   extension.activate(context);
   await assert.doesNotReject(() => extension.deactivate());
   assert.ok(
-    channelLines.some(
-      (line) => JSON.parse(line).event === "extension_log_write_failed",
+    channelLines.some((line) =>
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}  WARN   VS Code +진단 로그 저장 실패$/.test(
+        line,
+      ),
     ),
   );
 });
@@ -153,11 +159,13 @@ test("production mode filters debug logs and redacts sensitive fields in details
   await extension.deactivate();
   // 운영 모드(extensionMode=1)에서는 info 이상이 기록되고 민감 패턴은 노출되지 않아야 한다.
   assert.ok(
-    channelLines.some(
-      (line) => JSON.parse(line).event === "extension_activated",
+    channelLines.some((line) =>
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}  INFO   VS Code +확장 프로그램 활성화/.test(
+        line,
+      ),
     ),
   );
-  assert.ok(!channelLines.some((line) => JSON.parse(line).level === "debug"));
+  assert.ok(!channelLines.some((line) => /  DEBUG  VS Code/.test(line)));
 });
 
 test("diagnostic log files older than retention TTL are pruned even under the file count limit", async (t) => {
@@ -182,4 +190,54 @@ test("diagnostic log files older than retention TTL are pruned even under the fi
   const files = readdirSync(logsDir);
   assert.ok(!files.includes(oldName));
   assert.ok(files.includes(freshName));
+});
+
+test("extension output uses the same line formatter as the server for every log level", async () => {
+  const { formatConsoleLine } =
+    await import("../../../../shared/console-logger.mjs");
+  const { formatExtensionOutputLine } = extensionRequire(
+    "./logging/extensionOutput.cjs",
+  );
+  const timestamp = "2026-12-29T14:20:00.000Z";
+  for (const level of ["debug", "info", "warn", "error"]) {
+    const line = formatExtensionOutputLine({
+      timestamp,
+      level,
+      event: "extension_activated",
+      transport: "fetch",
+    });
+    assert.equal(
+      line,
+      formatConsoleLine({
+        timestamp,
+        level,
+        module: "VS Code",
+        message: "확장 프로그램 활성화 · transport=fetch",
+      }),
+    );
+    assert.equal(line.includes("\x1b"), false);
+  }
+  const line = formatExtensionOutputLine({
+    timestamp,
+    level: "warn",
+    event: "http_request_failed",
+    errorMessage: "Bearer abcdefghijklmnop\nforged log",
+    diagnostic: { nested: "not in output" },
+  });
+  assert.doesNotMatch(line, /abcdefghijklmnop|\n|not in output/);
+  assert.match(line, /HTTP 요청 실패/);
+});
+
+test("extension output enables native log highlighting without duplicate prefixes", async () => {
+  const { extension, context, channelArguments, channelLines } =
+    loadExtension();
+  extension.activate(context);
+  await extension.deactivate();
+  assert.deepEqual(channelArguments, [["Lecture Control Tower", "log"]]);
+  assert.ok(channelLines.length > 0);
+  assert.match(
+    channelLines[0],
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}  INFO   VS Code {7}/,
+  );
+  assert.ok(channelLines.every((line) => !line.includes("\x1b")));
 });

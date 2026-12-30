@@ -6,6 +6,7 @@ import { projectRoot } from "./project-paths.mjs";
 import { loadServerConfig } from "../server/src/config.js";
 import { waitForServiceReady } from "./service-readiness.mjs";
 import { startReports } from "./reports.mjs";
+import { watchBuild } from "./watch-build.mjs";
 import {
   refreshProcessTable,
   processIdentity,
@@ -49,8 +50,7 @@ export function checkPort(port) {
   });
 }
 
-export const backendArguments = (development = false) => [
-  ...(development ? ["--watch", "--watch-preserve-output"] : []),
+export const backendArguments = () => [
   "--use-system-ca",
   "--env-file-if-exists=.env",
   "src/index.js",
@@ -65,21 +65,58 @@ export async function startBackend(
     (await refreshProcessTable({ fresh: true })).get(process.pid),
   );
   processes.onStop(() => clearLocalServerRuntimeForLauncher(launcherIdentity));
-  processes.startService(backendArguments(development), "server", {
-    label: "Server",
-    env: {
-      ...process.env,
-      LCT_MANAGED_RUNTIME: "1",
-      NODE_ENV: development ? "development" : "production",
-    },
-  });
+  const startServer = () =>
+    processes.startService(backendArguments(), "server", {
+      label: "Server",
+      shutdownPipe: true,
+      restartable: development,
+      env: {
+        ...process.env,
+        LCT_MANAGED_RUNTIME: "1",
+        NODE_ENV: development ? "development" : "production",
+      },
+    });
+  let backend = startServer();
   const runId = await waitForServiceReady("http://127.0.0.1:3000", {
     isStopping: processes.isStopping,
   });
-  startReports(processes.spawnManaged, processes.isStopping, {
-    logFile: development
-      ? null
-      : resolve(projectRoot, "report/data/report-runtime.jsonl"),
-  });
+  if (processes.isStopping()) throw new Error("Startup cancelled");
+  const stopReports = startReports(
+    processes.spawnManaged,
+    processes.isStopping,
+    {
+      logFile: development
+        ? null
+        : resolve(projectRoot, "report/data/report-runtime.jsonl"),
+    },
+  );
+  if (stopReports) processes.onStop(stopReports);
+  if (development) {
+    // 직접 관리하는 서버를 재시작해야 Windows에서도 기존 실행의 정리를 기다릴 수 있다.
+    watchBuild({
+      directory: "server",
+      label: "Server",
+      successMessage: "서버 재시작 완료 · 변경 감시",
+      paths: [
+        { path: "src", recursive: true },
+        { path: "../shared", recursive: true },
+        { path: "../extension/vscode-extension/src/network", recursive: true },
+        {
+          path: "../scripts",
+          files: ["dev-workspace.mjs", "project-paths.mjs"],
+        },
+        { path: ".", files: [".env"] },
+      ],
+      processes,
+      build: async () => {
+        await backend.stopForRestart();
+        if (processes.isStopping()) return;
+        backend = startServer();
+        await waitForServiceReady("http://127.0.0.1:3000", {
+          isStopping: processes.isStopping,
+        });
+      },
+    });
+  }
   return runId;
 }

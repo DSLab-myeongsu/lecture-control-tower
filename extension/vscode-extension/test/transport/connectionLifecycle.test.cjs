@@ -33,11 +33,14 @@ function createHarness({
   serverTerminal = false,
   responseFor,
   openFolder,
+  environmentVariableCollection,
+  powerShellPlatform = process.platform,
 } = {}) {
   const requests = [];
   const errors = [];
   const messages = [];
   const commands = new Map();
+  const executedCommands = [];
   const confirmations = [];
   const timers = new Map();
   const timerDelays = new Map();
@@ -96,6 +99,8 @@ function createHarness({
     },
     commands: {
       executeCommand: (name, uri, options) => {
+        executedCommands.push(name);
+        if (name === "workbench.action.focusWindow") return;
         assert.equal(name, "vscode.openFolder");
         return openFolder?.(uri, options);
       },
@@ -129,6 +134,17 @@ function createHarness({
     },
     require(name) {
       if (name === "vscode") return vscode;
+      if (name === "./capture/powerShellIntegration") {
+        const actual = extensionRequire(name);
+        return {
+          ...actual,
+          createPowerShellIntegration: (options) =>
+            actual.createPowerShellIntegration({
+              ...options,
+              platform: powerShellPlatform,
+            }),
+        };
+      }
       if (name === "ws") return undefined;
       if (name === "./network/processIdentity")
         return {
@@ -175,6 +191,7 @@ function createHarness({
     extensionMode: development ? 2 : 1,
     subscriptions: [],
     secrets,
+    environmentVariableCollection,
   });
   return {
     requests,
@@ -182,6 +199,7 @@ function createHarness({
     errors,
     messages,
     commands,
+    executedCommands,
     statusBar,
     timers,
     advanceClock: (milliseconds) => {
@@ -200,6 +218,9 @@ function createHarness({
       vscode.window.terminals = present
         ? [{ processId: Promise.resolve(process.pid) }]
         : [];
+    },
+    setTrusted: (trusted) => {
+      vscode.workspace.isTrusted = trusted;
     },
     setFolders: (nextFolders) => {
       vscode.workspace.workspaceFolders = nextFolders.map((fsPath) => ({
@@ -231,6 +252,7 @@ test("activation and Connect command wait for Chrome without registering a seat"
   await harness.commands.get("lectureControl.connect")();
   assert.match(harness.messages[0], /Chrome/);
   assert.deepEqual(harness.requests, []);
+  assert.deepEqual(harness.executedCommands, []);
   for (const command of ["requestHelp", "cancelHelp", "askQuestion"])
     assert.equal(harness.commands.has("lectureControl." + command), false);
   await harness.deactivate();
@@ -241,6 +263,8 @@ test("a valid Chrome ticket is exchanged for an editor token; disconnect only su
   await harness.pair();
   assert.equal(harness.errors.length, 0);
   assert.match(harness.statusBar.text, /온라인 3번/);
+  assert.deepEqual(harness.confirmations, []);
+  assert.deepEqual(harness.executedCommands, ["workbench.action.focusWindow"]);
   assert.equal(harness.requests[0].url, SERVER + "/api/student/editor/pair");
   assert.equal(harness.requests[0].headers.Authorization, "Bearer " + TICKET);
   assert.equal(harness.requests[0].packet.body.seatId, "online-3");
@@ -310,7 +334,8 @@ test("installed extension and debug host accept the fixed local and production a
         harness.requests[0].url,
         serverUrl + "/api/student/editor/pair",
       );
-      assert.match(harness.confirmations[0], /좌석/);
+      if (serverUrl === SERVER) assert.deepEqual(harness.confirmations, []);
+      else assert.match(harness.confirmations[0], /좌석/);
       await harness.deactivate();
     }
   }
@@ -359,15 +384,49 @@ test("fixed production origin reconnects across lecture runs without reinstallin
   assert.equal(harness.requests[2].url, SERVER + "/api/student/editor/pair");
   assert.equal(harness.requests[0].packet.runId, firstRun);
   assert.equal(harness.requests[2].packet.runId, nextRun);
-  assert.match(harness.confirmations[1], /dslab-teaching-assistant\.com/);
+  assert.deepEqual(harness.confirmations, []);
   await harness.deactivate();
 });
 
-test("declining server confirmation sends neither ticket nor workspace data", async () => {
+test("declining a change to another active seat sends no new ticket or workspace data", async () => {
   const harness = createHarness({ confirmation: "취소" });
   await harness.pair();
-  assert.match(harness.confirmations[0], /dslab-teaching-assistant\.com/);
-  assert.deepEqual(harness.requests, []);
+  await harness.pair({ seatId: "online-4", ticket: "C".repeat(43) });
+  assert.match(harness.confirmations[0], /좌석: online-4/);
+  assert.equal(harness.requests.length, 1);
+  assert.match(harness.statusBar.text, /온라인 3번/);
+  await harness.deactivate();
+});
+
+test("same student reconnects after a server run change without a confirmation", async () => {
+  const harness = createHarness({ confirmation: "취소" });
+  const clientId = randomUUID();
+  await harness.pair({ clientId, runId: randomUUID() });
+  await harness.pair({ clientId, runId: randomUUID(), ticket: "C".repeat(43) });
+  assert.deepEqual(harness.confirmations, []);
+  assert.equal(harness.requests.length, 2);
+  assert.ok(harness.requests.every(({ url }) => url.endsWith("/editor/pair")));
+  await harness.deactivate();
+});
+
+test("an expired or rejected ticket cannot activate a direct production connection", async () => {
+  const harness = createHarness({
+    responseFor: (url) =>
+      url.endsWith("/editor/pair")
+        ? {
+            ok: false,
+            status: 403,
+            json: async () => ({
+              error: "연동 코드가 만료되었거나 이미 사용되었습니다.",
+            }),
+          }
+        : undefined,
+  });
+  await harness.pair();
+  assert.deepEqual(harness.confirmations, []);
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.errors.length, 1);
+  assert.match(harness.statusBar.text, /미접속/);
   await harness.deactivate();
 });
 
@@ -447,7 +506,7 @@ test("the same installed extension changes servers only after Chrome approval an
     serverUrl: "http://127.0.0.1:3000",
     ticket: "C".repeat(43),
   });
-  assert.equal(harness.confirmations.length, 2);
+  assert.equal(harness.confirmations.length, 1);
   assert.deepEqual(
     harness.requests.map(({ url }) => url),
     [
@@ -472,6 +531,7 @@ test("additional consent can re-pair the same seat with a new ticket in the curr
   const identity = { clientId: randomUUID(), runId: randomUUID() };
   await harness.pair(identity);
   await harness.pair({ ...identity, ticket: "C".repeat(43) });
+  assert.deepEqual(harness.confirmations, []);
   assert.equal(harness.requests.length, 2);
   assert.ok(harness.requests.every(({ url }) => url.endsWith("/editor/pair")));
   assert.equal(
@@ -722,6 +782,10 @@ test("production URI on server VS Code window delegates to an already open eligi
     SERVER + "/api/student/editor/pair",
   );
   assert.equal(existingWindow.confirmations.length, 0);
+  assert.deepEqual(existingWindow.executedCommands, [
+    "workbench.action.focusWindow",
+  ]);
+  assert.deepEqual(serverWindow.executedCommands, []);
   await existingWindow.deactivate();
   await serverWindow.deactivate();
 });
@@ -956,7 +1020,7 @@ test("a server integrated terminal in an empty window is excluded", async (t) =>
   assert.equal(newWindow.requests[0].url, SERVER + "/api/student/editor/pair");
 });
 
-test("remote production connects directly even in the project folder and retains confirmation", async (t) => {
+test("remote production connects directly even in the project folder without duplicate confirmation", async (t) => {
   const fixture = createWindowRegistryFixture(t);
   const window = createHarness({
     folders: [fixture.projectRoot],
@@ -966,7 +1030,7 @@ test("remote production connects directly even in the project folder and retains
   await window.pair({ runId: fixture.runId });
   assert.equal(fixture.spawned.length, 0);
   assert.equal(window.requests[0].url, SERVER + "/api/student/editor/pair");
-  assert.equal(window.confirmations.length, 1);
+  assert.equal(window.confirmations.length, 0);
 });
 
 test("restored terminal in a new extension host excludes only that window", async (t) => {
@@ -1292,6 +1356,11 @@ test("development targeted handoff opens test-workspace in the eligible existing
   });
   await currentWindow.runTimers(750);
   assert.equal(openedFolders.length, 1);
+  assert.deepEqual(currentWindow.executedCommands, [
+    "workbench.action.focusWindow",
+    "vscode.openFolder",
+  ]);
+  assert.deepEqual(excludedWindow.executedCommands, []);
   assert.equal(
     openedFolders[0].uri.fsPath.toLowerCase(),
     practice.toLowerCase(),
@@ -1351,4 +1420,36 @@ test("an already open idle eligible window restores a session saved after its in
   await idle.runTimers(750);
   assert.equal(idle.requests[0].url, SERVER + "/api/student/editor/resume");
   assert.equal(idle.confirmations.length, 0);
+});
+
+test("PowerShell process environment is registered only after consent and trusted workspace, and removed on disconnect", async () => {
+  const environment = new Map();
+  const collection = {
+    persistent: true,
+    replace: (key, value) => environment.set(key, value),
+    delete: (key) => environment.delete(key),
+  };
+  const harness = createHarness({
+    trusted: false,
+    environmentVariableCollection: collection,
+    powerShellPlatform: "win32",
+  });
+  assert.equal(collection.persistent, false);
+  assert.equal(environment.size, 0);
+  await harness.pair();
+  assert.equal(environment.size, 0);
+  harness.setTrusted(true);
+  harness.setFolders([require("node:os").tmpdir()]);
+  assert.equal(environment.get("PSExecutionPolicyPreference"), "RemoteSigned");
+  harness.setFolders([]);
+  assert.equal(environment.size, 0);
+  harness.setFolders([require("node:os").tmpdir()]);
+  assert.equal(environment.get("PSExecutionPolicyPreference"), "RemoteSigned");
+  await harness.commands.get("lectureControl.disconnect")();
+  assert.equal(environment.size, 0);
+  assert.equal(
+    harness.commands.has("lectureControl.openIntegratedPowerShell"),
+    false,
+  );
+  await harness.deactivate();
 });

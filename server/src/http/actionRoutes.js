@@ -793,6 +793,10 @@ export function createActionRoutes({
                 student.screenShare?.channel === "chrome"
                   ? "active"
                   : (student.screenShareRequestState ?? null),
+              screenShareId:
+                student.screenShare?.channel === "chrome"
+                  ? student.screenShare.id
+                  : null,
               screenShareInvite: student.chromeOwner
                 ? (student.screenShareInvite ??
                   student.acceptedScreenShareInvite ??

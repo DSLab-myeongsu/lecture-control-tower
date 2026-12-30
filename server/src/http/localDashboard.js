@@ -15,6 +15,7 @@ export function isLocalDashboardRequest(request) {
       "x-forwarded-host",
       "cf-connecting-ip",
       "cf-ray",
+      "cf-visitor",
     ].some((header) => request.headers[header] !== undefined)
   )
     return false;

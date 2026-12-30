@@ -28,6 +28,9 @@ coverage/
 logs/
 *.log
 *.jsonl
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 
 # 캐시 및 임시 파일
 .cache/

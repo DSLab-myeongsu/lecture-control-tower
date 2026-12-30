@@ -78,7 +78,7 @@ export function createOnlineQuestions(
   function commit(question) {
     if (filePath) {
       try {
-        appendJsonRecord(filePath, { lectureId, runId, question });
+        appendJsonRecord(filePath, { lectureId, runId, question }, { flush: false });
       } catch {
         return false;
       }

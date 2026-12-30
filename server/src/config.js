@@ -113,6 +113,13 @@ export function loadConfig(
     maxConcurrentCommits > 4
   )
     throw new Error("MAX_CONCURRENT_COMMITS must be 1–4");
+  const maxConcurrentAnalyses = Number(env.MAX_CONCURRENT_ANALYSES || 2);
+  if (
+    !Number.isInteger(maxConcurrentAnalyses) ||
+    maxConcurrentAnalyses < 1 ||
+    maxConcurrentAnalyses > 16
+  )
+    throw new Error("MAX_CONCURRENT_ANALYSES must be 1–16");
   const lectureName = env.LECTURE_NAME ?? DEFAULT_LECTURE_NAME;
   if (!validLectureName(lectureName))
     throw new Error(
@@ -153,6 +160,7 @@ export function loadConfig(
     stunUrls,
     maxConcurrentUploads,
     maxConcurrentCommits,
+    maxConcurrentAnalyses,
     allowExternalHttp: env.ALLOW_EXTERNAL_HTTP === "1",
     tlsOptions: tlsEnabled
       ? {

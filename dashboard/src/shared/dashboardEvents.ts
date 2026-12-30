@@ -37,6 +37,7 @@ const eventNames = new Set([
   "online-question-changed",
   "question-tags",
   "work:changed",
+  "diagnosis-history-changed",
   "screen:ended",
   "survey:changed",
   "reports:changed",

@@ -1,5 +1,9 @@
 import {
   captureDiagnosisSnapshot,
+  discardDiagnosisSnapshot,
+  discardPendingDiagnosis,
+  clearPendingDiagnosisSnapshots,
+  incompleteDiagnosisSnapshot,
   loadDiagnosisEntry,
   saveDiagnosis,
 } from "../services/diagnosisHistory.js";
@@ -75,8 +79,15 @@ export function createRequestHandler({
   lectureSettings,
   log,
   notify = () => {},
+  maxConcurrentAnalyses = 2,
 }) {
+  const analysisLimit =
+    Number.isInteger(maxConcurrentAnalyses) && maxConcurrentAnalyses >= 1
+      ? maxConcurrentAnalyses
+      : 2;
   let activeAnalyses = 0;
+  let closing = false;
+  const activeAnalysisCancellations = new Set();
   // 스냅샷 동기화와 전체 파일 조회의 동시 조회 슬롯을 분리하여 경합(HTTP 429)을 방지한다.
   function createReadLimiter(globalLimit = 4, seatLimit = 2) {
     let active = 0;
@@ -151,7 +162,8 @@ export function createRequestHandler({
     if (!pending) return;
     const now = Date.now();
     for (const [token, entry] of pending) {
-      if (entry?.expiresAt && now >= entry.expiresAt) pending.delete(token);
+      if (entry?.expiresAt && now >= entry.expiresAt)
+        discardPendingDiagnosis(student, token);
     }
   };
   const handler = async (
@@ -511,7 +523,17 @@ export function createRequestHandler({
         const id = url.searchParams.get("analysisId");
         const history = student.diagnosisHistory ?? new Map();
         if (id) {
+          const sessionId = student.telemetrySessionId;
           const entry = await loadDiagnosisEntry(student, id, telemetryStore);
+          if (
+            students.get(student.seatId) !== student ||
+            student.telemetrySessionId !== sessionId ||
+            student.aiAllowed !== true ||
+            student.workSharingAllowed !== true
+          )
+            return sendJson(response, 403, {
+              error: "공유 동의가 필요합니다.",
+            });
           return sendJson(
             response,
             entry ? 200 : 404,
@@ -525,6 +547,7 @@ export function createRequestHandler({
             id,
             analyzedAt: entry.analysis.analyzedAt,
             errorType: entry.analysis.errorType,
+            capturePending: entry.capturePending === true,
           })),
         );
       }
@@ -621,7 +644,7 @@ export function createRequestHandler({
         );
         const student = students.get(seatId);
         if (student) {
-          student.pendingDiagnosisSnapshots?.delete(confirmationToken);
+          discardPendingDiagnosis(student, confirmationToken);
           prunePendingDiagnosisSnapshots(student);
           errorAnalyzer.cancelApproval?.(confirmationToken, {
             seatId,
@@ -680,20 +703,29 @@ export function createRequestHandler({
         )
           return sendJson(response, 200, student.aiResults.get(snapshotId));
         student.aiInFlight ??= new Set();
-        if (student.aiInFlight.size > 0 || activeAnalyses >= 2)
+        if (student.aiInFlight.size > 0 || activeAnalyses >= analysisLimit)
           return sendJson(response, 429, {
             error: "AI 분석이 진행 중입니다. 잠시 후 다시 시도하세요.",
           });
         const sessionId = student.telemetrySessionId;
+        const workspaceRevision = student.liveWorkspaceRevision;
         // 진단 요청 시점에 서버가 확보한 현재 작업 상태를 기준으로 고정한다.
         const errorEvidenceAt = student.telemetry?.errorEvidenceAt;
         const eventMetadata = snapshotMetadata;
         const hasConsent = () =>
+          !closing &&
           students.get(seatId) === student &&
           student.telemetrySessionId === sessionId &&
           hasSnapshotConsent(student, snapshotId) &&
           eventMetadata.aiAllowedAtCapture === true;
         const isScopeValid = hasConsent;
+        const historyConsent = () =>
+          !closing &&
+          students.get(seatId) === student &&
+          student.telemetrySessionId === sessionId &&
+          student.aiAllowed === true &&
+          student.workSharingAllowed === true &&
+          eventMetadata.aiAllowedAtCapture === true;
         const job =
           jobId === undefined
             ? null
@@ -702,7 +734,7 @@ export function createRequestHandler({
                 snapshotId,
                 hasConsent,
                 cancelApproval: (token) => {
-                  student.pendingDiagnosisSnapshots?.delete(token);
+                  discardPendingDiagnosis(student, token);
                   prunePendingDiagnosisSnapshots(student);
                   errorAnalyzer.cancelApproval?.(token, {
                     seatId,
@@ -719,14 +751,17 @@ export function createRequestHandler({
         student.aiInFlight.add(snapshotId);
         activeAnalyses++;
         const analysisController = job?.controller ?? new AbortController();
-        const captureController = new AbortController();
+        let captureController = new AbortController();
         let analysisCompleted = false;
+        let captureRetained = false;
+        let capturePromise = Promise.resolve({ snapshot: undefined });
         const cancelAnalysis = () => {
           analysisController.abort();
-          if (!analysisCompleted) captureController.abort();
+          if (!analysisCompleted && !captureRetained) captureController.abort();
         };
+        activeAnalysisCancellations.add(cancelAnalysis);
         const onAnalysisAbort = () => {
-          if (!analysisCompleted) captureController.abort();
+          if (!analysisCompleted && !captureRetained) captureController.abort();
         };
         analysisController.signal.addEventListener("abort", onAnalysisAbort, {
           once: true,
@@ -748,7 +783,9 @@ export function createRequestHandler({
             const canSend = () =>
               !analysisController.signal.aborted && isScopeValid();
             const canCapture = () =>
-              !captureController.signal.aborted && isScopeValid();
+              !captureController.signal.aborted &&
+              historyConsent() &&
+              student.liveWorkspaceRevision === workspaceRevision;
             const scopeChanged = () =>
               reply(
                 409,
@@ -762,8 +799,7 @@ export function createRequestHandler({
             // 진단 시작 시 선택된 불변 스냅샷을 읽는다.
 
             let eventSnapshot;
-            let diagnosisSnapshot;
-            let capturePromise = Promise.resolve({ snapshot: undefined });
+
             student.pendingDiagnosisSnapshots ??= new Map();
             prunePendingDiagnosisSnapshots(student);
             if (confirmationToken == null) {
@@ -780,6 +816,7 @@ export function createRequestHandler({
                 agentTools,
                 canCapture,
                 captureController.signal,
+                { telemetryStore, log },
               ).then(
                 (snapshot) => ({ snapshot }),
                 (error) => ({ error }),
@@ -787,9 +824,15 @@ export function createRequestHandler({
             } else {
               const pendingEntry =
                 student.pendingDiagnosisSnapshots.get(confirmationToken);
-              diagnosisSnapshot = pendingEntry?.snapshot ?? pendingEntry;
-              capturePromise = Promise.resolve({ snapshot: diagnosisSnapshot });
-              student.pendingDiagnosisSnapshots.delete(confirmationToken);
+              if (pendingEntry) {
+                eventSnapshot = pendingEntry.eventSnapshot;
+                captureController =
+                  pendingEntry.controller ?? captureController;
+                capturePromise =
+                  pendingEntry.capturePromise ??
+                  Promise.resolve({ snapshot: pendingEntry.snapshot });
+                student.pendingDiagnosisSnapshots.delete(confirmationToken);
+              }
             }
             const result = await errorAnalyzer.analyze(snapshotMetadata, {
               seatId,
@@ -821,7 +864,7 @@ export function createRequestHandler({
                     sessionId,
                   },
                 );
-              if (disconnected()) return;
+              if (closing || disconnected()) return;
               return scopeChanged();
             }
             if (result.budgetWarning) {
@@ -832,28 +875,18 @@ export function createRequestHandler({
                 inputTokens,
                 maxInputTokens,
               });
-              const capturedForPending = await capturePromise;
-              if (capturedForPending.error) {
-                log("warn", "ai_diagnosis_snapshot_capture_failed", {
-                  seatId,
-                  snapshotId,
-                  stage: "budget_warning",
-                  code: capturedForPending.error.code ?? "unknown",
-                });
-                diagnosisSnapshot = eventSnapshot;
-              } else {
-                diagnosisSnapshot = capturedForPending.snapshot;
-              }
-              if (diagnosisSnapshot) {
-                prunePendingDiagnosisSnapshots(student);
-                student.pendingDiagnosisSnapshots.set(
-                  result.budgetWarning.confirmationToken,
-                  {
-                    snapshot: diagnosisSnapshot,
-                    expiresAt: result.budgetWarning.expiresAt,
-                  },
-                );
-              }
+              // 긴 전체 수집 때문에 토큰 승인 응답이 만료되지 않도록 수집 작업을 보존한다.
+              if (!canSend()) return scopeChanged();
+              captureRetained = true;
+              student.pendingDiagnosisSnapshots.set(
+                result.budgetWarning.confirmationToken,
+                {
+                  capturePromise,
+                  controller: captureController,
+                  eventSnapshot,
+                  expiresAt: result.budgetWarning.expiresAt,
+                },
+              );
               return reply(409, result.budgetWarning);
             }
             if (result.verificationFailureReason === "model_preflight_failed")
@@ -870,28 +903,31 @@ export function createRequestHandler({
             };
             analysisCompleted = true;
             setAiResult(student, snapshotId, analysis);
+            const capturePending = Boolean(eventSnapshot);
             saveDiagnosis(
               student,
               analysis,
-              diagnosisSnapshot ?? eventSnapshot,
+              null,
               telemetryStore,
+              capturePending,
             );
             activityLogs.recordAnalysis(student, analysis);
             notify("activity-logs-changed", {});
             notify("work:changed", { seatId });
-            if (confirmationToken == null && eventSnapshot) {
+            notify("diagnosis-history-changed", { seatId });
+            if (capturePending) {
+              captureRetained = true;
+              // 분석 결과는 즉시 반환하되 이력은 수집 완료 후에만 확정한다.
               const historyScopeCheck = setInterval(() => {
-                if (!isScopeValid()) captureController.abort();
+                if (!historyConsent()) captureController.abort();
               }, 1000);
               historyScopeCheck.unref();
-              const historyCaptureTimeout = setTimeout(() => {
-                captureController.abort();
-              }, 15_000);
-              historyCaptureTimeout.unref();
               void capturePromise
                 .then((capturedForHistory) => {
-                  if (!isScopeValid() || captureController.signal.aborted)
+                  if (!historyConsent() || captureController.signal.aborted) {
+                    discardDiagnosisSnapshot(capturedForHistory.snapshot);
                     return;
+                  }
                   if (capturedForHistory.error) {
                     log("warn", "ai_diagnosis_snapshot_capture_failed", {
                       seatId,
@@ -899,21 +935,29 @@ export function createRequestHandler({
                       stage: "completed",
                       code: capturedForHistory.error.code ?? "unknown",
                     });
-                    return;
                   }
-                  if (capturedForHistory.snapshot) {
-                    saveDiagnosis(
-                      student,
-                      analysis,
-                      capturedForHistory.snapshot,
-                      telemetryStore,
-                    );
-                    notify("work:changed", { seatId });
-                  }
+                  saveDiagnosis(
+                    student,
+                    analysis,
+                    capturedForHistory.snapshot ??
+                      incompleteDiagnosisSnapshot(eventSnapshot),
+                    telemetryStore,
+                    false,
+                    log,
+                  );
+                  notify("diagnosis-history-changed", { seatId });
                 })
+                .catch((error) =>
+                  log("warn", "ai_diagnosis_snapshot_capture_failed", {
+                    seatId,
+                    snapshotId,
+                    stage: "save",
+                    code: error.code ?? "unknown",
+                  }),
+                )
                 .finally(() => {
                   clearInterval(historyScopeCheck);
-                  clearTimeout(historyCaptureTimeout);
+                  captureController.abort();
                 });
             }
             log("info", "ai_analysis_completed", {
@@ -923,7 +967,7 @@ export function createRequestHandler({
             });
             return reply(200, analysis);
           } catch (error) {
-            if (disconnected()) return;
+            if (closing || disconnected()) return;
             if (!hasConsent())
               return reply(409, {
                 error: "수강생 연결 또는 공유 상태가 변경되었습니다.",
@@ -951,6 +995,13 @@ export function createRequestHandler({
               onAnalysisAbort,
             );
             cancelAnalysis();
+            if (!captureRetained) {
+              captureController.abort();
+              void capturePromise
+                .then(({ snapshot }) => discardDiagnosisSnapshot(snapshot))
+                .catch(() => {});
+            }
+            activeAnalysisCancellations.delete(cancelAnalysis);
             student.aiInFlight.delete(snapshotId);
             activeAnalyses--;
           }
@@ -988,7 +1039,7 @@ export function createRequestHandler({
   // 조교 호출 시 현재 오류를 읽기 전용 Agent로 자동 분석한다.
   handler.analyzeHelp = async (student, helpRequest = null) => {
     const snapshotId = diagnosableSnapshotId(student);
-    if (!snapshotId || !errorAnalyzer.configured) return;
+    if (closing || !snapshotId || !errorAnalyzer.configured) return;
     student.aiInFlight ??= new Set();
     if (student.aiInFlight.size || activeAnalyses >= 2) return;
     const snapshot = student.workSnapshots.find(
@@ -996,6 +1047,8 @@ export function createRequestHandler({
     );
     const sessionId = student.telemetrySessionId;
     const analysisController = new AbortController();
+    const cancelAnalysis = () => analysisController.abort();
+    activeAnalysisCancellations.add(cancelAnalysis);
     const canSend = () =>
       !analysisController.signal.aborted &&
       students.get(student.seatId) === student &&
@@ -1013,6 +1066,8 @@ export function createRequestHandler({
     scopeMonitor.unref();
     student.aiInFlight.add(snapshotId);
     activeAnalyses++;
+    let capturePromise = Promise.resolve({ snapshot: null });
+    let captureSaved = false;
     try {
       const eventSnapshot = telemetryStore
         ? JSON.parse(
@@ -1021,14 +1076,15 @@ export function createRequestHandler({
             ).toString("utf8"),
           )
         : null;
-      if (!canSend()) return;
-      const capturePromise = eventSnapshot
+      if (!canSend() || student.workSharingAllowed !== true) return;
+      capturePromise = eventSnapshot
         ? captureDiagnosisSnapshot(
             eventSnapshot,
             student,
             agentTools,
             canSend,
             analysisController.signal,
+            { telemetryStore, log },
           ).then(
             (captured) => ({ snapshot: captured }),
             (error) => ({ error }),
@@ -1055,6 +1111,7 @@ export function createRequestHandler({
       )
         return;
       const capturedOutcome = await capturePromise;
+      if (!canSend() || student.workSharingAllowed !== true) return;
       if (capturedOutcome.error) {
         log("warn", "ai_diagnosis_snapshot_capture_failed", {
           seatId: student.seatId,
@@ -1062,7 +1119,8 @@ export function createRequestHandler({
           code: capturedOutcome.error.code ?? "unknown",
         });
       }
-      const diagnosisSnapshot = capturedOutcome.snapshot ?? eventSnapshot;
+      const diagnosisSnapshot =
+        capturedOutcome.snapshot ?? incompleteDiagnosisSnapshot(eventSnapshot);
       const analysis = {
         ...result,
         snapshotId,
@@ -1072,11 +1130,21 @@ export function createRequestHandler({
         ...(helpRequest?.id ? { helpRequestId: helpRequest.id } : {}),
       };
       activityLogs.recordAnalysis(student, analysis);
-      saveDiagnosis(student, analysis, diagnosisSnapshot, telemetryStore);
+      saveDiagnosis(
+        student,
+        analysis,
+        diagnosisSnapshot,
+        telemetryStore,
+        false,
+        log,
+      );
+      captureSaved = true;
       setAiResult(student, snapshotId, analysis);
       notify("activity-logs-changed", {});
       notify("work:changed", { seatId: student.seatId });
+      notify("diagnosis-history-changed", { seatId: student.seatId });
     } catch (error) {
+      if (closing) return;
       log("warn", "automatic_analysis_failed", {
         seatId: student.seatId,
         code: error.code ?? "unknown",
@@ -1084,6 +1152,11 @@ export function createRequestHandler({
     } finally {
       clearInterval(scopeMonitor);
       analysisController.abort();
+      if (!captureSaved)
+        void capturePromise
+          .then(({ snapshot }) => discardDiagnosisSnapshot(snapshot))
+          .catch(() => {});
+      activeAnalysisCancellations.delete(cancelAnalysis);
       student.aiInFlight.delete(snapshotId);
       activeAnalyses--;
     }
@@ -1096,8 +1169,14 @@ export function createRequestHandler({
     }
   };
   handler.close = () => {
+    if (closing) return;
+    closing = true;
+    for (const cancel of activeAnalysisCancellations) cancel();
+    activeAnalysisCancellations.clear();
     allowedFilesCache.clear();
     analysisJobs.close();
+    for (const student of students.values())
+      clearPendingDiagnosisSnapshots(student);
   };
   return handler;
 }

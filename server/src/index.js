@@ -35,6 +35,7 @@ if (
     localCallArchive: true,
     surveyEnabled: true,
   });
+  const consoleLog = createConsoleLogger("Server");
   let cleanupRuntime;
   let forceCloseTimer;
   let stopping = false;
@@ -45,17 +46,22 @@ if (
   function shutdown() {
     if (stopping) return;
     stopping = true;
+    consoleLog.info("서버 종료 중");
     releaseRuntime();
-    server.closeEventStreams();
+    if (process.env.LCT_SHUTDOWN_PIPE === "1") process.stdin.destroy();
+    // 신규 HTTP 요청을 먼저 차단하고 실시간 연결과 분석 작업을 종료한다.
     server.close();
+    server.closeEventStreams();
     server.closeIdleConnections?.();
-    // WebSocket 종료 프레임이 프록시와 클라이언트에 전달될 짧은 유예 후 남은 연결을 정리한다.
+    // 진행 중인 HTTP 응답에 유예 시간을 주고 남은 연결을 정리한다.
     forceCloseTimer = setTimeout(() => {
+      consoleLog.warn("HTTP 연결 종료 유예 시간 초과 · 남은 연결 정리");
       server.closeAllConnections();
-    }, 300);
+    }, 2000);
     forceCloseTimer.unref();
   }
   server.on("listening", () => {
+    if (stopping) return;
     try {
       const processTable = readProcessTable({ fresh: true });
       cleanupRuntime = writeLocalServerRuntime(
@@ -75,7 +81,8 @@ if (
       /* 홈 디렉터리 권한 제한 시에도 서버 실행은 유지한다. */
     }
   });
-  server.on("close", () => {
+  server.once("close", () => {
+    if (server.shutdownFailed) process.exitCode = 1;
     clearTimeout(forceCloseTimer);
     forceCloseTimer = undefined;
     releaseRuntime();
@@ -86,8 +93,12 @@ if (
     shutdown();
   });
   process.once("exit", releaseRuntime);
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  if (process.env.LCT_SHUTDOWN_PIPE === "1") {
+    process.stdin.once("end", shutdown);
+    process.stdin.resume();
+  }
   if (process.env.LCT_MANAGED_RUNTIME !== "1")
     createConsoleLogger("Server").info(`강의: ${options.lectureName}`);
   server.listen(port, host);

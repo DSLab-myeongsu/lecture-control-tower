@@ -34,6 +34,7 @@ export interface StudentStatus {
   sessionId?: string;
   screenShareAvailable?: boolean;
   screenShareRequestState?: string | null;
+  screenShareOperationId?: string | null;
   hasHelpRequest: boolean;
   activeHelpRequestId: string | null;
   hasError: boolean;

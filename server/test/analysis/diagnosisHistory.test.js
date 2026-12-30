@@ -275,3 +275,340 @@ test("terminal_error for test.py TypeError provides traceback and source in S1 a
   );
   assert.match(requests[0].messages[1].content, /def load_user\(\):/);
 });
+
+test("diagnosis preserves allowed paths, marks failed pages and files, and masks complete text", async () => {
+  const snapshot = {
+    projectFiles: ["obsolete.py"],
+    sources: [],
+    notebooks: [],
+  };
+  const requested = [];
+  const capture = await captureDiagnosisSnapshot(
+    snapshot,
+    {},
+    {
+      async invoke(_student, name, args) {
+        if (name === "find_workspace_files")
+          return args.offset === 0
+            ? {
+                ok: true,
+                data: {
+                  files: [
+                    "a.py",
+                    "b.py",
+                    ".env",
+                    "node_modules/a.js",
+                    "server/data/a.json",
+                  ],
+                  folders: ["empty", ".git"],
+                  nextOffset: 50,
+                },
+              }
+            : { ok: false };
+        requested.push(args.file);
+        if (args.file === "b.py") return { ok: false };
+        return {
+          ok: true,
+          data: {
+            file: args.file,
+            offset: 0,
+            nextOffset: null,
+            version: "a".repeat(64),
+            format: "text",
+            content: 'password="private-value"\nprint(1)',
+          },
+        };
+      },
+    },
+    () => true,
+  );
+  assert.deepEqual(capture.projectFiles, ["a.py", "b.py"]);
+  assert.deepEqual(capture.projectFolders, ["empty"]);
+  assert.deepEqual(capture.diagnosisMissingFiles, ["b.py"]);
+  assert.equal(capture.projectTruncated, true);
+  assert.deepEqual(requested.sort(), ["a.py", "b.py"]);
+  assert.equal(capture.sources[0].content, "[REDACTED]\nprint(1)");
+});
+
+test("diagnosis streams more than 2000 files and 16 MiB to disk and preserves incomplete file metadata", async () => {
+  const { createTelemetryStore } =
+    await import("../../src/repositories/studentTelemetry.js");
+  const { loadDiagnosisEntry } =
+    await import("../../src/services/diagnosisHistory.js");
+  const store = createTelemetryStore(null, {
+    id: "run",
+    startedAt: new Date().toISOString(),
+  });
+  const student = { seatId: "seat", telemetrySessionId: "session" };
+  const files = Array.from(
+    { length: 2002 },
+    (_, index) => `f${String(index).padStart(4, "0")}.py`,
+  );
+  const content = "x".repeat(9000);
+  try {
+    const reference = await captureDiagnosisSnapshot(
+      { sources: [], notebooks: [] },
+      student,
+      {
+        async invoke(_student, name, args) {
+          if (name === "find_workspace_files") {
+            const end = Math.min(args.offset + 20, files.length);
+            return {
+              ok: true,
+              data: {
+                files: files.slice(args.offset, end),
+                nextOffset: end < files.length ? end : null,
+              },
+            };
+          }
+          if (args.file === files[0] && args.dashboardOffset > 0)
+            return { ok: false };
+          const start = args.dashboardOffset;
+          const end = Math.min(start + 4500, content.length);
+          return {
+            ok: true,
+            data: {
+              file: args.file,
+              format: "text",
+              offset: start,
+              version: "a".repeat(64),
+              content: content.slice(start, end),
+              nextOffset: end < content.length ? end : null,
+            },
+          };
+        },
+      },
+      () => true,
+      undefined,
+      { telemetryStore: store },
+    );
+    assert.equal(reference.diskDiagnosis, true);
+    saveDiagnosis(student, { analysisId: "a" }, reference, store);
+    assert.equal(student.diagnosisHistory.get("a").snapshot, null);
+    assert.equal(student.diagnosisHistory.get("a").snapshotOffloaded, true);
+    const { snapshot } = await loadDiagnosisEntry(student, "a", store);
+    assert.deepEqual(snapshot.projectFiles, files);
+    assert.equal(snapshot.sources.length, files.length - 1);
+    assert.deepEqual(snapshot.diagnosisMissingFiles, [files[0]]);
+    assert.equal(snapshot.diagnosisCaptureErrors[0].file, files[0]);
+    assert.equal(snapshot.sources.at(-1).content, content);
+    assert.ok(
+      snapshot.sources.reduce(
+        (sum, source) => sum + Buffer.byteLength(source.content),
+        0,
+      ) >
+        16 * 1024 * 1024,
+    );
+  } finally {
+    store.close();
+  }
+});
+
+for (const { developmentMode, withApproval } of [
+  { developmentMode: true, withApproval: false },
+  { developmentMode: false, withApproval: false },
+  { developmentMode: true, withApproval: true },
+]) {
+  test(`full diagnosis history through HTTP in ${developmentMode ? "development" : "production"} mode${withApproval ? " after token approval" : ""}`, async (t) => {
+    const { startLectureHttpTest } =
+      await import("../../test-support/lectureHttp.js");
+    const { randomUUID } = await import("node:crypto");
+    const { setTimeout: delay } = await import("node:timers/promises");
+    const { post, get } = await startLectureHttpTest(t, {
+      developmentMode,
+      errorAnalyzer: {
+        configured: true,
+        async analyze(_snapshot, { confirmationToken }) {
+          if (withApproval && !confirmationToken)
+            return {
+              budgetWarning: {
+                confirmationToken: "test-approval",
+                expiresAt: Date.now() + 60_000,
+                inputTokens: 100,
+                maxInputTokens: 50,
+              },
+            };
+          return { analysisId: randomUUID(), errorType: "runtime" };
+        },
+      },
+    });
+    const student = { seatId: "seat-1", clientId: randomUUID() };
+    const snapshotId = randomUUID();
+    const snapshot = {
+      dashboardVersion: 1,
+      id: snapshotId,
+      capturedAt: new Date().toISOString(),
+      trigger: "diagnostic_error",
+      sources: [
+        { file: "main.py", content: "old", startLine: 1, totalLines: 1 },
+      ],
+      diagnostics: [
+        { file: "main.py", severity: "errors", line: 1, message: "error" },
+      ],
+    };
+    assert.equal((await post("student/connect", student)).status, 200);
+    assert.equal(
+      (
+        await post("student/work:sync", {
+          ...student,
+          aiAnalysisAllowed: true,
+          workSnapshots: [snapshot],
+          telemetry: {
+            summaryOnly: true,
+            schemaVersion: 1,
+            capturedAt: new Date().toISOString(),
+            diagnostics: { counts: { errors: 1 } },
+          },
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await post("student/heartbeat", {
+          ...student,
+          workSharingAllowed: true,
+        })
+      ).status,
+      200,
+    );
+    const work = await get("dashboard/work-snapshots?seatId=seat-1&view=list");
+    let response = await post("dashboard/error-analysis", {
+      seatId: student.seatId,
+      snapshotId,
+    });
+    if (withApproval) {
+      // 승인 요청과 결과는 파일 수집을 기다리지 않고 반환되어야 한다.
+      assert.equal(response.status, 409);
+      response = await post("dashboard/error-analysis", {
+        seatId: student.seatId,
+        snapshotId,
+        confirmationToken: response.body.confirmationToken,
+      });
+    }
+    assert.equal(response.status, 200);
+    const path = `dashboard/diagnosis-history?seatId=seat-1&sessionId=${work.sessionId}&analysisId=${response.body.analysisId}`;
+    let history;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const heartbeat = await post("student/heartbeat", student);
+      for (const job of heartbeat.body.agentToolBatch ?? []) {
+        assert.equal(job.purpose, "diagnosis");
+        const data =
+          job.name === "find_workspace_files"
+            ? {
+                files: ["main.py", "utils/helper.py"],
+                folders: ["utils", "empty"],
+                nextOffset: null,
+              }
+            : {
+                file: job.args.file,
+                content: job.args.file === "main.py" ? "print(1)" : "print(2)",
+                offset: 0,
+                nextOffset: null,
+                version: "b".repeat(64),
+                format: "text",
+              };
+        await post("student/agent:result", {
+          ...student,
+          toolId: job.id,
+          result: { ok: true, data },
+        });
+      }
+      history = await get(path);
+      if (history.snapshot) break;
+      await delay(20);
+    }
+    assert.deepEqual(history.snapshot?.projectFiles, [
+      "main.py",
+      "utils/helper.py",
+    ]);
+    assert.deepEqual(history.snapshot.projectFolders, ["empty", "utils"]);
+    assert.equal(
+      history.snapshot.sources.find(({ file }) => file === "utils/helper.py")
+        .content,
+      "print(2)",
+    );
+    assert.equal(history.snapshot.projectTruncated, false);
+  });
+}
+
+test("diagnosis broker allows pagination past 2000 only for history collection", async () => {
+  const { createAgentToolBroker } =
+    await import("../../src/services/agentToolBroker.js");
+  const broker = createAgentToolBroker();
+  const student = {};
+  const args = { offset: 2020 };
+  await assert.rejects(
+    broker.invoke(student, "find_workspace_files", args, () => true),
+  );
+  const pending = broker.invoke(
+    student,
+    "find_workspace_files",
+    args,
+    () => true,
+    {
+      purpose: "diagnosis",
+      captureId: "capture-id",
+    },
+  );
+  const job = broker.next(student);
+  assert.equal(job.args.offset, 2020);
+  broker.submit(student, job.id, { ok: true });
+  assert.deepEqual(await pending, { ok: true });
+});
+
+test("cancelled staged diagnosis is removed without persisting incomplete source", async () => {
+  const { createTelemetryStore } =
+    await import("../../src/repositories/studentTelemetry.js");
+  const { mkdtempSync, readdirSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "lct-cancelled-diag-"));
+  const store = createTelemetryStore(root, {
+    id: "run",
+    startedAt: new Date().toISOString(),
+  });
+  const student = { seatId: "seat", telemetrySessionId: "session" };
+  const controller = new AbortController();
+  try {
+    await assert.rejects(
+      captureDiagnosisSnapshot(
+        { sources: [], notebooks: [] },
+        student,
+        {
+          async invoke(_student, name, args) {
+            if (name === "find_workspace_files")
+              return {
+                ok: true,
+                data: { files: ["a.py", "b.py"], nextOffset: null },
+              };
+            if (args.file === "b.py") controller.abort();
+            return {
+              ok: true,
+              data: {
+                file: args.file,
+                offset: 0,
+                nextOffset: null,
+                format: "text",
+                version: "a".repeat(64),
+                content: "print(1)",
+              },
+            };
+          },
+        },
+        () => true,
+        controller.signal,
+        { telemetryStore: store },
+      ),
+      /cancelled/,
+    );
+    assert.ok(
+      !readdirSync(root, { recursive: true }).some(
+        (path) => path.includes(".capture-") || path.endsWith("snapshot.json"),
+      ),
+    );
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

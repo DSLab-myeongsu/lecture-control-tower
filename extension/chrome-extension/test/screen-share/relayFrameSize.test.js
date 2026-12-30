@@ -90,3 +90,42 @@ for (const [label, relativePath, streamVar] of [
     );
   });
 }
+
+test("Chrome refreshes unchanged relay frames before server expiry", async () => {
+  const source = readFileSync(
+    new URL("../../src/share.js", import.meta.url),
+    "utf8",
+  );
+  const start = source.indexOf("function scheduleRelay()");
+  const end = source.indexOf("function setRelay(", start);
+  let callback;
+  let now = 1000;
+  let sent = 0;
+  const context = {
+    relayActive: true,
+    finished: false,
+    relayTimer: null,
+    relayInFlight: false,
+    lastRelayFrame: null,
+    lastRelayFrameAt: 0,
+    captureJpegBase64: () => "same-jpeg",
+    call: async () => {
+      sent++;
+    },
+    Date: { now: () => now },
+    setTimeout: (fn) => {
+      callback = fn;
+      return 1;
+    },
+  };
+  runInNewContext(source.slice(start, end), context);
+  context.scheduleRelay();
+  await callback();
+  assert.equal(sent, 1);
+  now = 5999;
+  await callback();
+  assert.equal(sent, 1);
+  now = 6000;
+  await callback();
+  assert.equal(sent, 2);
+});

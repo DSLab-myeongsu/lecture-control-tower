@@ -60,6 +60,7 @@ test("local dashboard rejects every supported forwarding header and cross-site n
     "x-forwarded-host": "remote.example",
     "cf-connecting-ip": "192.0.2.10",
     "cf-ray": "test",
+    "cf-visitor": '{"scheme":"https"}',
     "sec-fetch-site": "cross-site",
   })) {
     assert.equal(

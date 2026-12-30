@@ -28,6 +28,7 @@ export function initializeBackground({
   const disconnectRetryIntervalMs = 30_000;
   let cachedState;
   let cachedQuestions;
+  let stateRevision = 0;
 
   async function restoreSession() {
     // 미확인 좌석 등록과 강사 인증을 동시에 복원하지 않는다.
@@ -84,6 +85,7 @@ export function initializeBackground({
       "replyCount",
       "notifiedReplyCount",
       "capture",
+      "screenShareSelection",
     ]);
   }
   async function loadSession() {
@@ -165,11 +167,12 @@ export function initializeBackground({
   }
   function sessionView(session) {
     const postSurveyPath = resolvePostSurveyPath(session);
+    const online = session.seatId.startsWith("online-");
     return {
       connected: true,
-      helpCaptureConsent: session.helpCaptureConsent,
+      helpCaptureConsent: online ? false : session.helpCaptureConsent,
       editorConsent: session.editorConsent,
-      online: session.seatId.startsWith("online-"),
+      online,
       seatNumber: session.seatNumber ?? Number(session.seatId.split("-")[1]),
       surveyPending: Boolean(session.surveyPath && !session.surveyDismissed),
       surveyAvailable: Boolean(session.surveyPath),
@@ -199,7 +202,9 @@ export function initializeBackground({
     delete consentRecords[key];
     consentRecords[key] = {
       editorConsent: session.editorConsent,
-      helpCaptureConsent: session.helpCaptureConsent,
+      helpCaptureConsent: session.seatId.startsWith("online-")
+        ? false
+        : session.helpCaptureConsent,
     };
     await recoveryStorage.set({
       consentRecords: pruneStoredRecords(consentRecords),
@@ -209,7 +214,11 @@ export function initializeBackground({
   async function restoreConsentRecord(session) {
     const { consentRecords = {} } = await recoveryStorage.get("consentRecords");
     const record = consentRecords[consentRecordKey(session)];
-    if (record) Object.assign(session, record);
+    if (record) {
+      Object.assign(session, record);
+      if (session.seatId.startsWith("online-"))
+        session.helpCaptureConsent = false;
+    }
   }
   // 설문 제출 식별자는 연결 세션과 분리하여 동일 강의 실행 및 좌석에서 복원한다.
   function surveyRecordKey(session) {
@@ -294,6 +303,10 @@ export function initializeBackground({
       /* 열린 팝업이 없는 경우 무시한다. */
     }
   }
+  function invalidateState() {
+    cachedState = undefined;
+    stateRevision += 1;
+  }
   function notifyStateUpdated() {
     try {
       chrome.runtime
@@ -318,6 +331,48 @@ export function initializeBackground({
       .replaceAll("+", "-")
       .replaceAll("/", "_");
   }
+  function sharePageUrl(session, invite) {
+    return (
+      chrome.runtime.getURL("share.html") +
+      "?server=" +
+      encodeURIComponent(session.serverUrl) +
+      "#" +
+      invite
+    );
+  }
+  async function hasShareSelection(session, state) {
+    if (state?.screenShareRequestState !== "accepted") return false;
+    const { screenShareSelection } = await storage.get("screenShareSelection");
+    if (
+      !screenShareSelection ||
+      screenShareSelection.sessionToken !== session.sessionToken ||
+      screenShareSelection.invite !== state.screenShareInvite
+    )
+      return false;
+    try {
+      const tab = await chrome.tabs.get(screenShareSelection.tabId);
+      const url = tab.pendingUrl ?? tab.url;
+      return (
+        !url ||
+        url === sharePageUrl(session, state.screenShareInvite) ||
+        (tab.status === "loading" && url === "about:blank")
+      );
+    } catch {
+      return false;
+    }
+  }
+  async function clearShareSelection(session, invite) {
+    const { screenShareSelection } = await storage.get("screenShareSelection");
+    if (
+      screenShareSelection &&
+      screenShareSelection.sessionToken === session.sessionToken &&
+      (invite === undefined || screenShareSelection.invite === invite)
+    ) {
+      await storage.remove("screenShareSelection");
+      return true;
+    }
+    return false;
+  }
   async function refresh(
     session,
     readQuestions = true,
@@ -330,23 +385,27 @@ export function initializeBackground({
         if (cachedState.error) throw cachedState.error;
         state = cachedState.value;
       } else {
+        const revision = stateRevision;
         try {
           state = await post(
             session,
             "chrome/state",
             surveyTrackingBody(session),
           );
-          cachedState = {
-            token: session.sessionToken,
-            checkedAt: clock(),
-            value: state,
-          };
+          // 조회 중 변경 알림이 도착하면 이전 응답을 캐시에 남기지 않는다.
+          if (revision === stateRevision)
+            cachedState = {
+              token: session.sessionToken,
+              checkedAt: clock(),
+              value: state,
+            };
         } catch (error) {
-          cachedState = {
-            token: session.sessionToken,
-            checkedAt: clock(),
-            error,
-          };
+          if (revision === stateRevision)
+            cachedState = {
+              token: session.sessionToken,
+              checkedAt: clock(),
+              error,
+            };
           throw error;
         }
       }
@@ -392,6 +451,7 @@ export function initializeBackground({
       seatNumber: state.seatNumber,
       state,
       unreadReplyCount,
+      screenShareSelectionOpen: await hasShareSelection(session, state),
     };
     if (!readQuestions) return result;
     try {
@@ -659,8 +719,11 @@ export function initializeBackground({
           (session.editorConsent?.aiAnalysisAllowed === true ||
             message.consents?.aiAnalysisAllowed === true),
       };
-      if (message.consents?.captureConsent === true)
+      if (session.seatId.startsWith("online-")) {
+        session.helpCaptureConsent = false;
+      } else if (message.consents?.captureConsent === true) {
         session.helpCaptureConsent = true;
+      }
       await saveConsentRecord(session);
       return refresh(session);
     }
@@ -683,9 +746,10 @@ export function initializeBackground({
           (session.editorConsent?.aiAnalysisAllowed === true ||
             message.consents?.aiAnalysisAllowed === true),
       };
-      session.helpCaptureConsent =
-        session.helpCaptureConsent === true ||
-        message.consents?.captureConsent === true;
+      session.helpCaptureConsent = session.seatId.startsWith("online-")
+        ? false
+        : session.helpCaptureConsent === true ||
+          message.consents?.captureConsent === true;
       session.surveyDismissed = true;
       await saveConsentRecord(session);
       return refresh(session);
@@ -796,44 +860,92 @@ export function initializeBackground({
       const { capture } = await storage.get("capture");
       return { image: capture };
     }
-    if (type === "share-screen") {
-      const current = await refresh(session);
+    if (type === "share-screen" || type === "cancel-screen-share") {
+      const current = await refresh(session, false);
       if (!current.online) throw Error("온라인 수강생 전용 기능입니다.");
-      if (current.state.screenShareRequestState === "student_pending") {
+      // 이전 화면의 토글 클릭으로 이미 변경된 요청을 취소하거나 새 탭을 열지 않는다.
+      if (
+        type === "share-screen" &&
+        Object.hasOwn(message, "expectedShareState") &&
+        ((current.state.screenShareRequestState ?? null) !==
+          message.expectedShareState ||
+          (current.state.screenShareInvite ?? null) !==
+            message.expectedShareInvite)
+      )
+        return current;
+      if (type === "cancel-screen-share") {
+        const state = current.state;
+        if (state.screenShareRequestState === "active")
+          await post(session, "chrome/screen-share/stop", {
+            shareId: state.screenShareId,
+          });
+        else if (
+          ["student_pending", "accepted"].includes(
+            state.screenShareRequestState,
+          )
+        )
+          await post(session, "chrome/screen-share/cancel", {
+            invite: state.screenShareInvite,
+          });
+        await clearShareSelection(session).catch(() => {});
+      } else if (current.state.screenShareRequestState === "student_pending") {
         await post(session, "chrome/screen-share/cancel", {
           invite: current.state.screenShareInvite,
         });
       } else if (current.state.screenShareRequestState === "active") {
         return current;
       } else if (current.state.screenShareRequestState === "accepted") {
-        await chrome.tabs.create({
-          url:
-            chrome.runtime.getURL("share.html") +
-            "?server=" +
-            encodeURIComponent(serverUrl) +
-            "#" +
-            current.state.screenShareInvite,
-          active: true,
-        });
+        // 여러 플로팅에서 클릭해도 같은 초대의 화면 선택 탭은 한 번만 연다.
+        if (!current.screenShareSelectionOpen) {
+          const invite = current.state.screenShareInvite;
+          const tab = await chrome.tabs.create({
+            url: sharePageUrl(session, invite),
+            active: true,
+          });
+          await storage.set({
+            screenShareSelection: {
+              sessionToken: session.sessionToken,
+              invite,
+              tabId: tab.id,
+            },
+          });
+        }
       } else {
         await post(session, "chrome/screen-share/request");
       }
-      return refresh(session);
+      invalidateState();
+      notifyStateUpdated();
+      return refresh(session, false);
     }
     if (type === "share-control") {
+      if (message.action === "status" && session.seatId.startsWith("online-")) {
+        const current = await refresh(session, false);
+        return current.state;
+      }
       if (
         !session.seatId.startsWith("online-") ||
         !["start", "signal", "frame", "stop", "cancel"].includes(message.action)
       )
         throw Error("화면 공유 요청이 올바르지 않습니다.");
-      return post(session, "chrome/screen-share/" + message.action, {
-        invite: message.invite,
-        shareId: message.shareId,
-        answers: message.answers,
-        trickle: message.trickle,
-        candidateUpdates: message.candidateUpdates,
-        frame: message.frame,
-      });
+      const result = await post(
+        session,
+        "chrome/screen-share/" + message.action,
+        {
+          invite: message.invite,
+          shareId: message.shareId,
+          answers: message.answers,
+          trickle: message.trickle,
+          candidateUpdates: message.candidateUpdates,
+          frame: message.frame,
+        },
+      );
+      if (["start", "stop", "cancel"].includes(message.action)) {
+        invalidateState();
+        await clearShareSelection(session, message.invite).catch(() => {});
+        // HTTP를 사용하는 경우에도 다른 탭의 플로팅에 즉시 변경을 알린다.
+        notifyStateUpdated();
+      }
+      return result;
     }
     if (type === "disconnect") {
       // 사용자의 해제 의사를 먼저 보존하고 좌석 활성 상태 조회를 중단한다.
@@ -976,7 +1088,7 @@ export function initializeBackground({
       let captureFailed = false;
       if (session.helpCaptureConsent) {
         try {
-          image = await captureActiveTab(sender);
+          image = await captureActiveTab(sender, chrome, { webOnly: true });
         } catch {
           // 캡처 실패가 조교 호출을 막지 않도록 한다.
           captureFailed = true;
@@ -1109,7 +1221,7 @@ export function initializeBackground({
       typeof message !== "object" ||
       typeof message.type !== "string" ||
       sender.id !== chrome.runtime.id ||
-      (sender.url !== chrome.runtime.getURL("popup.html") &&
+      (sender.url?.split("#")[0] !== chrome.runtime.getURL("popup.html") &&
         !(
           sender.url?.split("#")[0] ===
             chrome.runtime.getURL("instructor.html") &&
@@ -1176,6 +1288,14 @@ export function initializeBackground({
             state.shareId = message.shareId;
         } else if (message?.type === "done") {
           state.done = true;
+          void serial(async () => {
+            const session = await loadSession();
+            if (!session || !state.invite) return;
+            if (await clearShareSelection(session, state.invite)) {
+              invalidateState();
+              notifyStateUpdated();
+            }
+          }).catch(() => {});
         }
       });
       port.onDisconnect?.addListener(() => {
@@ -1202,7 +1322,8 @@ export function initializeBackground({
       port.name !== "instructor-signals" ||
       port.sender?.id !== chrome.runtime.id ||
       !(
-        port.sender.url === chrome.runtime.getURL("popup.html") ||
+        port.sender.url?.split("#")[0] ===
+          chrome.runtime.getURL("popup.html") ||
         (port.sender.frameId === 0 &&
           (/^https?:\/\//.test(port.sender.url ?? "") ||
             port.sender.url?.split("#")[0] ===
@@ -1237,7 +1358,8 @@ export function initializeBackground({
     }).catch(() => {});
   setRealtimeHandlers({
     onClose: ({ session }) => {
-      if (cachedState?.token === session?.sessionToken) cachedState = undefined;
+      if (cachedState?.token === session?.sessionToken || !cachedState)
+        invalidateState();
       notifyStateUpdated();
     },
     onOpen: ({ session: openedSession, reconnected }) => {
@@ -1255,12 +1377,14 @@ export function initializeBackground({
         const tracking = surveyTrackingBody(currentSession);
         if (reconnected || Object.keys(tracking).length > 0) {
           try {
+            const revision = stateRevision;
             const state = await post(currentSession, "chrome/state", tracking);
-            cachedState = {
-              token: currentSession.sessionToken,
-              checkedAt: clock(),
-              value: state,
-            };
+            if (revision === stateRevision)
+              cachedState = {
+                token: currentSession.sessionToken,
+                checkedAt: clock(),
+                value: state,
+              };
           } catch {
             /* 다음 상태 갱신에서 다시 확인한다. */
           }
@@ -1273,8 +1397,8 @@ export function initializeBackground({
     },
     onEvent: (event, payload, eventSession) => {
       if (event === "wake") {
-        if (cachedState?.token === eventSession?.sessionToken)
-          cachedState = undefined;
+        if (cachedState?.token === eventSession?.sessionToken || !cachedState)
+          invalidateState();
         if (cachedQuestions?.token === eventSession?.sessionToken)
           cachedQuestions = undefined;
         notifyStateUpdated();

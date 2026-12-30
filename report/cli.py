@@ -77,6 +77,22 @@ class ShutdownRequest:
         return self._event.is_set()
 
 
+def watch_shutdown_pipe(shutdown: ShutdownRequest, descriptor: int = 0) -> threading.Thread:
+    """관리 프로세스의 파이프가 닫히면 운영체제에 관계없이 정상 종료를 요청한다."""
+    def wait_for_eof() -> None:
+        try:
+            while os.read(descriptor, 1024):
+                pass
+        except OSError:
+            pass
+        shutdown.request()
+
+    # buffered stdin 대신 os.read를 사용해 인터프리터 종료 시 잠금 경합을 피한다.
+    thread = threading.Thread(target=wait_for_eof, daemon=True)
+    thread.start()
+    return thread
+
+
 def _close_quietly(resource: object) -> None:
     closer = getattr(resource, "close", None)
     if callable(closer):
@@ -198,20 +214,29 @@ def run_service(shutdown: ShutdownRequest | None = None) -> None:
                 shutdown_request.request()
 
             previous_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
-        service.start()
         try:
+            if not shutdown_request.is_set():
+                service.start()
             while not shutdown_request.is_set():
                 server.handle_request()
         except KeyboardInterrupt:
-            say("멈추는 중입니다. 이미 보낸 요청의 답을 받으면 끝납니다. 바로 끝내려면 Ctrl+C를 한 번 더 누르세요.")
+            shutdown_request.request()
         finally:
-            if previous_sigterm is not None:
-                signal.signal(signal.SIGTERM, previous_sigterm)
-            stopping.set()
-            events.close()
-            server.server_close()
-            desk.stop()
-            service.stop()
+            try:
+                stopping.set()
+                total.stop()
+                service.wake.set()
+                # 로그 출력 또는 개별 자원 정리 실패가 나머지 작업의 정리를 막지 않도록 한다.
+                with ExitStack() as shutdown_resources:
+                    shutdown_resources.callback(service.stop)
+                    shutdown_resources.callback(desk.stop)
+                    shutdown_resources.callback(server.server_close)
+                    shutdown_resources.callback(events.close)
+                    say("리포트 기능 종료 중 · 진행 중인 작업 정리")
+            finally:
+                # 리소스 정리가 끝날 때까지 종료 신호를 동일하게 처리한다.
+                if previous_sigterm is not None:
+                    signal.signal(signal.SIGTERM, previous_sigterm)
     if total.cost_usd > 0:
         say(f"모델 비용 합계: {total.cost_usd:.4f}달러")
     say("리포트 기능 종료 완료")
@@ -223,8 +248,12 @@ def main() -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     try:
+        shutdown = ShutdownRequest()
+        if os.environ.get("LCT_SHUTDOWN_PIPE") == "1":
+            watch_shutdown_pipe(shutdown)
         settings.load()
-        run_service()
+        if not shutdown.is_set():
+            run_service(shutdown)
     except KeyboardInterrupt:
         say("리포트 기능 종료")
         return 130

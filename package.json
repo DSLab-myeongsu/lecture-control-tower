@@ -8,10 +8,14 @@
     "dev": "node scripts/dev.mjs",
     "start": "node --use-system-ca scripts/start.mjs",
     "format": "node scripts/format.mjs",
-    "test": "node scripts/run-tests.mjs"
+    "test": "node scripts/run-tests.mjs",
+    "test:load": "node scripts/load-test.mjs"
   },
   "version": "1.0.0",
   "dependencies": {
     "cross-spawn": "^7.1.2"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

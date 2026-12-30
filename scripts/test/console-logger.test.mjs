@@ -11,7 +11,8 @@ import {
   useColor,
   loadConsoleEnvironment,
 } from "../../shared/console-logger.mjs";
-import { captureToolOutput } from "../processes.mjs";
+import { captureToolOutput, managedChildEnvironment } from "../processes.mjs";
+import { createConsoleLogSink } from "../../server/src/logging/runtimeLogger.js";
 
 function streams() {
   const output = [];
@@ -172,4 +173,74 @@ test("verbose captureToolOutput does not emit truncation notice without reprinti
   await ended;
   reveal();
   assert.deepEqual(errors, []);
+});
+
+test("Windows relay preserves destination-specific colors for launcher and server logs", () => {
+  const destinations = { stdout: { isTTY: true }, stderr: { isTTY: false } };
+  const environment = managedChildEnvironment(
+    {},
+    { shutdownPipe: true, relayStdout: true, relayStderr: true },
+    destinations,
+  );
+  assert.deepEqual(environment, {
+    LCT_SHUTDOWN_PIPE: "1",
+    LCT_RELAY_STDOUT_COLOR: "1",
+    LCT_RELAY_STDERR_COLOR: "0",
+  });
+  const output = streams();
+  const launcher = createConsoleLogger("Runtime", { ...output, environment });
+  const server = createConsoleLogSink({ ...output, environment });
+  launcher.info("구성 요소 종료 중");
+  server({
+    level: "info",
+    event: "server_stopped",
+    timestamp: new Date().toISOString(),
+  });
+  launcher.warn("정상 종료 제한 시간 초과");
+  server({
+    level: "error",
+    event: "server_error",
+    timestamp: new Date().toISOString(),
+  });
+  assert.equal(output.output.length, 2);
+  assert.ok(
+    output.output.every((line) => line.includes("\x1b[36mINFO \x1b[0m")),
+  );
+  assert.ok(output.errors.every((line) => !line.includes("\x1b")));
+  environment.LOG_FORMAT = "json";
+  launcher.info("구성 요소 종료 완료");
+  server({
+    level: "info",
+    event: "server_stopped",
+    timestamp: new Date().toISOString(),
+  });
+  assert.equal(JSON.parse(output.output[2]).module, "Runtime");
+  assert.equal(JSON.parse(output.output[3]).module, "Server");
+});
+
+test("relayed color respects explicit settings and is not applied to captured tools", () => {
+  const destinations = { stdout: { isTTY: true }, stderr: { isTTY: true } };
+  for (const settings of [
+    { NO_COLOR: "" },
+    { CI: "1" },
+    { TERM: "dumb" },
+    { LOG_COLOR: "never" },
+  ]) {
+    const environment = managedChildEnvironment(
+      settings,
+      { relayStdout: true, relayStderr: true },
+      destinations,
+    );
+    assert.equal(useColor({ isTTY: false }, environment, "stdout"), false);
+    assert.equal(useColor({ isTTY: false }, environment, "stderr"), false);
+  }
+  const environment = managedChildEnvironment(
+    { LOG_COLOR: "always" },
+    { relayStdout: true, relayStderr: true },
+    { stdout: { isTTY: false }, stderr: { isTTY: false } },
+  );
+  assert.equal(useColor({ isTTY: false }, environment, "stdout"), true);
+  const captured = managedChildEnvironment(environment, {}, destinations);
+  assert.equal(captured.LCT_RELAY_STDOUT_COLOR, undefined);
+  assert.equal(captured.LCT_RELAY_STDERR_COLOR, undefined);
 });

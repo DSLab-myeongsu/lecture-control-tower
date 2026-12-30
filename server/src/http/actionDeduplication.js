@@ -28,6 +28,7 @@ export function createActionDeduplication({
       try {
         const result = await pending;
         if (
+          inFlight.get(key) === pending &&
           result.status < 500 &&
           !RETRYABLE_STATUS.has(result.status) &&
           ![404, 410].includes(result.status)
@@ -39,7 +40,8 @@ export function createActionDeduplication({
         }
         return result;
       } finally {
-        inFlight.delete(key);
+        // clear() 이후 재등록된 동일 키의 작업은 건드리지 않는다.
+        if (inFlight.get(key) === pending) inFlight.delete(key);
       }
     },
     clear() {

@@ -471,7 +471,7 @@ test("oversized dashboard events switch to HTTP snapshot retrieval without closi
   );
 });
 
-test("authenticated Chrome companion socket receives wake on TA actions", async (t) => {
+test("authenticated Chrome companion socket receives wake on TA actions and screen share start", async (t) => {
   const [local] = await setup(t);
   const client = makeClient(t, local);
   const student = { seatId: "online-1", clientId: randomUUID() };
@@ -508,4 +508,75 @@ test("authenticated Chrome companion socket receives wake on TA actions", async 
     200,
   );
   await waitForEvent(events, "wake", before);
+  assert.equal(
+    (await client.post("student/chrome/screen-share/request", student)).status,
+    200,
+  );
+  const { events: snapshotEvents } = await (
+    await fetch(local + "/api/dashboard/snapshot")
+  ).json();
+  const seatSessionId = snapshotEvents
+    .find(({ event }) => event === "students")
+    .payload.find((seat) => seat.seatId === student.seatId).sessionId;
+  const acceptanceEventIndex = events.length;
+  assert.equal(
+    (
+      await client.post("dashboard/screen-share/request", {
+        seatId: student.seatId,
+        sessionId: seatSessionId,
+        accept: true,
+      })
+    ).status,
+    200,
+  );
+  await waitForEvent(events, "wake", acceptanceEventIndex);
+  const shareInvite = (await client.post("student/chrome/state", student)).data
+    .screenShareInvite;
+  assert.ok(shareInvite);
+  const beforeShareStart = events.length;
+  const started = await client.post("student/chrome/screen-share/start", {
+    ...student,
+    invite: shareInvite,
+  });
+  assert.equal(started.status, 200);
+  await waitForEvent(events, "wake", beforeShareStart);
+  const activeState = (await client.post("student/chrome/state", student)).data;
+  assert.equal(activeState.screenShareRequestState, "active");
+  assert.equal(activeState.screenShareId, started.data.shareId);
+});
+
+test("shutdown closes active WebSockets, rejects new work, and logs completion once", async (t) => {
+  const logs = [];
+  const server = createLectureServer({ logger: (entry) => logs.push(entry) });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeEventStreams();
+    server.closeAllConnections();
+    if (server.listening) server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const { socket, events } = connect(t, url, "/api/dashboard/socket");
+  await waitForEvent(events, "realtime:ready");
+  const socketClosed = once(socket, "close");
+  server.closeEventStreams();
+  server.closeEventStreams();
+  const [code] = await socketClosed;
+  assert.equal(code, 1001);
+  const response = await fetch(url + "/api/health");
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "SERVER_CLOSING");
+  const serverClosed = once(server, "close");
+  server.close();
+  await serverClosed;
+  assert.equal(
+    logs.filter((entry) => entry.event === "server_stopped").length,
+    1,
+  );
+  assert.equal(
+    logs.some(
+      (entry) => entry.code === "SERVER_CLOSING" && entry.level === "error",
+    ),
+    false,
+  );
 });

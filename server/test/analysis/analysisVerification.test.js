@@ -417,6 +417,14 @@ test("new terminal failure formats are recognized only in the targeted nonzero e
     analysisTarget: { id: executionId, kind: "terminal_error", executionId },
   });
   const cases = [
+    [
+      "Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases.",
+      true,
+    ],
+    ["No installed Python found!", true],
+    ["/usr/bin/env: python: No such file or directory", true],
+    ["The system cannot find the path specified.", true],
+    ["Python 3.13.14", false],
     ["script.sh: line 2: foobar: command not found", true],
     ["/home/project/script.sh: 2: foobar: not found", true],
     ["curl: (6) Could not resolve host: example.invalid", true],
@@ -1113,4 +1121,70 @@ test("insufficient result acknowledges unsuccessful tool observations without us
   assert.equal(requestCount, 2);
   assert.equal(result.estimatedCause, null);
   assert.doesNotMatch(JSON.stringify(result), /unchecked|private error/);
+});
+
+test("Windows Python launcher failure reaches independent verification with command and without source", async () => {
+  const executionId = randomUUID();
+  const output =
+    "Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases.";
+  const command = "python test.py";
+  const event = {
+    dashboardVersion: 1,
+    id: randomUUID(),
+    capturedAt: new Date().toISOString(),
+    trigger: "terminal_error",
+    analysisTarget: { id: executionId, kind: "terminal_error", executionId },
+    terminalErrorExecution: {
+      executionId,
+      at: new Date().toISOString(),
+      exitCode: 9009,
+      command,
+      cwd: "C:\\Users\\user\\Desktop\\test",
+      output,
+    },
+  };
+  event.terminalErrorExecution.at = event.capturedAt;
+  const estimate = {
+    errorType: "configuration",
+    estimatedCause:
+      "python 명령으로 인터프리터를 찾지 못했습니다. 미설치, PATH 누락 또는 앱 실행 별칭 충돌 가능성이 있습니다.",
+    solution:
+      "Get-Command python -All 및 py --version으로 설치와 명령 경로를 확인하고 필요한 PATH 또는 앱 실행 별칭 설정을 수정하세요.",
+  };
+  const requests = [];
+  const analyzer = createErrorAnalyzer({
+    apiKey: "test",
+    model: "openai/gpt-6-luna",
+    verificationModel: "openai/gpt-5.4",
+    modelPreflight: async ({ analysisModel, verificationModel }) => ({
+      analysis: [analysisModel],
+      verification: [verificationModel],
+    }),
+    fetchImpl: async (_url, options) => {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      if (request.tools) {
+        assert.match(request.messages[0].content, /앱 실행 별칭 충돌/);
+        assert.ok(request.messages[1].content.includes(output));
+        assert.ok(request.messages[1].content.includes(command));
+        return completion({ content: JSON.stringify(estimate) });
+      }
+      assert.match(
+        request.messages[0].content,
+        /소스 코드나 Traceback을 필수 근거로 요구하지/,
+      );
+      assert.ok(request.messages[1].content.includes(output));
+      assert.ok(request.messages[1].content.includes(command));
+      return completion({ content: JSON.stringify({ supported: true }) });
+    },
+  });
+  const result = await analyzer.analyze(event, {
+    eventSnapshot: event,
+    invokeTool: async () => {
+      assert.fail("No tool lookup required for this failure");
+    },
+  });
+  assert.equal(requests.length, 2);
+  assert.equal(result.validationStatus, "verified");
+  assert.equal(result.estimatedCause, estimate.estimatedCause);
 });

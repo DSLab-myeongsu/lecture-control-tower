@@ -1,3 +1,7 @@
+import {
+  clearDiagnosisHistory,
+  clearPendingDiagnosisSnapshots,
+} from "./diagnosisHistory.js";
 import { randomBytes } from "node:crypto";
 import { matchesSecret } from "./studentAuth.js";
 
@@ -176,8 +180,8 @@ export function detachEditor(
     for (const item of student.analysisEventReferences?.values() ?? [])
       item.aiAllowedAtCapture = false;
     student.aiResults?.clear();
-    student.diagnosisHistory?.clear();
-    student.pendingDiagnosisSnapshots?.clear();
+    clearDiagnosisHistory(student);
+    clearPendingDiagnosisSnapshots(student);
   }
   resetLiveWorkspace(student);
   // Chrome 공유는 편집기 연동 해제와 독립적으로 유지한다.

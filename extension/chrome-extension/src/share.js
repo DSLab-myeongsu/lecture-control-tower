@@ -5,6 +5,8 @@ const preview = element("preview");
 const selectButton = element("select");
 const startButton = element("start");
 const stopButton = element("stop");
+const statusRow = element("status-row");
+const loadingIndicator = element("loading");
 const peers = new Map();
 let stream;
 let shareId;
@@ -12,10 +14,14 @@ let finished = false;
 let selecting = false;
 let starting = false;
 let startRequest;
+let statusTimer;
+let checkingStatus = false;
 let relayActive = false;
 let relayTimer = null;
 let relayInFlight = false;
 let relayCanvas = null;
+let lastRelayFrame = null;
+let lastRelayFrameAt = 0;
 let cancelTransmitSleep = null;
 function waitTransmit(ms) {
   return new Promise((resolve) => {
@@ -47,6 +53,11 @@ function bindSharePort() {
 }
 bindSharePort();
 
+function setLoading(active) {
+  const busy = Boolean(active);
+  if (loadingIndicator) loadingIndicator.hidden = !busy;
+  if (statusRow) statusRow.setAttribute("aria-busy", String(busy));
+}
 function status(message) {
   element("status").textContent = message;
 }
@@ -67,6 +78,8 @@ async function call(action, body = {}) {
 }
 function stopRelay() {
   relayActive = false;
+  lastRelayFrame = null;
+  lastRelayFrameAt = 0;
   if (relayTimer) {
     clearTimeout(relayTimer);
     relayTimer = null;
@@ -104,7 +117,15 @@ function scheduleRelay() {
     relayInFlight = true;
     try {
       const frame = captureJpegBase64();
-      if (frame) await call("frame", { frame });
+      // 정지 화면도 15초의 서버 프레임 만료 전에 갱신해 늦게 접속한 조교에게 전달한다.
+      if (
+        frame &&
+        (frame !== lastRelayFrame || Date.now() - lastRelayFrameAt >= 5000)
+      ) {
+        await call("frame", { frame });
+        lastRelayFrame = frame;
+        lastRelayFrameAt = Date.now();
+      }
     } catch (error) {
       if ([400, 401, 403, 404, 409, 410].includes(error?.status)) {
         stopRelay();
@@ -143,15 +164,20 @@ function releaseCapture() {
   preview.srcObject = null;
   preview.hidden = true;
 }
-async function finish(message = "화면 공유가 종료되었습니다.") {
+async function finish(
+  message = "화면 공유가 종료되었습니다.",
+  notifyServer = true,
+) {
   if (finished) return;
   finished = true;
+  clearInterval(statusTimer);
   releaseCapture();
+  setLoading(false);
   selectButton.hidden = startButton.hidden = stopButton.hidden = true;
   status(message);
   // 시작 응답이 늦게 도착하더라도 등록된 공유를 종료한다.
   if (startRequest && !shareId) await startRequest.catch(() => {});
-  await call(shareId ? "stop" : "cancel").catch(() => {});
+  if (notifyServer) await call(shareId ? "stop" : "cancel").catch(() => {});
   if (sharePort) {
     try {
       sharePort.postMessage({ type: "done" });
@@ -166,8 +192,21 @@ selectButton.onclick = async () => {
   if (selecting || starting || finished) return;
   selecting = true;
   selectButton.disabled = startButton.disabled = true;
+  setLoading(true);
+  status("공유할 화면을 선택하는 중입니다.");
   try {
+    // Chrome의 조건부 포커스를 지원할 때 선택한 탭/창으로 이동하지 않는다.
+    let controller;
+    if (typeof CaptureController === "function") {
+      try {
+        controller = new CaptureController();
+        controller.setFocusBehavior("no-focus-change");
+      } catch {
+        controller = undefined;
+      }
+    }
     const selected = await navigator.mediaDevices.getDisplayMedia({
+      ...(controller ? { controller } : {}),
       video: { frameRate: { ideal: 20, max: 30 } },
       audio: false,
       selfBrowserSurface: "exclude",
@@ -190,6 +229,7 @@ selectButton.onclick = async () => {
     if (!finished) status(error.message);
   } finally {
     selecting = false;
+    setLoading(false);
     selectButton.disabled = startButton.disabled = finished;
   }
 };
@@ -246,6 +286,13 @@ async function transmit(iceServers) {
             sentIceComplete: false,
             appliedIceComplete: false,
             answer: null,
+          };
+          connection.onconnectionstatechange = () => {
+            if (finished || peers.get(viewer.viewerId) !== peer) return;
+            if (connection.connectionState === "connected") {
+              setLoading(false);
+              status("화면 공유 중");
+            }
           };
           if (peer.trickle) {
             connection.onicecandidate = ({ candidate }) => {
@@ -345,6 +392,7 @@ async function transmit(iceServers) {
       const connected = [...peers.values()].some(
         ({ connection }) => connection.connectionState === "connected",
       );
+      setLoading(!connected && !relayActive);
       status(
         connected
           ? "화면 공유 중"
@@ -361,6 +409,7 @@ async function transmit(iceServers) {
       )
         throw error;
       consecutiveFailures++;
+      setLoading(true);
       status("화면 공유 연결을 복구하는 중입니다.");
       await waitTransmit(
         Math.min(1000 * 2 ** Math.min(consecutiveFailures, 3), 8000) *
@@ -387,6 +436,8 @@ startButton.onclick = async () => {
   starting = true;
   startButton.disabled = true;
   selectButton.disabled = true;
+  setLoading(true);
+  status("화면 공유를 연결하는 중입니다.");
   try {
     startRequest = call("start", { trickle: true }).then((result) => {
       shareId = result.shareId;
@@ -402,11 +453,60 @@ startButton.onclick = async () => {
     stopButton.textContent = "공유 중단";
     await transmit([{ urls }]);
   } catch (error) {
-    await finish(error.message);
+    await finish(
+      error.status === 409 && shareId
+        ? "화면 공유가 종료되었습니다."
+        : error.message,
+      ![401, 403, 404, 409, 410].includes(error.status),
+    );
   } finally {
     starting = false;
   }
 };
+// 시작 전 미리보기 상태에서도 조교나 플로팅의 취소를 반영한다.
+async function checkShareStatus(force = false) {
+  if (
+    finished ||
+    (starting && !shareId) ||
+    (!force && shareId) ||
+    checkingStatus
+  )
+    return;
+  checkingStatus = true;
+  const checkedShareId = shareId;
+  try {
+    const state = await call("status");
+    // 시작 전 조회 결과가 시작 완료 후 도착하더라도 새 공유를 취소하지 않는다.
+    if (
+      finished ||
+      (starting && !shareId) ||
+      shareId !== checkedShareId ||
+      !state
+    )
+      return;
+    if (
+      shareId
+        ? state.screenShareId !== shareId
+        : state.screenShareRequestState !== "accepted" ||
+          state.screenShareInvite !== invite
+    )
+      await finish("화면 공유가 취소되었습니다.", false);
+  } catch (error) {
+    if (
+      !finished &&
+      shareId === checkedShareId &&
+      !(starting && !shareId) &&
+      [401, 403, 404, 409, 410].includes(error.status)
+    )
+      await finish("화면 공유가 종료되었습니다.", false);
+  } finally {
+    checkingStatus = false;
+  }
+}
+statusTimer = setInterval(() => void checkShareStatus(), 4000);
+chrome.runtime.onMessage?.addListener((message) => {
+  if (message?.type === "state-updated") void checkShareStatus(true);
+});
 stopButton.onclick = () => void finish();
 window.addEventListener("pagehide", () => {
   void finish();

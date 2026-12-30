@@ -111,6 +111,8 @@
   margin-bottom: 14px;
 }
 .lct-tag-chips {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -120,6 +122,8 @@
 }
 .lct-tag-chips li,
 .lct-tag-draft button {
+  min-width: 0;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -196,6 +200,7 @@
 .lct-tag-picker-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .lct-tag-picker small {
@@ -245,6 +250,19 @@
 }
 .lct-question-tags button:disabled,
 .lct-question-presentation button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.lct-question-reply button {
+  justify-self: end;
+  padding: 8px 14px;
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-control);
+  background: var(--color-primary);
+  color: #fff;
+}
+.lct-question-reply button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }

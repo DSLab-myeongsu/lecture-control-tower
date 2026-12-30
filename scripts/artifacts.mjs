@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import {
   readFile,
   readdir,
@@ -6,6 +7,7 @@ import {
   writeFile,
   rm,
   stat,
+  open,
 } from "node:fs/promises";
 import { resolve, relative, sep, dirname } from "node:path";
 import { projectRoot } from "./project-paths.mjs";
@@ -49,31 +51,32 @@ async function fileEntries(root, path) {
   const absolute = resolve(root, path);
   const entry = await stat(absolute);
   if (entry.isFile()) {
-    const bytes = await readFile(absolute);
-    if (!bytes.length)
+    if (!entry.size)
       throw new ArtifactError(`빈 파일: ${relativePath(root, absolute)}`);
-    return [
-      [
-        relativePath(root, absolute),
-        createHash("sha256").update(bytes).digest("hex"),
-      ],
-    ];
+    const digest = createHash("sha256");
+    // 큰 번들도 전체 파일을 메모리에 올리지 않고 검증한다.
+    for await (const chunk of createReadStream(absolute)) digest.update(chunk);
+    return [[relativePath(root, absolute), digest.digest("hex")]];
   }
   if (!entry.isDirectory())
     throw new ArtifactError(
       `지원하지 않는 파일 형식: ${relativePath(root, absolute)}`,
     );
   const names = (await readdir(absolute)).sort();
-  return (
-    await Promise.all(
-      names.map((name) => fileEntries(root, resolve(absolute, name))),
-    )
-  ).flat();
+  const entries = [];
+  // 동시에 여는 파일 수를 각 구성 요소당 하나로 제한한다.
+  for (const name of names)
+    entries.push(...(await fileEntries(root, resolve(absolute, name))));
+  return entries;
 }
 
 async function collectComponent(root, component) {
   const artifact = productionArtifacts[component];
   const read = (path) => readFile(resolve(root, path));
+  const requireFile = async (path) => {
+    if (!(await stat(resolve(root, path))).isFile())
+      throw new ArtifactError(`파일 형식 오류(디렉터리): ${path}`);
+  };
   try {
     if (component === "dashboard") {
       const index = (await read(`${artifact}/index.html`)).toString();
@@ -82,7 +85,8 @@ async function collectComponent(root, component) {
       ].map((match) => match[1]);
       if (!dashboardAssets.some((asset) => asset.endsWith(".js")))
         throw new ArtifactError(`진입 번들 누락: ${artifact}/index.html`);
-      for (const asset of dashboardAssets) await read(`${artifact}/${asset}`);
+      for (const asset of dashboardAssets)
+        await requireFile(`${artifact}/${asset}`);
     } else if (component === "chrome") {
       const manifestFile = `${artifact}/manifest.json`;
       const manifestBytes = await read(manifestFile);
@@ -113,12 +117,18 @@ async function collectComponent(root, component) {
       ]) {
         if (typeof file !== "string" || !file)
           throw new ArtifactError(`리소스 경로 오류: ${manifestFile}`);
-        await read(`${artifact}/${file}`);
+        await requireFile(`${artifact}/${file}`);
       }
     } else {
-      const vsix = await read(artifact);
-      if (vsix.subarray(0, 4).toString("hex") !== "504b0304")
-        throw new ArtifactError(`VSIX 패키지 형식 오류: ${artifact}`);
+      const handle = await open(resolve(root, artifact), "r");
+      try {
+        const signature = Buffer.alloc(4);
+        const { bytesRead } = await handle.read(signature, 0, 4, 0);
+        if (bytesRead !== 4 || signature.toString("hex") !== "504b0304")
+          throw new ArtifactError(`VSIX 패키지 형식 오류: ${artifact}`);
+      } finally {
+        await handle.close();
+      }
     }
     return await fileEntries(root, artifact);
   } catch (error) {

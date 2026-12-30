@@ -195,3 +195,112 @@ test("instructor overlay switches the existing launcher off and shows only aggre
   closePanel();
   assert.equal(popup.shadow.children.length, 0);
 });
+
+test("instructor card buttons show loading state, prevent duplicate clicks, and clear loading on completion or failure", async (t) => {
+  class Element {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.attributes = {};
+      this.dataset = {};
+      this.style = { setProperty() {} };
+    }
+    append(...children) {
+      this.children.push(...children);
+    }
+    replaceChildren(...children) {
+      this.children = children;
+    }
+    attachShadow() {
+      this.shadow = new Element("shadow");
+      return this.shadow;
+    }
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+    }
+    remove() {}
+  }
+  const document = {
+    documentElement: new Element("html"),
+    getElementById: () => null,
+    createElement: (tag) => new Element(tag),
+    createElementNS: (_ns, tag) => new Element(tag),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const window = {
+    CSSStyleSheet: class {
+      replaceSync() {}
+    },
+    setTimeout,
+    clearTimeout,
+  };
+  let receive;
+  const previousChrome = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: {
+      connect: () => ({
+        onMessage: {
+          addListener: (handler) => {
+            receive = handler;
+          },
+        },
+        onDisconnect: { addListener() {} },
+        disconnect() {},
+      }),
+    },
+  };
+  t.after(() => {
+    globalThis.chrome = previousChrome;
+  });
+  let resolveMessage;
+  let calls = [];
+  const popup = new Element("section");
+  const closePanel = mountInstructorPanel(document, window, popup, (message) => {
+    calls.push(message.type);
+    return new Promise((resolve) => {
+      resolveMessage = resolve;
+    });
+  });
+  const statePayload = {
+    status: "connected",
+    snapshot: {
+      counts: { green: 1, yellow: 0, red: 0 },
+      connected: 1,
+      responded: 1,
+      questions: [],
+    },
+  };
+  receive(statePayload);
+  const card = popup.shadow.children[0];
+  const surveys = card.children.at(-2);
+  const questions = card.children.at(-1);
+
+  const surveyClick = surveys.onclick();
+  assert.equal(surveys.disabled, true);
+  assert.equal(surveys.attributes["data-loading"], "true");
+  assert.equal(surveys.attributes["aria-busy"], "true");
+  // 상태 갱신 중에도 로딩 버튼은 계속 비활성화 유지
+  receive(statePayload);
+  assert.equal(surveys.disabled, true);
+  // 중복 클릭 차단
+  await surveys.onclick();
+  assert.deepEqual(calls, ["instructor-surveys-open"]);
+  resolveMessage({ ok: true });
+  await surveyClick;
+  assert.equal(surveys.disabled, false);
+  assert.equal(surveys.attributes["data-loading"], "false");
+  assert.equal(surveys.attributes["aria-busy"], "false");
+
+  const questionClick = questions.onclick();
+  assert.equal(questions.disabled, true);
+  assert.equal(questions.attributes["data-loading"], "true");
+  await questions.onclick();
+  assert.deepEqual(calls, ["instructor-surveys-open", "instructor-questions-open"]);
+  resolveMessage({ ok: false, error: "열기 실패" });
+  await questionClick;
+  assert.equal(questions.disabled, false);
+  assert.equal(questions.attributes["data-loading"], "false");
+  assert.equal(questions.attributes["aria-busy"], "false");
+  closePanel();
+});

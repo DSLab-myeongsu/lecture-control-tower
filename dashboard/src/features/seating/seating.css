@@ -1384,6 +1384,12 @@
   object-position: 50% 50%;
   min-height: 0;
 }
+.lct-online-share .lct-share-waiting {
+  color: #cbd5e1;
+  font-size: 13px;
+  text-align: center;
+  padding: 12px;
+}
 .lct-online-share .lct-share-viewer:fullscreen .lct-share-viewport {
   aspect-ratio: auto;
   flex: 1;

@@ -74,6 +74,8 @@ function extractClientRequestId(header) {
 const MESSAGES = {
   server_started: "서버 실행 중",
   server_stopped: "서버 종료 완료",
+  server_shutdown_cleanup_failed: "서버 종료 리소스 정리 실패",
+  server_shutdown_incomplete: "서버 종료 완료 · 정리 실패 항목 있음",
   server_error: "서버 오류",
   dashboard_connected: "대시보드 연결",
   dashboard_disconnected: "대시보드 연결 해제",
@@ -215,6 +217,23 @@ export function formatConsoleLogEntry(
   );
 }
 
+// 콘솔과 파일 로그에 동일한 제한 윈도우 및 최대 키 개수를 적용한다.
+function createRepeatTracker(maxEntries = 256) {
+  const recent = new Map();
+  return (key, timestamp, windowMs) => {
+    const previous = recent.get(key);
+    if (previous && timestamp - previous.timestamp < windowMs) {
+      previous.suppressed++;
+      return { emit: false, droppedCount: 0 };
+    }
+    const droppedCount = previous?.suppressed ?? 0;
+    recent.delete(key);
+    recent.set(key, { timestamp, suppressed: 0 });
+    if (recent.size > maxEntries) recent.delete(recent.keys().next().value);
+    return { emit: true, droppedCount };
+  };
+}
+
 // 동일한 HTTP 경고 및 반복 오류 출력을 제한한다. JSON·상세 모드는 모든 이벤트를 유지한다.
 export function createConsoleLogSink({
   environment = process.env,
@@ -224,7 +243,7 @@ export function createConsoleLogSink({
   now = Date.now,
   repeatWindowMs = 30_000,
 } = {}) {
-  const recent = new Map();
+  const trackRepeat = createRepeatTracker();
   const normalizedConfiguredLevel =
     typeof configuredLevel === "string" &&
     Object.hasOwn(LEVELS, configuredLevel.trim().toLowerCase())
@@ -273,25 +292,25 @@ export function createConsoleLogSink({
         entry.statusCode,
         entry.code,
         entry.reason,
+        // 서로 다른 장애가 동일 이벤트 이름만으로 숨겨지지 않도록 구분한다.
+        ...(level === "error"
+          ? [entry.seatId, entry.stage, entry.errorType, entry.detail]
+          : []),
       ]);
-      const previous = recent.get(key);
-      const timestamp = now();
-      if (previous && timestamp - previous.timestamp < repeatWindowMs) {
-        previous.suppressed++;
-        return;
-      }
-      if (previous?.suppressed)
-        suffix = ` · 반복 ${previous.suppressed}회 생략`;
-      recent.delete(key);
-      recent.set(key, { timestamp, suppressed: 0 });
-      if (recent.size > 256) recent.delete(recent.keys().next().value);
+      const { emit, droppedCount } = trackRepeat(key, now(), repeatWindowMs);
+      if (!emit) return;
+      if (droppedCount) suffix = ` · 반복 ${droppedCount}회 생략`;
     }
     const stream = level === "warn" || level === "error" ? stderr : stdout;
     const line = json
       ? JSON.stringify({ module: "Server", ...entry })
       : formatConsoleLogEntry(entry, {
           verbose,
-          color: useColor(stream, environment),
+          color: useColor(
+            stream,
+            environment,
+            level === "warn" || level === "error" ? "stderr" : "stdout",
+          ),
           level,
           suffix,
         });
@@ -299,8 +318,7 @@ export function createConsoleLogSink({
   };
 }
 
-const FILE_REPEATABLE_HTTP_STATUS = new Set([401, 403, 404]);
-const MAX_FILE_REPEAT_KEYS = 256;
+const FILE_REPEATABLE_HTTP_STATUS = new Set([400, 401, 403, 404, 429]);
 
 export function createRuntimeLogger({
   runId,
@@ -309,6 +327,7 @@ export function createRuntimeLogger({
   level = "info",
   fileLevel = level,
   fileRepeatWindowMs = 30_000,
+  isClosing = () => false,
 }) {
   const normalizedLevel = String(level ?? "info")
     .trim()
@@ -321,7 +340,7 @@ export function createRuntimeLogger({
   if (!Object.hasOwn(LEVELS, normalizedFileLevel))
     throw new Error("FILE_LOG_LEVEL must be debug, info, warn or error");
   const requestContext = new AsyncLocalStorage();
-  const recentFileWarnings = new Map();
+  const trackFileRepeat = createRepeatTracker();
 
   function checkFileRepeat(entry) {
     if (
@@ -342,19 +361,7 @@ export function createRuntimeLogger({
       entry.statusCode,
       entry.code,
     ]);
-    const now = Date.now();
-    const previous = recentFileWarnings.get(key);
-    if (previous && now - previous.timestamp < fileRepeatWindowMs) {
-      previous.suppressed++;
-      return { emit: false, droppedCount: 0 };
-    }
-    const droppedCount = previous?.suppressed ?? 0;
-    recentFileWarnings.delete(key);
-    recentFileWarnings.set(key, { timestamp: now, suppressed: 0 });
-    if (recentFileWarnings.size > MAX_FILE_REPEAT_KEYS) {
-      recentFileWarnings.delete(recentFileWarnings.keys().next().value);
-    }
-    return { emit: true, droppedCount };
+    return trackFileRepeat(key, Date.now(), fileRepeatWindowMs);
   }
 
   function emit(entry) {
@@ -436,7 +443,7 @@ export function createRuntimeLogger({
       return requestContext.run({ correlationId, clientRequestId }, () => {
         if (isHealthCheck) {
           response.once("close", () => {
-            if (!response.writableFinished) {
+            if (!response.writableFinished && !isClosing()) {
               requestContext.run({ correlationId, clientRequestId }, () =>
                 log("warn", "student_connection_response_aborted", {
                   ...diagnosticFields,
@@ -450,11 +457,13 @@ export function createRuntimeLogger({
           requestContext.run({ correlationId, clientRequestId }, () => {
             // 정상 응답(2xx/3xx)은 debug로 기록해 헬스 체크·폴링 로그 과다 출력을 방지한다.
             const severity =
-              response.statusCode >= 500
-                ? "error"
-                : response.statusCode >= 400
-                  ? "warn"
-                  : "debug";
+              response.lctErrorCode === "SERVER_CLOSING" && isClosing()
+                ? "debug"
+                : response.statusCode >= 500
+                  ? "error"
+                  : response.statusCode >= 400
+                    ? "warn"
+                    : "debug";
             log(severity, "http_request_completed", {
               ...diagnosticFields,
               statusCode: response.statusCode,

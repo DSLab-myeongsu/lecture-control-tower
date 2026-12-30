@@ -3,6 +3,11 @@ const {
   requestRealtime,
 } = require("./network/realtimeRpc");
 const vscode = require("vscode");
+const { formatExtensionOutputLine } = require("./logging/extensionOutput.cjs");
+const {
+  createPowerShellIntegration,
+} = require("./capture/powerShellIntegration");
+let powerShellIntegration;
 const { randomUUID } = require("node:crypto");
 const { performance } = require("node:perf_hooks");
 const {
@@ -78,6 +83,7 @@ const extensionHostId = randomUUID();
 const {
   refreshProcessTable,
   processIdentity,
+  isProcessIdle,
 } = require("./network/processIdentity");
 let windowProcessTable = new Map();
 let observedRuntimeRunId;
@@ -249,7 +255,7 @@ function log(level, event, error, details = {}) {
         }
       : {}),
   };
-  logChannel?.appendLine(JSON.stringify(entry));
+  logChannel?.appendLine(formatExtensionOutputLine(entry));
   if (!logFilePath) return;
   if (pendingLogEntries.length >= MAX_PENDING_LOG_ENTRIES) {
     pendingLogEntries.splice(
@@ -294,7 +300,7 @@ function flushLog() {
       logFileBytes += byteLength;
     } catch {
       logChannel?.appendLine(
-        JSON.stringify({
+        formatExtensionOutputLine({
           timestamp: new Date().toISOString(),
           level: "warn",
           event: "extension_log_write_failed",
@@ -786,6 +792,7 @@ async function heartbeat(session) {
 
 // 느린 도구 호출이 heartbeat를 막지 않도록 분리한다.
 async function serveAgentTool(session, job) {
+  const diagnosisRead = job.purpose === "diagnosis";
   const dashboardRead =
     job.purpose === "dashboard" && job.name === "read_source_file";
   if (
@@ -822,9 +829,11 @@ async function serveAgentTool(session, job) {
   try {
     const accepted = await runAgentTool(job, {
       invoke: (name, args, signal) =>
-        dashboardRead
-          ? collector.readDashboardSource(args, signal)
-          : collector.invokeTool(name, args, signal),
+        diagnosisRead
+          ? collector.readDiagnosisFile(name, args, signal, job.captureId)
+          : dashboardRead
+            ? collector.readDashboardSource(args, signal)
+            : collector.invokeTool(name, args, signal),
       deliver: (result, options) =>
         sendRequest(
           session,
@@ -1050,6 +1059,12 @@ async function connectFromChrome(uri, launch) {
       );
       return;
     }
+    // 직접 요청 또는 다른 창에서 전달된 연동 요청은 해당 창을 전면에 표시한다.
+    try {
+      await vscode.commands.executeCommand("workbench.action.focusWindow");
+    } catch (error) {
+      log("warn", "editor_window_focus_failed", error);
+    }
     if (
       launch?.openPracticeWorkspace &&
       !isPracticeWorkspace(vscode.workspace.workspaceFolders, projectRoot)
@@ -1089,8 +1104,16 @@ async function connectFromChrome(uri, launch) {
       );
     // 동일한 URI가 다시 전달되더라도 이미 소비한 티켓은 재전송하지 않는다.
     if (sameSession && previousSession.pairTicket === identity.ticket) return;
-    // 개발 handoff 또는 로컬에서 실행 중인 동일 서버만 확인 없이 연동한다.
+    // 등록된 운영 서버의 최초 연동과 동일 수강생의 재연동은 Chrome 동의 및 일회용 티켓을 사용한다.
+    // 활성 연결의 다른 서버·수강생·좌석으로 전환하거나 확인되지 않은 로컬 서버는 기존 확인을 유지한다.
+    const sameStudent =
+      previousSession &&
+      ["serverUrl", "clientId", "seatId"].every(
+        (key) => previousSession[key] === identity[key],
+      );
     const autoApproved =
+      (identity.serverUrl === PRODUCTION_SERVER &&
+        (!previousSession || sameStudent)) ||
       Boolean(launch && identity.serverUrl !== PRODUCTION_SERVER) ||
       Boolean(localRuntime && localRuntime.runId === identity.runId);
     if (!autoApproved) {
@@ -1383,7 +1406,11 @@ function watchCompanionWorkspace(session) {
       void disconnect({ silent: true, preserveSession: true });
       return;
     }
-    if (!hasShareableWorkspace()) {
+    const shareableWorkspace = hasShareableWorkspace();
+    powerShellIntegration?.sync(
+      session.workSharingAllowed === true && shareableWorkspace,
+    );
+    if (!shareableWorkspace) {
       clearTimeout(session.collectorRetryTimer);
       session.collectorRetryTimer = undefined;
       session.workspaceAdvertised = false;
@@ -1456,7 +1483,7 @@ async function attachWorkCollector(session) {
       .map((folder) => folder.uri.toString())
       .sort();
   const { createScopedSnapshotQueue } = require("./network/snapshotQueue");
-  const deliveryQueue = await createScopedSnapshotQueue(
+  const deliveryQueue = createScopedSnapshotQueue(
     join(storagePath, "snapshot-queue"),
     session,
     getWorkspaceScope,
@@ -1483,6 +1510,12 @@ async function attachWorkCollector(session) {
     },
   });
   try {
+    // 디스크 대기열 초기화 중에도 셸 실행 이벤트를 구독하여 최초 명령을 놓치지 않는다.
+    await deliveryQueue.ready;
+    if (activeSession !== session || !hasShareableWorkspace()) {
+      await collector.dispose();
+      return;
+    }
     await collector.initialize();
     if (activeSession !== session || !hasShareableWorkspace()) {
       await collector.dispose();
@@ -1801,6 +1834,7 @@ async function closeEditorSession({
   preserveSession = false,
 } = {}) {
   const session = activeSession;
+  powerShellIntegration?.sync(false);
   if (!session) {
     if (!preserveSession) await clearEditorSession();
     return;
@@ -1854,12 +1888,12 @@ function completeConnection(session) {
   session.ready = true;
   session.workSharingAllowed = true;
   session.workspaceAdvertised = false;
+  watchCompanionWorkspace(session);
   log("info", "session_connected");
   updateStatus(
     `연결됨 (${session.attendanceMode === "online" ? "온라인 " : ""}${session.seatNumber}번)`,
   );
   scheduleHeartbeat(session, Math.random() * 1000);
-  watchCompanionWorkspace(session);
 }
 
 async function startScreenShare(invite) {
@@ -1958,7 +1992,11 @@ function watchDevelopmentBuild(context) {
 
 function activate(context) {
   secretStorage = context.secrets;
-  logChannel = vscode.window.createOutputChannel?.("Lecture Control Tower");
+  // Log 언어의 강조 표시를 사용하고 VS Code의 별도 타임스탬프는 추가하지 않는다.
+  logChannel = vscode.window.createOutputChannel?.(
+    "Lecture Control Tower",
+    "log",
+  );
   const isDevelopmentHost =
     vscode.ExtensionMode !== undefined &&
     context.extensionMode === vscode.ExtensionMode.Development;
@@ -1988,6 +2026,20 @@ function activate(context) {
     workspaceFolderCount: vscode.workspace.workspaceFolders?.length ?? 0,
     logFileName: logFilePath ? basename(logFilePath) : null,
   });
+  powerShellIntegration = createPowerShellIntegration({
+    vscode,
+    collection: context.environmentVariableCollection,
+    canRecover: () =>
+      activeSession?.workSharingAllowed === true && hasShareableWorkspace(),
+    isTerminalIdle: async (terminal) => {
+      const pid = await terminal.processId;
+      if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+      const table = await refreshProcessTable({ fresh: true });
+      return isProcessIdle(pid, table);
+    },
+    logger: log,
+  });
+  context.subscriptions.push(powerShellIntegration);
   if (logChannel) context.subscriptions.push(logChannel);
   statusBar = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
@@ -2024,6 +2076,9 @@ function activate(context) {
         "Chrome 확장 프로그램에서 접속하세요.",
       );
     }),
+    vscode.commands.registerCommand("lectureControl.recoverPowerShell", () =>
+      powerShellIntegration.copyRecoveryCommand(),
+    ),
     vscode.commands.registerCommand("lectureControl.disconnect", async () => {
       cancelSessionResume();
       await startupConnection;
@@ -2058,6 +2113,39 @@ function activate(context) {
   ]) {
     if (event) context.subscriptions.push(event(terminalChanged));
   }
+  if (vscode.window.onDidOpenTerminal)
+    context.subscriptions.push(
+      vscode.window.onDidOpenTerminal((terminal) =>
+        powerShellIntegration.checkTerminal(terminal),
+      ),
+    );
+  if (vscode.window.onDidCloseTerminal)
+    context.subscriptions.push(
+      vscode.window.onDidCloseTerminal((terminal) =>
+        powerShellIntegration.cancelCheck(terminal),
+      ),
+    );
+  if (vscode.window.onDidChangeTerminalShellIntegration)
+    context.subscriptions.push(
+      vscode.window.onDidChangeTerminalShellIntegration(({ terminal }) => {
+        powerShellIntegration.shellIntegrationChanged(terminal);
+        activeSession?.syncWorkspaceSharing?.();
+      }),
+    );
+  if (vscode.workspace.onDidChangeConfiguration)
+    context.subscriptions.push(
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (
+          event.affectsConfiguration(
+            "terminal.integrated.shellIntegration.enabled",
+          )
+        )
+          powerShellIntegration.sync(
+            activeSession?.workSharingAllowed === true &&
+              hasShareableWorkspace(),
+          );
+      }),
+    );
   watchPendingLaunch();
 }
 

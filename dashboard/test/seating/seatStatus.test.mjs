@@ -79,3 +79,42 @@ test("dashboard transport failure shows unconfirmed instead of vacant or connect
   }
   assert.equal(getSeatConnectionLabel(undefined), "미접속");
 });
+
+test("seat screen share indicator stays active from request through active sharing and clears on end or disconnect", async () => {
+  const { getSeatScreenShareState, getSeatScreenShareLabel } =
+    await import("../../src/features/seating/utils/seatStatus.ts");
+
+  assert.equal(
+    getSeatScreenShareState({ isConnected: true, screenShareRequestState: "student_pending" }, true),
+    "student_pending",
+  );
+  assert.equal(getSeatScreenShareLabel("student_pending"), "화면 공유 요청");
+
+  assert.equal(
+    getSeatScreenShareState({ isConnected: true, screenShareRequestState: "accepted" }, true),
+    "accepted",
+  );
+  assert.equal(getSeatScreenShareLabel("accepted"), "화면 공유 대기");
+
+  assert.equal(
+    getSeatScreenShareState({ isConnected: true, screenShareRequestState: "active" }, true),
+    "active",
+  );
+  assert.equal(getSeatScreenShareLabel("active"), "화면 공유 중");
+
+  for (const endedState of ["cancelled", "declined", "expired", null, undefined]) {
+    assert.equal(
+      getSeatScreenShareState({ isConnected: true, screenShareRequestState: endedState }, true),
+      null,
+    );
+  }
+  assert.equal(
+    getSeatScreenShareState({ isConnected: false, screenShareRequestState: "active" }, true),
+    null,
+  );
+  assert.equal(
+    getSeatScreenShareState({ isConnected: true, screenShareRequestState: "active" }, false),
+    null,
+  );
+  assert.equal(getSeatScreenShareLabel(null), null);
+});

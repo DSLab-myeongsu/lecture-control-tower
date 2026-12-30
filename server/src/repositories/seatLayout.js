@@ -330,10 +330,19 @@ export function createSeatLayoutStore(
   }
 
   let seatNumberById = new Map();
+  let onsiteIdByNumber = new Map();
+  let onlineIdByNumber = new Map();
   function rebuildSeatIndex() {
-    seatNumberById = new Map(
-      layout.seatPositions.map((seat) => [seat.id, seat.seatNumber]),
-    );
+    seatNumberById = new Map();
+    onsiteIdByNumber = new Map();
+    onlineIdByNumber = new Map();
+    for (const seat of layout.seatPositions) {
+      seatNumberById.set(seat.id, seat.seatNumber);
+      const index = seat.id.startsWith("online-")
+        ? onlineIdByNumber
+        : onsiteIdByNumber;
+      index.set(seat.seatNumber, seat.id);
+    }
   }
   rebuildSeatIndex();
 
@@ -341,11 +350,7 @@ export function createSeatLayoutStore(
     snapshot: () => layout,
     update,
     seatIdFor: (seatNumber, area = "onsite") =>
-      layout.seatPositions.find(
-        (seat) =>
-          seat.id.startsWith(area === "online" ? "online-" : "seat-") &&
-          seat.seatNumber === seatNumber,
-      )?.id,
+      (area === "online" ? onlineIdByNumber : onsiteIdByNumber).get(seatNumber),
     numberFor: (seatId) => seatNumberById.get(seatId) ?? null,
   };
 }

@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  createButtonLoadingManager,
+  screenShareView,
+  createDeferredRefresh,
+  requestCapturePermission,
   createQuestionList,
   createPopupScrollReset,
   editorConsentNote,
@@ -197,4 +201,203 @@ test("auto reconnect hides manual launch and consent prompts until the server st
     assert.equal(stopped.status, "미연동");
     assert.equal(stopped.showTicket || stopped.showConsent, true);
   }
+});
+
+test("button loading manager shows loading state, blocks duplicate clicks, and resets on success or failure", async () => {
+  const manager = createButtonLoadingManager();
+  const button = new Element();
+  button.disabled = false;
+
+  let resolveFirst;
+  let calls = 0;
+  const firstRun = manager.run(button, () => {
+    calls++;
+    return new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+  });
+
+  assert.equal(manager.isLoading(button), true);
+  assert.equal(button.disabled, true);
+  assert.equal(button.getAttribute("data-loading"), "true");
+  assert.equal(button.getAttribute("aria-busy"), "true");
+
+  // 진행 중 동일 버튼 중복 클릭은 무시한다.
+  const duplicate = await manager.run(button, () => {
+    calls++;
+    return "duplicate";
+  });
+  assert.equal(duplicate, undefined);
+  assert.equal(calls, 1);
+
+  resolveFirst("done");
+  assert.equal(await firstRun, "done");
+  assert.equal(manager.isLoading(button), false);
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("data-loading"), "false");
+  assert.equal(button.getAttribute("aria-busy"), "false");
+
+  // 실패 시에도 로딩 표시와 비활성화 상태를 해제한다.
+  await assert.rejects(
+    manager.run(button, async () => {
+      assert.equal(button.getAttribute("data-loading"), "true");
+      assert.equal(button.disabled, true);
+      throw new Error("boom");
+    }),
+    /boom/,
+  );
+  assert.equal(manager.isLoading(button), false);
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("data-loading"), "false");
+  assert.equal(button.getAttribute("aria-busy"), "false");
+});
+
+test("capture permission guidance stays visible until the native request settles", async () => {
+  for (const granted of [true, false]) {
+    const notice = { hidden: true };
+    let settle;
+    const permissions = {
+      request(options) {
+        assert.deepEqual(options, { origins: ["<all_urls>"] });
+        assert.equal(notice.hidden, false);
+        return new Promise((resolve) => {
+          settle = resolve;
+        });
+      },
+    };
+    const result = requestCapturePermission(permissions, notice);
+    // Chrome must be called synchronously during the original user gesture.
+    assert.equal(typeof settle, "function");
+    assert.equal(notice.hidden, false);
+    settle(granted);
+    assert.equal(await result, granted);
+    assert.equal(notice.hidden, true);
+  }
+});
+
+test("capture permission guidance is also hidden when Chrome rejects the request", async () => {
+  const notice = { hidden: true };
+  const permissions = {
+    request() {
+      assert.equal(notice.hidden, false);
+      throw new Error("permission request failed");
+    },
+  };
+  await assert.rejects(
+    requestCapturePermission(permissions, notice),
+    /permission request failed/,
+  );
+  assert.equal(notice.hidden, true);
+});
+
+test("online students do not see the help capture consent item in pre-survey", () => {
+  const ids = [
+    "survey-share-consent",
+    "survey-ai-consent",
+    "survey-capture-consent",
+  ];
+  const elements = Object.fromEntries(
+    ids.map((id) => {
+      const label = { hidden: false };
+      return [id, { checked: true, closest: () => label }];
+    }),
+  );
+  elements["survey-consents"] = { hidden: false };
+  const document = { getElementById: (id) => elements[id] };
+
+  renderSurveyConsents(document, undefined, false, true);
+  assert.equal(elements["survey-share-consent"].closest().hidden, false);
+  assert.equal(elements["survey-ai-consent"].closest().hidden, false);
+  assert.equal(elements["survey-capture-consent"].closest().hidden, true);
+  assert.equal(elements["survey-capture-consent"].checked, false);
+  assert.equal(elements["survey-consents"].hidden, false);
+
+  renderSurveyConsents(
+    document,
+    { workSharingAllowed: true, aiAnalysisAllowed: true },
+    false,
+    true,
+  );
+  assert.equal(elements["survey-consents"].hidden, true);
+});
+
+test("capture permission callback notifies visibility synchronously and hides after settle or rejection", async () => {
+  for (const outcome of [true, false, "reject"]) {
+    const events = [];
+    let settle;
+    let rejectRequest;
+    const permissions = {
+      request(options) {
+        assert.deepEqual(options, { origins: ["<all_urls>"] });
+        assert.deepEqual(events, [true]);
+        return new Promise((resolve, reject) => {
+          settle = resolve;
+          rejectRequest = reject;
+        });
+      },
+    };
+    const pending = requestCapturePermission(permissions, null, (visible) =>
+      events.push(visible),
+    );
+    assert.deepEqual(events, [true]);
+    if (outcome === "reject") {
+      rejectRequest(new Error("denied"));
+      await assert.rejects(pending, /denied/);
+    } else {
+      settle(outcome);
+      assert.equal(await pending, outcome);
+    }
+    assert.deepEqual(events, [true, false]);
+  }
+});
+
+test("screen share view shows preparation loading, then only cancel for an active share", () => {
+  const waiting = screenShareView("student_pending");
+  assert.equal(waiting.startText, "화면 공유 요청 취소");
+  assert.equal(waiting.showCancel, false);
+
+  const accepted = screenShareView("accepted");
+  assert.equal(accepted.startText, "화면 선택 및 공유 시작");
+  assert.equal(accepted.showCancel, true);
+  assert.equal(accepted.preparing, false);
+
+  const preparing = screenShareView("accepted", true);
+  assert.equal(preparing.preparing, true);
+  assert.equal(preparing.showCancel, true);
+
+  const active = screenShareView("active", true);
+  assert.equal(active.showStart, false);
+  assert.equal(active.showCancel, true);
+  assert.equal(active.preparing, false);
+  assert.equal(active.status, "");
+
+  const cancelled = screenShareView("cancelled", true);
+  assert.equal(cancelled.showStart, true);
+  assert.equal(cancelled.showCancel, false);
+  assert.equal(cancelled.preparing, false);
+});
+
+test("state update notifications received during actions or refreshes are coalesced and not lost", () => {
+  let busy = true;
+  let refreshCount = 0;
+  const refresh = createDeferredRefresh(
+    () => busy,
+    () => {
+      refreshCount++;
+      busy = true;
+    },
+  );
+  refresh.request();
+  refresh.request();
+  assert.equal(refreshCount, 0);
+  busy = false;
+  refresh.flush();
+  assert.equal(refreshCount, 1);
+  refresh.request();
+  busy = false;
+  refresh.flush();
+  assert.equal(refreshCount, 2);
+  busy = false;
+  refresh.flush();
+  assert.equal(refreshCount, 2);
 });

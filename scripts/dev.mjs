@@ -55,6 +55,7 @@ try {
       label: "VS Code",
       paths: [
         { path: "src", recursive: true },
+        { path: "../../shared", files: ["console-format.cjs"] },
         { path: ".", files: ["package.json", "build.mjs", "tsconfig.json"] },
       ],
     },
@@ -75,8 +76,9 @@ try {
     watchBuild({ ...component, processes, build });
   }
   await startBackend(processes, { development: true, skipPortCheck: true });
-  processes.startService([npmCli, "run", "dev"], "dashboard", {
+  processes.startService(["dev-server.mjs"], "dashboard", {
     label: "Dashboard",
+    shutdownPipe: true,
     env,
   });
 
@@ -86,12 +88,13 @@ try {
       const response = await fetch("http://127.0.0.1:5173/dashboard/", {
         signal: AbortSignal.timeout(1000),
       });
-      ready = response.ok && (await response.text()).includes("@vite/client");
+      if (response.ok) ready = (await response.text()).includes("@vite/client");
+      else await response.body?.cancel();
       if (ready) break;
     } catch {}
-    await delay(500);
+    if (attempt + 1 < 60 && !processes.isStopping()) await delay(500);
   }
-  if (!ready) throw new Error("Development dashboard not ready.");
+  if (!ready) throw new Error("개발용 대시보드 실행 확인 실패");
   if (!processes.isStopping()) {
     createConsoleLogger("Dashboard").info(`실행 중: ${dashboardUrl}`);
     log.info("수강생 서버: http://127.0.0.1:3000");

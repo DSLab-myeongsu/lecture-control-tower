@@ -1,5 +1,8 @@
 import { dashboardEvents } from "../../../shared/dashboardEvents";
-import { dashboardReadSignal } from "../../../shared/dashboardReadTimeout";
+import {
+  dashboardReadSignal,
+  LOG_EXPORT_TIMEOUT_MS,
+} from "../../../shared/dashboardReadTimeout";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CSSProperties,
@@ -49,10 +52,17 @@ import {
   Play,
   Circle,
   X,
-  FileText,
-  FileJson,
-  Image,
+  Files,
 } from "lucide-react";
+import {
+  highlightCodeLines,
+  languageForFile,
+} from "../utils/syntaxHighlighting";
+import type { CodeToken } from "../utils/syntaxHighlighting";
+import {
+  diagnosticLineClass,
+  type DiagnosticSeverity,
+} from "../utils/diagnosticHighlight";
 import { parseSavedNotebook } from "../utils/savedNotebook";
 import MarkdownContent from "./MarkdownContent";
 import {
@@ -78,12 +88,15 @@ import {
 } from "../utils/projectPaths";
 
 import type { FileTreeNode } from "../utils/projectPaths";
+import { WorkFileIcon, WorkFolderIcon } from "./WorkResourceIcon";
+import { closeEditorTabs } from "../utils/editorTabs";
 
 interface WorkPanelProps {
   seatId: string;
   connected: boolean;
   awaitingEditor?: boolean;
   awaitingWork?: boolean;
+  liveTerminalCoverage?: WorkSnapshot["terminalCoverage"];
   helpSnapshotId?: string | null;
   selectedCall?: { snapshotId?: string };
 }
@@ -93,6 +106,7 @@ interface FileTreeProps {
   currentFile?: string;
   errorFiles: Set<string>;
   availableFiles: Set<string>;
+  hideCollectionWarnings?: boolean;
   onSelect: (file: string) => void;
   expandedPaths: Set<string>;
   revealKey: string;
@@ -114,7 +128,7 @@ function FileTreeFolder({
     <details ref={folderRef}>
       <summary title={node.path}>
         <ChevronDown size={13} className="lct-work-chevron" />
-        <Folder size={15} />
+        <WorkFolderIcon folder={node.path} />
         <span>{node.name}</span>
       </summary>
       <div className="lct-work-tree-children">
@@ -129,26 +143,12 @@ function FileTreeFolder({
   );
 }
 
-function WorkFileIcon({ file }: { file: string }) {
-  const extension = file.split(".").pop()?.toLowerCase();
-  const Icon =
-    extension === "ipynb"
-      ? BookOpen
-      : extension === "json"
-        ? FileJson
-        : ["png", "jpg", "jpeg", "svg", "gif"].includes(extension ?? "")
-          ? Image
-          : ["md", "txt", "csv"].includes(extension ?? "")
-            ? FileText
-            : FileCode;
-  return <Icon size={15} aria-hidden="true" />;
-}
-
 function FileTree({
   nodes,
   currentFile,
   errorFiles,
   availableFiles,
+  hideCollectionWarnings,
   onSelect,
   expandedPaths,
   revealKey,
@@ -163,6 +163,7 @@ function FileTree({
             currentFile={currentFile}
             errorFiles={errorFiles}
             availableFiles={availableFiles}
+            hideCollectionWarnings={hideCollectionWarnings}
             onSelect={onSelect}
             expandedPaths={expandedPaths}
             revealKey={revealKey}
@@ -170,7 +171,7 @@ function FileTree({
         ) : (
           <button
             type="button"
-            title={`${node.path}${availableFiles.has(node.path) ? "" : " (본문 미수집)"}`}
+            title={`${node.path}${hideCollectionWarnings || availableFiles.has(node.path) ? "" : " (본문 미수집)"}`}
             aria-pressed={node.path === currentFile}
             className={`${node.path === currentFile ? "selected" : ""}${availableFiles.has(node.path) ? "" : " unavailable"}`}
             key={node.path}
@@ -191,6 +192,7 @@ function FileTree({
 interface FileSelection {
   file: string;
   line: number;
+  severity: DiagnosticSeverity;
   revision: number;
   cellIndex?: number | null;
 }
@@ -263,6 +265,7 @@ function ProjectFileRequest({
 
 function ProjectPanel({
   snapshot,
+  hideCollectionWarnings = false,
   liveScope,
   fileCache,
   setFileCache,
@@ -275,6 +278,7 @@ function ProjectPanel({
   fileCache?: WorkFileCache;
   setFileCache?: Dispatch<SetStateAction<WorkFileCache>>;
   selection: FileSelection | null;
+  hideCollectionWarnings?: boolean;
   explorerWidth: number;
   onExplorerWidthChange: (width: number) => void;
 }) {
@@ -402,13 +406,18 @@ function ProjectPanel({
         ? snapshot.notebooks?.find((item) => item.file === currentFile)
         : undefined) ??
       (source && !source.truncated
-        ? parseSavedNotebook(source.file, source.content, entry?.full)
+        ? parseSavedNotebook(
+            source.file,
+            source.content,
+            entry?.full ?? !liveScope,
+          )
         : undefined),
-    [entry, snapshot.notebooks, currentFile, source],
+    [entry, snapshot.notebooks, currentFile, source, liveScope],
   );
   const sourceLines = useMemo(
-    () => source?.content.split("\n") ?? [],
-    [source?.content],
+    () =>
+      highlightCodeLines(source?.content ?? "", languageForFile(currentFile)),
+    [source?.content, currentFile],
   );
   const currentDiagnostics = useMemo(
     () => snapshot.diagnostics.filter((item) => item.file === currentFile),
@@ -531,15 +540,17 @@ function ProjectPanel({
     setManualSelection({ file, revision: selection?.revision ?? 0 });
     requestFile(file);
   }
-  function closeFile(file: string) {
-    const remaining = visibleTabs.filter((tab) => tab !== file);
-    setOpenFiles(remaining);
-    if (file === currentFile) {
-      setClosedAll(!remaining.length);
-      setManualSelection({
-        file: remaining[remaining.length - 1] ?? "",
-        revision: selection?.revision ?? 0,
-      });
+  function closeFile(file?: string) {
+    const next = closeEditorTabs(
+      visibleTabs,
+      currentFile,
+      selection?.revision ?? 0,
+      file,
+    );
+    setOpenFiles(next.remainingTabs);
+    if (next.manualSelection) {
+      setClosedAll(next.remainingTabs.length === 0);
+      setManualSelection(next.manualSelection);
     }
   }
   // Problems에서 선택한 파일도 프로젝트 파일 클릭과 동일한 전체 조회를 지원한다.
@@ -575,6 +586,7 @@ function ProjectPanel({
       .map((item) => item.line),
   );
   const selectedLine = diagnosticSelected ? selection.line : null;
+  const selectedSeverity = diagnosticSelected ? selection.severity : null;
   useEffect(() => {
     if (selectedLine === null) return;
     const container = codeRef.current;
@@ -649,12 +661,13 @@ function ProjectPanel({
                   ...(snapshot.notebooks ?? []).map((item) => item.file),
                 ])
               }
+              hideCollectionWarnings={hideCollectionWarnings}
               onSelect={selectFile}
             />
           ) : (
             <p className="lct-work-empty">수집된 파일 없음</p>
           )}
-          {snapshot.projectTruncated && (
+          {snapshot.projectTruncated && !hideCollectionWarnings && (
             <p className="lct-work-note">일부 파일 목록만 수집됨</p>
           )}
         </nav>
@@ -703,34 +716,56 @@ function ProjectPanel({
           }}
         />
         <div className="lct-work-editor">
-          <div className="lct-editor-tabs" role="group" aria-label="열린 파일">
-            {visibleTabs.map((file) => (
-              <div
-                className="lct-editor-tab"
-                key={file}
-                data-active={file === currentFile}
+          <div className="lct-editor-tabbar">
+            <div
+              className="lct-editor-tabs"
+              role="group"
+              aria-label="열린 파일"
+            >
+              {visibleTabs.map((file) => (
+                <div
+                  className="lct-editor-tab"
+                  key={file}
+                  data-active={file === currentFile}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={file === currentFile}
+                    title={file}
+                    onClick={() => selectFile(file)}
+                  >
+                    <WorkFileIcon file={file} />
+                    {file.split("/").pop()}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${file} 탭 닫기`}
+                    onClick={() => closeFile(file)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+            {visibleTabs.length > 0 && (
+              <button
+                type="button"
+                className="lct-editor-close-all"
+                title="모든 파일 닫기"
+                aria-label="모든 파일 닫기"
+                onClick={() => closeFile()}
               >
-                <button
-                  type="button"
-                  aria-pressed={file === currentFile}
-                  title={file}
-                  onClick={() => selectFile(file)}
-                >
-                  <WorkFileIcon file={file} />
-                  {file.split("/").pop()}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`${file} 탭 닫기`}
-                  onClick={() => closeFile(file)}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            ))}
+                <Files size={15} aria-hidden="true" />
+                <X size={10} aria-hidden="true" />
+              </button>
+            )}
           </div>
           <div className="lct-work-file-heading">
-            {notebook ? <BookOpen size={16} /> : <FileCode size={16} />}
+            {currentFile ? (
+              <WorkFileIcon file={currentFile} size={16} />
+            ) : (
+              <FileCode size={16} />
+            )}
             <span title={displayFile}>{displayFile}</span>
             {entry?.stale && !entry.refresh && <span>자동 수집 갱신 대기</span>}
             {entry?.refresh && (
@@ -762,6 +797,7 @@ function ProjectPanel({
                   diagnosticSelected ? selection.cellIndex : null
                 }
                 selectedLine={selectedLine}
+                selectedSeverity={selectedSeverity}
               />
             ) : source && source.content === "" ? (
               <p className="lct-work-empty">파일 내용 없음</p>
@@ -772,14 +808,14 @@ function ProjectPanel({
                   <div
                     key={lineNumber}
                     data-line={lineNumber}
-                    className={`lct-work-line${errorLines.has(lineNumber) ? " has-error" : ""}${selectedLine === lineNumber ? " focused" : ""}`}
+                    className={diagnosticLineClass(
+                      errorLines.has(lineNumber),
+                      selectedLine === lineNumber ? selectedSeverity : null,
+                    )}
                   >
                     <span>{lineNumber}</span>
                     <code>
-                      <NotebookCodeLine
-                        line={line}
-                        language={currentFile?.endsWith(".py") ? "python" : ""}
-                      />
+                      <HighlightedCodeLine tokens={line} />
                     </code>
                   </div>
                 );
@@ -791,7 +827,9 @@ function ProjectPanel({
                     ? "파일을 조회할 수 없습니다."
                     : "파일 조회 중"
                   : currentFile
-                    ? "수집 대상이 아니거나 조회할 수 없는 파일"
+                    ? hideCollectionWarnings
+                      ? "파일을 조회할 수 없습니다."
+                      : "수집 대상이 아니거나 조회할 수 없는 파일"
                     : "프로젝트 구조에서 파일을 선택하세요."}
               </p>
             )}
@@ -836,36 +874,24 @@ function NotebookOutput({ item }: { item: NotebookOutputItem }) {
     </pre>
   );
 }
-// Python의 기본 토큰만 강조하며, 원본 소스는 React 텍스트로 안전하게 표시한다.
-const NotebookCodeLine = memo(function NotebookCodeLine({
-  line,
-  language,
+const HighlightedCodeLine = memo(function HighlightedCodeLine({
+  tokens,
 }: {
-  line: string;
-  language: string;
+  tokens: CodeToken[];
 }) {
-  if ((language ?? "").toLowerCase() !== "python") return <>{line || " "}</>;
-  const tokens = line.split(
-    /(#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield)\b|\b\d+(?:\.\d+)?\b)/g,
-  );
   return (
     <>
-      {tokens.map((token, index) => {
-        if (index % 2 === 0) return token;
-        const type = token.startsWith("#")
-          ? "comment"
-          : /^["']/.test(token)
-            ? "string"
-            : /^\d/.test(token)
-              ? "number"
-              : "keyword";
-        return (
-          <span className={`lct-notebook-token-${type}`} key={index}>
-            {token}
-          </span>
-        );
-      })}
-      {!line && " "}
+      {tokens.length
+        ? tokens.map((token, index) =>
+            token.className ? (
+              <span key={index} className={token.className}>
+                {token.text}
+              </span>
+            ) : (
+              token.text
+            ),
+          )
+        : " "}
     </>
   );
 });
@@ -874,12 +900,14 @@ const NotebookView = memo(function NotebookView({
   notebook,
   selectedCellIndex,
   selectedLine,
+  selectedSeverity,
   diagnostics,
 }: {
   diagnostics: WorkSnapshot["diagnostics"];
   notebook: NotebookSnapshot;
   selectedCellIndex?: number | null;
   selectedLine?: number | null;
+  selectedSeverity?: DiagnosticSeverity | null;
 }) {
   return (
     <div className="lct-notebook">
@@ -920,7 +948,10 @@ const NotebookView = memo(function NotebookView({
                   ? "실행 종료 기록 미확인"
                   : "실행 상태 미확인";
           const source = String(cell.document.source ?? "");
-          const sourceLines = source.split("\n");
+          const sourceLines = highlightCodeLines(
+            source,
+            cell.document.languageId ?? "",
+          );
           return (
             <section
               className={`lct-notebook-cell${isSelected ? " is-selected" : ""}${isMarkdown ? " is-markdown" : ""}`}
@@ -948,16 +979,23 @@ const NotebookView = memo(function NotebookView({
                     <div className="lct-notebook-source">
                       {sourceLines.map((line, index) => (
                         <div
-                          className={`lct-work-line${diagnostics.some((item) => item.severity === "errors" && item.cellIndex === cell.index && item.line === index + 1) ? " has-error" : ""}${isSelected && selectedLine === index + 1 ? " focused" : ""}`}
+                          className={diagnosticLineClass(
+                            diagnostics.some(
+                              (item) =>
+                                item.severity === "errors" &&
+                                item.cellIndex === cell.index &&
+                                item.line === index + 1,
+                            ),
+                            isSelected && selectedLine === index + 1
+                              ? selectedSeverity
+                              : null,
+                          )}
                           data-line={index + 1}
                           key={index}
                         >
                           <span>{index + 1}</span>
                           <code>
-                            <NotebookCodeLine
-                              line={line}
-                              language={cell.document.languageId}
-                            />
+                            <HighlightedCodeLine tokens={line} />
                           </code>
                         </div>
                       ))}
@@ -1009,7 +1047,7 @@ const ProblemsPanel = memo(function ProblemsPanel({
 }: {
   diagnostics: WorkSnapshot["diagnostics"];
   projectRootNames?: string[];
-  onSelect: (file: string, line: number, cellIndex?: number | null) => void;
+  onSelect: (diagnostic: WorkSnapshot["diagnostics"][number]) => void;
 }) {
   const errorCount = diagnostics.filter(
     (item) => item.severity === "errors",
@@ -1066,12 +1104,12 @@ const ProblemsPanel = memo(function ProblemsPanel({
                         textSelection.containsNode(event.currentTarget, true)
                       )
                         return;
-                      onSelect(item.file, item.line ?? 1, item.cellIndex);
+                      onSelect(item);
                     }}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
-                        onSelect(item.file, item.line ?? 1, item.cellIndex);
+                        onSelect(item);
                       }
                     }}
                   >
@@ -1109,7 +1147,9 @@ const ProblemsPanel = memo(function ProblemsPanel({
 const TerminalPanel = memo(function TerminalPanel({
   records,
   initialSelection,
+  coverage,
 }: {
+  coverage: WorkSnapshot["terminalCoverage"];
   records: WorkSnapshot["terminalExecutions"];
   initialSelection: string;
 }) {
@@ -1134,7 +1174,10 @@ const TerminalPanel = memo(function TerminalPanel({
         <h4>
           <Terminal size={17} /> Terminal
         </h4>
-        <span>터미널 {executions.length}개</span>
+        <span>
+          터미널 {executions.length}개
+          {coverage === "partial" ? " · 일부 수집 제한" : ""}
+        </span>
       </div>
       <div className="lct-work-output" tabIndex={0} aria-label="터미널 출력">
         {executions.length > 1 &&
@@ -1177,6 +1220,7 @@ export default function StudentWorkPanel({
   connected,
   awaitingEditor,
   awaitingWork,
+  liveTerminalCoverage,
 }: WorkPanelProps) {
   const [explorerWidth, setExplorerWidth] = useState(27);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -1589,6 +1633,7 @@ export default function StudentWorkPanel({
                 key={`live-workbench:${seatId}:${sessionId}:${liveDetail?.workspaceRevision ?? 0}`}
                 snapshot={latestSnapshot}
                 liveScope={{ seatId, sessionId }}
+                liveTerminalCoverage={liveTerminalCoverage}
                 fileCache={fileCache}
                 setFileCache={setFileCache}
                 explorerWidth={explorerWidth}
@@ -1678,7 +1723,12 @@ function DiagnosisHistory({
   onExplorerWidthChange: (width: number) => void;
 }) {
   const [items, setItems] = useState<
-    { id: string; analyzedAt: string; errorType?: string }[]
+    {
+      id: string;
+      analyzedAt: string;
+      errorType?: string;
+      capturePending?: boolean;
+    }[]
   >([]);
   const [selected, setSelected] = useState("");
   const latestId = useRef("");
@@ -1692,43 +1742,71 @@ function DiagnosisHistory({
         errorType?: string;
       };
       snapshot?: WorkSnapshot & { diagnosisMissingFiles?: string[] };
+      capturePending?: boolean;
     };
   } | null>(null);
   const detail =
     detailState && detailState.key === detailKey ? detailState.value : null;
   const [error, setError] = useState("");
+  const [historyRevision, setHistoryRevision] = useState(0);
+  useEffect(() => {
+    const onChanged = (event: { seatId: string }) => {
+      if (event.seatId === seatId) setHistoryRevision((value) => value + 1);
+    };
+    const onConnect = () => setHistoryRevision((value) => value + 1);
+    dashboardEvents.on("diagnosis-history-changed", onChanged);
+    dashboardEvents.on("connect", onConnect);
+    return () => {
+      dashboardEvents.off("diagnosis-history-changed", onChanged);
+      dashboardEvents.off("connect", onConnect);
+    };
+  }, [seatId]);
   useEffect(() => {
     const controller = new AbortController();
     const query = new URLSearchParams({ seatId, sessionId });
-    fetch(`/api/dashboard/diagnosis-history?${query}`, {
-      signal: dashboardReadSignal(controller.signal),
-      cache: "no-store",
-    })
-      .then((response) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending = false;
+    // 진행 중인 이력은 실시간 이벤트가 유실되어도 응답 완료 이후 재조회한다.
+    async function refreshHistory() {
+      try {
+        const response = await fetch(
+          `/api/dashboard/diagnosis-history?${query}`,
+          {
+            signal: dashboardReadSignal(controller.signal),
+            cache: "no-store",
+          },
+        );
         if (!response.ok) throw Error();
-        return response.json();
-      })
-      .then((history: typeof items) => {
+        const history: typeof items = await response.json();
         if (controller.signal.aborted) return;
         const orderedHistory = [...history].sort(
           (first, second) =>
             Date.parse(second.analyzedAt) - Date.parse(first.analyzedAt),
         );
         const newestId = orderedHistory[0]?.id ?? "";
-        // 신규 진단이 추가된 경우 최신 결과를 자동 선택한다.
         if (latestId.current !== newestId) {
           latestId.current = newestId;
           setSelected(newestId);
         }
         setItems(orderedHistory);
         setError("");
-      })
-      .catch(() => {
+        pending = orderedHistory.some((item) => item.capturePending);
+      } catch {
         if (!controller.signal.aborted)
           setError("진단 이력을 조회할 수 없습니다.");
-      });
-    return () => controller.abort();
-  }, [seatId, sessionId, revision]);
+      } finally {
+        if (pending && !controller.signal.aborted)
+          timer = setTimeout(() => void refreshHistory(), 2000);
+      }
+    }
+    void refreshHistory();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [seatId, sessionId, revision, historyRevision]);
+  const selectedItem = items.find((item) => item.id === selected);
+  const selectedCapturePending = selectedItem?.capturePending;
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
@@ -1738,7 +1816,7 @@ function DiagnosisHistory({
       analysisId: selected,
     });
     fetch(`/api/dashboard/diagnosis-history?${query}`, {
-      signal: dashboardReadSignal(controller.signal),
+      signal: dashboardReadSignal(controller.signal, LOG_EXPORT_TIMEOUT_MS),
       cache: "no-store",
     })
       .then((response) => {
@@ -1756,10 +1834,9 @@ function DiagnosisHistory({
           setError("진단 상세를 조회할 수 없습니다.");
       });
     return () => controller.abort();
-  }, [seatId, sessionId, selected, detailKey]);
+  }, [seatId, sessionId, selected, detailKey, selectedCapturePending]);
   const presentation = detail && getAnalysisPresentation(detail.analysis);
   const errorLabels = ERROR_TYPE_LABELS;
-  const selectedItem = items.find((item) => item.id === selected);
   return (
     <section
       className="lct-work-card lct-diagnosis-history"
@@ -1902,21 +1979,17 @@ function DiagnosisHistory({
               <h4>
                 <Monitor size={16} /> 진단 당시 실습 상황
               </h4>
-              {detail.snapshot ? (
+              {detail.capturePending ? (
+                <div className="lct-ai-notice" role="status">
+                  <Info size={16} />
+                  <span>진단 당시 실습 파일을 저장하는 중입니다.</span>
+                </div>
+              ) : detail.snapshot ? (
                 <>
-                  {(detail.snapshot.projectTruncated ||
-                    Boolean(detail.snapshot.diagnosisMissingFiles?.length)) && (
-                    <div className="lct-ai-notice">
-                      <Info size={16} />
-                      <span>
-                        일부 파일을 수집하지 못했습니다:{" "}
-                        {detail.snapshot.diagnosisMissingFiles?.join(", ")}
-                      </span>
-                    </div>
-                  )}
                   <SnapshotView
                     key={selected}
                     snapshot={detail.snapshot}
+                    hideCollectionWarnings
                     explorerWidth={explorerWidth}
                     onExplorerWidthChange={onExplorerWidthChange}
                   />
@@ -1937,14 +2010,18 @@ function DiagnosisHistory({
 
 function SnapshotView({
   snapshot,
+  hideCollectionWarnings = false,
   liveScope,
+  liveTerminalCoverage,
   fileCache,
   setFileCache,
   explorerWidth,
   onExplorerWidthChange,
 }: {
   snapshot: WorkSnapshot;
+  hideCollectionWarnings?: boolean;
   liveScope?: { seatId: string; sessionId: string };
+  liveTerminalCoverage?: WorkSnapshot["terminalCoverage"];
   fileCache?: WorkFileCache;
   setFileCache?: Dispatch<SetStateAction<WorkFileCache>>;
   explorerWidth: number;
@@ -1954,11 +2031,12 @@ function SnapshotView({
     null,
   );
   const selectDiagnostic = useCallback(
-    (file: string, line: number, cellIndex?: number | null) => {
+    (diagnostic: WorkSnapshot["diagnostics"][number]) => {
       setFileSelection((previous) => ({
-        file,
-        line,
-        cellIndex,
+        file: diagnostic.file,
+        line: diagnostic.line ?? 1,
+        cellIndex: diagnostic.cellIndex,
+        severity: diagnostic.severity,
         revision: (previous?.revision ?? 0) + 1,
       }));
     },
@@ -1971,6 +2049,30 @@ function SnapshotView({
   );
   const [panel, setPanel] = useState<"problems" | "terminal">("problems");
   const [panelHeight, setPanelHeight] = useState(220);
+  const terminalVersion = useMemo(
+    () =>
+      JSON.stringify(
+        (snapshot.terminalExecutions ?? []).map(
+          ({ executionId, shellName, command, output, exitCode }) => [
+            executionId,
+            shellName,
+            command,
+            output,
+            exitCode,
+          ],
+        ),
+      ),
+    [snapshot.terminalExecutions],
+  );
+  const [seenTerminalVersion, setSeenTerminalVersion] =
+    useState(terminalVersion);
+  const terminalVisible = panel === "terminal" && panelHeight > 0;
+  // 출력이 표시되는 동안 확인한 버전을 동기화하여 변경 배지를 남기지 않는다.
+  if (terminalVisible && seenTerminalVersion !== terminalVersion)
+    setSeenTerminalVersion(terminalVersion);
+  const terminalChanged = Boolean(
+    liveScope && !terminalVisible && terminalVersion !== seenTerminalVersion,
+  );
   const resizeStart = useRef({ y: 0, height: 0 });
   const [panelResizing, setPanelResizing] = useState(false);
   function resizePanel(height: number) {
@@ -2006,6 +2108,7 @@ function SnapshotView({
       </div>
       <ProjectPanel
         snapshot={snapshot}
+        hideCollectionWarnings={hideCollectionWarnings}
         liveScope={liveScope}
         fileCache={fileCache}
         setFileCache={setFileCache}
@@ -2096,7 +2199,12 @@ function SnapshotView({
               aria-pressed={panel === "terminal"}
               onClick={() => selectPanel("terminal")}
             >
-              Terminal
+              Terminal{" "}
+              {terminalChanged && (
+                <span className="lct-terminal-updated" role="status">
+                  변경
+                </span>
+              )}
             </button>
           </div>
           <div hidden={panel !== "problems"}>
@@ -2109,6 +2217,11 @@ function SnapshotView({
           <div hidden={panel !== "terminal"}>
             <TerminalPanel
               records={snapshot.terminalExecutions}
+              coverage={
+                liveScope
+                  ? (liveTerminalCoverage ?? snapshot.terminalCoverage)
+                  : snapshot.terminalCoverage
+              }
               initialSelection={initialTerminalSelection}
             />
           </div>

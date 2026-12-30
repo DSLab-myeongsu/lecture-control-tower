@@ -592,3 +592,137 @@ test("malformed closed notebook is not collected as text and is retried after er
     await collector.dispose();
   }
 });
+
+test("diagnosis listing includes empty directories and rejects files changed after the request", async () => {
+  const state = setup();
+  const helper = state.uri("/lab/utils/helper.py");
+  const stat = state.vscode.workspace.fs.stat;
+  state.vscode.workspace.findFiles = async () => [
+    state.uri("/lab/main.py"),
+    helper,
+    state.uri("/lab/.env"),
+    state.uri("/lab/link.py"),
+  ];
+  state.vscode.workspace.fs.stat = async (uri) =>
+    ["/lab/utils", "/lab/empty"].includes(uri.path)
+      ? { type: 2, size: 0, mtime: 0, ctime: 0 }
+      : stat(uri);
+  state.vscode.workspace.fs.readDirectory = async (uri) =>
+    uri.path === "/lab"
+      ? [
+          ["utils", 2],
+          ["empty", 2],
+          [".git", 2],
+          ["main.py", 1],
+        ]
+      : [];
+  const collector = state
+    .load("workSnapshots.js")
+    .createWorkSnapshots({ aiAnalysisAllowed: true });
+  const captureId = "a".repeat(8) + "-aaaa-aaaa-aaaa-" + "a".repeat(12);
+  const listing = await collector.readDiagnosisFile(
+    "find_workspace_files",
+    { offset: 0 },
+    undefined,
+    captureId,
+  );
+  assert.deepEqual(Array.from(listing.files).sort(), [
+    "main.py",
+    "utils/helper.py",
+  ]);
+  assert.deepEqual(Array.from(listing.folders).sort(), ["empty", "utils"]);
+  const helperContent = await collector.readDiagnosisFile(
+    "read_source_file",
+    {
+      file: "utils/helper.py",
+      dashboardOffset: 0,
+      dashboardWorkspaceRoot: listing.workspaceRoots[0].id,
+    },
+    undefined,
+    captureId,
+  );
+  assert.equal(helperContent.content, "disk");
+  state.setText("changed after request");
+  await assert.rejects(
+    collector.readDiagnosisFile(
+      "read_source_file",
+      {
+        file: "main.py",
+        dashboardOffset: 0,
+      },
+      undefined,
+      captureId,
+    ),
+    /File changed/,
+  );
+  await collector.dispose();
+});
+
+test("diagnosis reads more than 2000 workspace paths and files larger than 16 MiB without changing Agent limits", async () => {
+  const state = setup();
+  const files = Array.from({ length: 2003 }, (_, index) =>
+    state.uri(`/lab/file-${String(index).padStart(4, "0")}.py`),
+  );
+  const content = Buffer.from("a".repeat(16 * 1024 * 1024 + 100));
+  const originalStat = state.vscode.workspace.fs.stat;
+  let searchLimit;
+  state.vscode.workspace.findFiles = async (_include, _exclude, limit) => {
+    searchLimit = limit;
+    return limit === undefined ? files : files.slice(0, limit);
+  };
+  state.vscode.workspace.fs.stat = async (uri) =>
+    uri.path === files[0].path
+      ? { type: 1, size: content.length, mtime: 0, ctime: 0 }
+      : originalStat(uri);
+  state.vscode.workspace.fs.readFile = async () => content;
+  const collector = state
+    .load("workSnapshots.js")
+    .createWorkSnapshots({ aiAnalysisAllowed: true });
+  const captureId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+  try {
+    let offset = 0;
+    let count = 0;
+    do {
+      const page = await collector.readDiagnosisFile(
+        "find_workspace_files",
+        { offset },
+        undefined,
+        captureId,
+      );
+      count += page.files.length;
+      assert.equal(page.searchLimited, false);
+      offset = page.nextOffset;
+    } while (offset !== null);
+    assert.equal(searchLimit, undefined);
+    assert.equal(count, files.length);
+    let readOffset = 0;
+    let version;
+    let totalLength = 0;
+    do {
+      const result = await collector.readDiagnosisFile(
+        "read_source_file",
+        {
+          file: "file-0000.py",
+          dashboardOffset: readOffset,
+          ...(version ? { dashboardVersion: version } : {}),
+        },
+        undefined,
+        captureId,
+      );
+      version = result.version;
+      totalLength += result.content.length;
+      readOffset = result.nextOffset;
+    } while (readOffset !== null);
+    assert.equal(totalLength, content.length);
+    await assert.rejects(
+      collector.invokeTool("find_workspace_files", { offset: 2020 }),
+      /Invalid tool/,
+    );
+    await assert.rejects(
+      collector.invokeTool("read_source_file", { file: "file-0000.py" }),
+      /read limit/,
+    );
+  } finally {
+    await collector.dispose();
+  }
+});

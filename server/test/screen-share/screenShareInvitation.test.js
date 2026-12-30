@@ -13,6 +13,7 @@ function fixture() {
     students: new Map([["online-1", student]]),
     log: () => {},
     broadcastStudents: () => {},
+    notify: () => {},
   });
   const call = (role, action, extra = {}) =>
     handle({
@@ -313,4 +314,140 @@ test("reconnect confirms only the still-active share and suspension invalidates 
     ).status,
     409,
   );
+});
+
+test("multiple dashboards keep independent direct connections and relay leases", async () => {
+  const { student, call, startShare } = fixture();
+  await startShare({ trickle: true });
+  const shareId = student.screenShare.id;
+  const directId = "10000000-0000-4000-8000-000000000001";
+  const relayId = "10000000-0000-4000-8000-000000000002";
+  const signal = (viewerId, connectionId, extra = {}) =>
+    call("dashboard", "signal", { viewerId, connectionId, shareId, ...extra });
+  const senderSignal = (extra = {}) =>
+    call("student", "signal", { shareId, ...extra });
+
+  for (const viewer of ["local", "remote-1", "remote-2"]) {
+    assert.equal(
+      (
+        await signal(viewer, directId, {
+          offer: { type: "offer", sdp: `offer-${viewer}` },
+          trickle: true,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await signal(viewer, relayId, { relayRequested: true })).status,
+      200,
+    );
+  }
+  const initial = await senderSignal();
+  assert.equal(initial.data.viewers.length, 3);
+  assert.equal(initial.data.relayRequested, true);
+
+  await senderSignal({
+    answers: initial.data.viewers.map(({ viewerId, offer }) => ({
+      viewerId,
+      offerSdp: offer.sdp,
+      answer: { type: "answer", sdp: `answer-${viewerId}` },
+    })),
+  });
+  for (const viewer of ["local", "remote-1", "remote-2"]) {
+    assert.equal(
+      (await signal(viewer, directId)).data.answer.sdp,
+      `answer-${viewer}:${directId}`,
+    );
+  }
+
+  // 한 시청자의 P2P 성공과 다른 시청자의 P2P 재연결은 중계 요청을 종료하지 않는다.
+  await signal("local", relayId, { close: true });
+  await signal("remote-1", directId, { close: true });
+  assert.equal((await senderSignal()).data.relayRequested, true);
+  assert.equal(
+    (await signal("remote-2", directId)).data.viewerRegistered,
+    true,
+  );
+  await signal("remote-1", relayId, { close: true });
+  assert.equal((await senderSignal()).data.relayRequested, true);
+  await signal("remote-2", relayId, { close: true });
+  assert.equal((await senderSignal()).data.relayRequested, false);
+
+  // 종료 직후 늦게 도착한 중계 요청 또는 이전 공유 요청은 다시 살아나지 않는다.
+  assert.equal(
+    (await signal("remote-2", relayId, { relayRequested: true })).status,
+    409,
+  );
+  assert.equal(
+    (
+      await signal("remote-3", relayId, {
+        shareId: "old-share",
+        relayRequested: true,
+      })
+    ).status,
+    409,
+  );
+  assert.equal((await senderSignal()).data.relayRequested, false);
+});
+
+test("dashboard can cancel accepted and active shares without stopping a newer share", async () => {
+  const { student, call, startShare } = fixture();
+  await call("student", "request");
+  const invite = student.screenShareInvite;
+  await call("dashboard", "request", { accept: true });
+  assert.equal(
+    (
+      await call("dashboard", "request", {
+        stop: true,
+        operationId: invite,
+        sessionId: "old-session",
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await call("dashboard", "request", {
+        stop: true,
+        operationId: invite,
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await call("student", "start", { invite })).status, 409);
+  assert.equal(student.screenShareRequestState, "cancelled");
+  const started = await startShare();
+  const shareId = started.data.shareId;
+  assert.equal(
+    (
+      await call("dashboard", "request", {
+        stop: true,
+        operationId: invite,
+      })
+    ).status,
+    409,
+  );
+  assert.equal(student.screenShare.id, shareId);
+  assert.equal(
+    (
+      await call("dashboard", "request", {
+        stop: true,
+        operationId: shareId,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(student.screenShare, undefined);
+  assert.equal((await call("student", "signal", { shareId })).status, 409);
+  const newer = await startShare();
+  assert.equal(
+    (
+      await call("dashboard", "request", {
+        stop: true,
+        operationId: shareId,
+      })
+    ).status,
+    409,
+  );
+  assert.equal(student.screenShare.id, newer.data.shareId);
 });

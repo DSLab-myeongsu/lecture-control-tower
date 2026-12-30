@@ -490,3 +490,75 @@ test("runtimeLogger redacts bearer tokens and query secrets in JSON console and 
   assert.doesNotMatch(parsed.detail, /super_secret_token_12345/);
   assert.doesNotMatch(parsed.reason, /secret-key-999/);
 });
+
+test("shutdown continues after a resource cleanup error and persists a failure status", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "lct-runtime-stop-error-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const entries = [];
+  const server = createLectureServer({
+    activityLogFile: join(directory, "activity.jsonl"),
+    unifiedRunStorage: true,
+    developmentMode: false,
+    logger: (entry) => entries.push(entry),
+    errorAnalyzer: {
+      configured: false,
+      close() {
+        throw Object.assign(new Error("cleanup failure"), { code: "EIO" });
+      },
+    },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const closed = once(server, "close");
+  server.close();
+  await closed;
+  assert.equal(server.shutdownFailed, true);
+  assert.ok(
+    entries.some(
+      (entry) =>
+        entry.event === "server_shutdown_cleanup_failed" &&
+        entry.stage === "errorAnalyzer" &&
+        entry.code === "EIO",
+    ),
+  );
+  assert.ok(
+    entries.some((entry) => entry.event === "server_shutdown_incomplete"),
+  );
+  assert.ok(!entries.some((entry) => entry.event === "server_stopped"));
+  const runtimeFiles = readdirSync(directory, {
+    recursive: true,
+    withFileTypes: true,
+  }).filter((entry) => entry.isFile() && /^runtime.*\.jsonl$/.test(entry.name));
+  assert.ok(runtimeFiles.length > 0);
+  const persisted = runtimeFiles.flatMap((entry) =>
+    readFileSync(join(entry.parentPath, entry.name), "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map(JSON.parse),
+  );
+  assert.ok(
+    persisted.some((entry) => entry.event === "server_shutdown_incomplete"),
+  );
+});
+
+test("console repetition suppression keeps distinct error stages and details", () => {
+  const lines = [];
+  const stream = { write: (line) => lines.push(line), isTTY: false };
+  const sink = createConsoleLogSink({
+    stdout: stream,
+    stderr: stream,
+    environment: {},
+  });
+  const base = {
+    timestamp: "2026-01-01T00:00:00Z",
+    level: "error",
+    event: "server_shutdown_cleanup_failed",
+  };
+  sink({ ...base, stage: "report", detail: "first" });
+  sink({ ...base, stage: "report", detail: "first" });
+  sink({ ...base, stage: "journal", detail: "second" });
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /report/);
+  assert.match(lines[1], /journal/);
+});

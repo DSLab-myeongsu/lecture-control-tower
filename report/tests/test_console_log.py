@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -21,6 +22,43 @@ class ConsoleLogTest(unittest.TestCase):
         console_log._recent_console_repeats.clear()
         console_log._recent_file_repeats.clear()
         console_log._file_write_warned = False
+
+    def test_explicit_flush_waits_for_active_background_batch(self):
+        started = threading.Event()
+        release = threading.Event()
+        flushed = threading.Event()
+        written = []
+
+        def write_batch(target_file, entries):
+            if entries[0]["message"] == "first":
+                started.set()
+                if not release.wait(3):
+                    raise TimeoutError("test batch timeout")
+            written.extend(entry["message"] for entry in entries)
+
+        def flush():
+            console_log.flush_file_logs()
+            flushed.set()
+
+        with patch.object(console_log, "_write_file_records", side_effect=write_batch):
+            with console_log._FILE_QUEUE_LOCK:
+                console_log._file_queue.append(("test", {"message": "first"}))
+            worker = threading.Thread(target=console_log.flush_file_logs)
+            worker.start()
+            try:
+                self.assertTrue(started.wait(3))
+                with console_log._FILE_QUEUE_LOCK:
+                    console_log._file_queue.append(("test", {"message": "second"}))
+                waiting = threading.Thread(target=flush)
+                waiting.start()
+                self.assertFalse(flushed.wait(0.05))
+            finally:
+                release.set()
+                worker.join(3)
+                if "waiting" in locals():
+                    waiting.join(3)
+            self.assertTrue(flushed.is_set())
+        self.assertEqual(written, ["first", "second"])
 
     def test_text_levels_and_alignment(self):
         output, errors = io.StringIO(), io.StringIO()
@@ -50,6 +88,19 @@ class ConsoleLogTest(unittest.TestCase):
                 say("색상 표시")
         self.assertIn("\x1b[36mINFO \x1b[0m", output.getvalue())
 
+
+    def test_relay_color_matches_parent_streams(self):
+        output, errors = io.StringIO(), io.StringIO()
+        settings = {"LCT_RELAY_STDOUT_COLOR": "1", "LCT_RELAY_STDERR_COLOR": "0"}
+        with patch.dict(os.environ, settings, clear=True):
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                say("실행 중")
+                say("종료 경고", level="warn")
+        self.assertIn("\x1b[36mINFO \x1b[0m", output.getvalue())
+        self.assertNotIn("\x1b", errors.getvalue())
+        with patch.dict(os.environ, {**settings, "NO_COLOR": ""}, clear=True):
+            with contextlib.redirect_stdout(output):
+                self.assertFalse(console_log.use_color(output))
 
     def test_case_insensitive_level_and_verbose_override(self):
         output, errors = io.StringIO(), io.StringIO()

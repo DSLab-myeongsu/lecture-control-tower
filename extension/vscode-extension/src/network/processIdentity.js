@@ -17,9 +17,14 @@ function sameProcess(left, right) {
   );
 }
 
-function entry(pid, ppid, startedAt, scope) {
+const WINDOWS_CONSOLE_HELPERS = new Set(["conhost.exe", "openconsole.exe"]);
+
+function entry(pid, ppid, startedAt, scope, name) {
   if (!validPid(pid) || !/^\d+$/.test(startedAt)) return null;
-  return { pid, ppid, startedAt, birth: scope + ":" + startedAt };
+  const trimmedName = typeof name === "string" ? name.trim() : "";
+  return trimmedName
+    ? { pid, ppid, startedAt, birth: scope + ":" + startedAt, name: trimmedName }
+    : { pid, ppid, startedAt, birth: scope + ":" + startedAt };
 }
 
 function parseLinuxStat(text, bootId) {
@@ -42,8 +47,12 @@ function parseWindowsProcesses(text) {
   return text
     .split(/\r?\n/)
     .map((line) => {
-      const [pid, ppid, startedAt] = line.trim().split(",");
-      return entry(Number(pid), Number(ppid), startedAt ?? "", "win32");
+      const trimmed = line.trim();
+      if (!trimmed) return null;
+      const parts = trimmed.split(",");
+      const [pid, ppid, startedAt] = parts;
+      const name = parts.length > 3 ? parts.slice(3).join(",") : "";
+      return entry(Number(pid), Number(ppid), startedAt ?? "", "win32", name);
     })
     .filter(Boolean);
 }
@@ -105,7 +114,7 @@ function processCommand() {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object { if ($_.CreationDate) { '{0},{1},{2}' -f $_.ProcessId,$_.ParentProcessId,$_.CreationDate.ToUniversalTime().Ticks } }",
+        "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name | ForEach-Object { if ($_.CreationDate) { '{0},{1},{2},{3}' -f $_.ProcessId,$_.ParentProcessId,$_.CreationDate.ToUniversalTime().Ticks,$_.Name } }",
       ],
       options,
       parse: parseWindowsProcesses,
@@ -203,12 +212,41 @@ function isServerWindow(runtime, terminalIdentities = []) {
   );
 }
 
+function isWindowsConsoleHelper(candidate) {
+  return (
+    typeof candidate?.birth === "string" &&
+    candidate.birth.startsWith("win32:") &&
+    typeof candidate.name === "string" &&
+    WINDOWS_CONSOLE_HELPERS.has(candidate.name.trim().toLowerCase())
+  );
+}
+
+// 대상 프로세스에 실행 중인 자식 프로세스가 없는 유휴 상태인지 확인한다.
+function isProcessIdle(pid, processTable) {
+  if (!validPid(pid) || !(processTable instanceof Map)) return false;
+  const parent = processTable.get(pid);
+  if (!parent) return false;
+  const parentStart = BigInt(parent.startedAt);
+  for (const candidate of processTable.values()) {
+    if (
+      candidate.pid !== pid &&
+      candidate.ppid === pid &&
+      BigInt(candidate.startedAt) >= parentStart &&
+      !isWindowsConsoleHelper(candidate)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 module.exports = {
   readProcessTable,
   refreshProcessTable,
   processIdentity,
   sameProcess,
   ancestorIdentities,
+  isProcessIdle,
   isServerWindow,
   parseLinuxStat,
   parseWindowsProcesses,

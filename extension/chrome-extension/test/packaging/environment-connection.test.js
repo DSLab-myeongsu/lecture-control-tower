@@ -37,9 +37,7 @@ function loadWorker(bundle, manifest, servers, requests) {
     storage: { local: storage(values), session: storage({}) },
     permissions: {
       contains: async ({ origins }) =>
-        origins.every((origin) =>
-          manifest.optional_host_permissions.includes(origin),
-        ),
+        origins.every((origin) => manifest.host_permissions.includes(origin)),
     },
     action: { setBadgeText: async () => {} },
     management: { getSelf: async () => ({ installType: "development" }) },

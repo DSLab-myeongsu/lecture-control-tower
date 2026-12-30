@@ -33,6 +33,11 @@ function instructorStyles(window) {
     .survey-link { grid-column:1/-1; border:1px solid #e5dff1; border-radius:9px; background:#faf8fe; color:#5940a4; padding:9px; cursor:pointer; font:inherit; font-weight:600; }
     .survey-link:hover:not(:disabled) { background:#f0ebfa; }
     .survey-link:disabled { opacity:.5; cursor:not-allowed; }
+    .survey-link[data-loading="true"] { display:inline-flex; align-items:center; justify-content:center; gap:8px; }
+    .survey-link[data-loading="true"]::before,
+    .questions[data-loading="true"] .question-heading::before { content:""; width:13px; height:13px; flex:none; border-radius:50%; border:2px solid currentColor; border-top-color:transparent; animation:lct-spin .7s linear infinite; }
+    @keyframes lct-spin { to { transform:rotate(360deg); } }
+    @media(prefers-reduced-motion:reduce) { .survey-link[data-loading="true"]::before, .questions[data-loading="true"] .question-heading::before { animation-duration:1.8s; } }
     .question-heading { font-size:13px;color:#5940a4; }
     .question { padding:11px 12px;border:1px solid #e5dff1;background:#faf8fe;border-radius:10px;
       white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.6;
@@ -113,7 +118,21 @@ function createInstructorCard(
   questions.setAttribute("aria-label", "조교가 전달한 질문");
   questions.setAttribute("aria-live", "polite");
   questions.hidden = true;
+  let actionEnabled = false;
+  let questionsLoading = false;
+  let surveysLoading = false;
+  function syncActionButtons() {
+    questions.disabled = !actionEnabled || questionsLoading;
+    questions.setAttribute("data-loading", String(questionsLoading));
+    questions.setAttribute("aria-busy", String(questionsLoading));
+    surveys.disabled = !actionEnabled || surveysLoading;
+    surveys.setAttribute("data-loading", String(surveysLoading));
+    surveys.setAttribute("aria-busy", String(surveysLoading));
+  }
   questions.onclick = async () => {
+    if (questionsLoading || !actionEnabled) return;
+    questionsLoading = true;
+    syncActionButtons();
     try {
       const response = await sendMessage({
         type: "instructor-questions-open",
@@ -123,6 +142,9 @@ function createInstructorCard(
     } catch (error) {
       notice.hidden = false;
       notice.textContent = error.message;
+    } finally {
+      questionsLoading = false;
+      syncActionButtons();
     }
   };
   const surveys = document.createElement("button");
@@ -130,6 +152,9 @@ function createInstructorCard(
   surveys.className = "survey-link";
   surveys.textContent = "실시간 설문 결과";
   surveys.onclick = async () => {
+    if (surveysLoading || !actionEnabled) return;
+    surveysLoading = true;
+    syncActionButtons();
     try {
       const response = await sendMessage({
         type: "instructor-surveys-open",
@@ -139,6 +164,9 @@ function createInstructorCard(
     } catch (error) {
       notice.hidden = false;
       notice.textContent = error.message;
+    } finally {
+      surveysLoading = false;
+      syncActionButtons();
     }
   };
   card.append(surveys);
@@ -149,7 +177,8 @@ function createInstructorCard(
       questions.replaceChildren();
       questions.hidden = true;
       previousQuestions = "";
-      surveys.disabled = true;
+      actionEnabled = false;
+      syncActionButtons();
       for (const element of counts) element.textContent = "—";
       total.textContent = "미접속";
       progress.hidden = true;
@@ -174,8 +203,8 @@ function createInstructorCard(
       previousQuestions = nextQuestions;
     }
     questions.hidden = false;
-    questions.disabled = !["connected", "fallback"].includes(state.status);
-    surveys.disabled = questions.disabled;
+    actionEnabled = ["connected", "fallback"].includes(state.status);
+    syncActionButtons();
     for (const element of counts)
       element.textContent = state.snapshot
         ? state.snapshot.counts[element.dataset.level] + "명"

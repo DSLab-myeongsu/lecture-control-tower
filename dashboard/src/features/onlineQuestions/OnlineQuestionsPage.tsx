@@ -17,6 +17,7 @@ function QuestionCard({
 }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [answerText, setAnswerText] = useState("");
   const professor = question.kind === "professor";
   async function present() {
     if (sending || !connected) return;
@@ -34,6 +35,25 @@ function QuestionCard({
         );
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "질문 전달 실패");
+    } finally {
+      setSending(false);
+    }
+  }
+  async function answer() {
+    if (sending || !connected || !answerText.trim() || question.answeredAt)
+      return;
+    setSending(true);
+    setError("");
+    try {
+      const response = await dashboardMutation("questions/answer", {
+        id: question.id,
+        text: answerText.trim(),
+      });
+      if (response.status !== 200)
+        throw Error(response.data.error || "답변을 전송하지 못했습니다.");
+      setAnswerText("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "답변 전송 실패");
     } finally {
       setSending(false);
     }
@@ -62,9 +82,7 @@ function QuestionCard({
                 : "전달 대기"
             : question.answeredAt
               ? "답변 완료"
-              : question.tags?.length
-                ? "태그 분류됨"
-                : "미분류"}
+              : "답변 대기"}
         </span>
       </div>
       <p className="lct-question-text">{question.text}</p>
@@ -116,7 +134,37 @@ function QuestionCard({
             {new Date(question.answeredAt).toLocaleString("ko-KR")}
           </time>
         </div>
-      ) : null}
+      ) : (
+        <form
+          className="lct-question-reply"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void answer();
+          }}
+        >
+          <label htmlFor={`reply-${question.id}`}>조교 답변</label>
+          <textarea
+            id={`reply-${question.id}`}
+            value={answerText}
+            onChange={(event) => setAnswerText(event.target.value)}
+            maxLength={2000}
+            rows={3}
+            placeholder="수강생에게 전달할 답변을 입력하세요."
+            disabled={sending || !connected}
+          />
+          <button
+            type="submit"
+            disabled={sending || !connected || !answerText.trim()}
+          >
+            {sending ? "전송 중" : "답변 전송"}
+          </button>
+          {error && (
+            <p role="alert" className="lct-question-error">
+              {error}
+            </p>
+          )}
+        </form>
+      )}
     </article>
   );
 }
@@ -133,7 +181,7 @@ export default function OnlineQuestionsPage({
   availableTags?: string[];
 }) {
   const [filter, setFilter] = useState<
-    "all" | "pending" | "answered" | "presented" | "classified"
+    "all" | "pending" | "answered" | "presented" | "classified" | "unanswered"
   >("all");
   const Icon = professor ? Presentation : MessageSquare;
   const pendingCount = questions.filter((question) =>
@@ -144,6 +192,7 @@ export default function OnlineQuestionsPage({
   const visibleQuestions = questions.filter(
     (question) =>
       filter === "all" ||
+      (filter === "unanswered" && !question.answeredAt) ||
       (filter === "presented" &&
         Boolean(question.presentedAt) &&
         !question.answeredAt) ||
@@ -166,7 +215,7 @@ export default function OnlineQuestionsPage({
             <p>
               {professor
                 ? "수강생의 질문을 검토하고 교수님 플로팅에 표시해요."
-                : "현장과 온라인 수강생의 실습 질문을 확인하고 태그로 분류해요."}
+                : "현장과 온라인 수강생의 실습 질문을 확인하고 답변하거나 태그로 분류해요."}
             </p>
           </div>
         </div>
@@ -201,6 +250,14 @@ export default function OnlineQuestionsPage({
                   [
                     "classified",
                     `분류됨 ${questions.length - pendingCount}`,
+                  ] as const,
+                  [
+                    "unanswered",
+                    `답변 대기 ${questions.filter((q) => !q.answeredAt).length}`,
+                  ] as const,
+                  [
+                    "answered",
+                    `답변 완료 ${questions.filter((q) => q.answeredAt).length}`,
                   ] as const,
                 ]),
           ] as const

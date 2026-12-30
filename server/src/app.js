@@ -1,3 +1,4 @@
+import { clearPendingDiagnosisSnapshots } from "./services/diagnosisHistory.js";
 import { closeAnalysisTokenWorkers } from "./services/analysisBudget.js";
 import { createInstructorSignals } from "./services/instructorSignals.js";
 import { createRealtimeSockets } from "./realtime/websocket.js";
@@ -166,6 +167,7 @@ export function createLectureServer({
   stunUrls = ["stun:stun.l.google.com:19302"],
   maxConcurrentUploads = 4,
   maxConcurrentCommits = 2,
+  maxConcurrentAnalyses = 2,
   allowExternalHttp = false,
   localCallArchive = false,
   surveyEnabled = false,
@@ -337,12 +339,14 @@ export function createLectureServer({
           onWriteError: reportRuntimeWriteError,
         })
       : undefined;
+  let shuttingDown = false;
   const { log, withRequest, withContext } = createRuntimeLogger({
     runId: activityLogs.run.id,
     ...(runtimeJournal ? { write: runtimeJournal } : {}),
     sink: logger,
     level: logLevel,
     fileLevel: runtimeLogLevel,
+    isClosing: () => shuttingDown,
   });
   runtimeLog = log;
 
@@ -446,7 +450,14 @@ export function createLectureServer({
         screenShareAvailable:
           student.screenShareAvailable === true &&
           (student.chromeOwner || !student.floating || editorBound(student)),
-        screenShareRequestState: student.screenShareRequestState ?? null,
+        screenShareRequestState: student.screenShare
+          ? "active"
+          : (student.screenShareRequestState ?? null),
+        screenShareOperationId:
+          student.screenShare?.id ??
+          student.screenShareInvite ??
+          student.acceptedScreenShareInvite ??
+          null,
         hasHelpRequest: Boolean(activeRequest),
         activeHelpRequestId: activeRequest?.id ?? null,
         hasError:
@@ -513,7 +524,7 @@ export function createLectureServer({
 
   function clearTransientStudentMemory(student) {
     delete student.screenShare;
-    student.pendingDiagnosisSnapshots?.clear?.();
+    clearPendingDiagnosisSnapshots(student);
   }
 
   function releaseRecovery(
@@ -629,6 +640,7 @@ export function createLectureServer({
     lectureSettings,
     log,
     notify,
+    maxConcurrentAnalyses,
   });
   const uploadWorkers = createUploadWorkerPool();
   const handleAction = createSessionActions({
@@ -792,6 +804,13 @@ export function createLectureServer({
       }),
   });
   const dispatch = async (request, response) => {
+    if (shuttingDown) {
+      response.setHeader("Connection", "close");
+      return sendJson(response, 503, {
+        error: "Server is shutting down",
+        code: "SERVER_CLOSING",
+      });
+    }
     try {
       const mode = connectionMode(request, allowExternalHttp);
       if (!mode)
@@ -1005,6 +1024,7 @@ export function createLectureServer({
           showCallArchive: localCallArchive && mode === "main",
         });
     } catch (error) {
+      if (shuttingDown && response.destroyed) return;
       log("error", "http_dispatch_failed", {
         code: error.code ?? "HTTP_DISPATCH_FAILED",
         stage: "dispatch",
@@ -1025,19 +1045,37 @@ export function createLectureServer({
     : createServer(withRequest(dispatch));
   realtimeSockets.attach(server);
   server.runId = activityLogs.run.id;
+  server.shutdownFailed = false;
+  // 한 리소스의 정리 실패로 다음 리소스와 저장 로그의 정리가 중단되지 않도록 한다.
+  function shutdownStep(stage, cleanup) {
+    try {
+      return cleanup();
+    } catch (error) {
+      server.shutdownFailed = true;
+      log("error", "server_shutdown_cleanup_failed", {
+        stage,
+        code: error?.code ?? "SHUTDOWN_CLEANUP_FAILED",
+        errorType: error?.name ?? "Error",
+      });
+    }
+  }
   server.closeEventStreams = () => {
-    reports.close();
-    requestHandler.close();
-    realtimeSockets.close();
-    transport.close();
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearInterval(cleanupTimer);
+    shutdownStep("reports", () => reports.close());
+    shutdownStep("handouts", () => handouts.close?.());
+    shutdownStep("requestHandler", () => requestHandler.close());
+    for (const student of students.values())
+      shutdownStep("agentTools", () => agentTools.cancel(student));
+    shutdownStep("realtimeSockets", () => realtimeSockets.close());
+    shutdownStep("transport", () => transport.close());
   };
   const cleanupTimer = setInterval(() => {
     const now = Date.now();
     requestHandler.prune();
-    activityLogs.flushPending();
     for (const { student, reason } of pendingFinalizations.values())
       finalizeStudent(student, reason);
-    void flushHelpLinks();
     let studentsChanged = false;
     for (const student of students.values()) {
       if (editorExpired(student)) onDetach(student, { preserveSession: true });
@@ -1110,32 +1148,39 @@ export function createLectureServer({
   server.on("error", (error) => {
     log("error", "server_error", { code: error.code ?? "unknown" });
   });
-  server.on("close", () => {
+  server.once("close", () => {
+    server.closeEventStreams();
     clearInterval(cleanupTimer);
-    attachments.clear();
-    activityLogs.flushPending({ force: true });
+    shutdownStep("attachments", () => attachments.clear());
+    shutdownStep("activityLogs.flush", () =>
+      activityLogs.flushPending({ force: true }),
+    );
+    shutdownStep("activityLogs.close", () => activityLogs.close?.());
+    shutdownStep("helpRequests", () => helpRequests.close?.());
     pendingFinalizations.clear();
     recoverableStudents.clear();
     students.clear();
-    server.closeEventStreams();
-    handouts.close?.();
-    closeAnalysisTokenWorkers();
-    closeJournalWorkers();
-    uploadWorkers.close();
-    survey?.close?.();
-    requestHandler.close?.();
-    errorAnalyzer.close?.();
-    routeAction.close();
-    telemetryStore.close();
+    shutdownStep("analysisTokenWorkers", closeAnalysisTokenWorkers);
+    shutdownStep("uploadWorkers", () => uploadWorkers.close());
+    shutdownStep("survey", () => survey?.close?.());
+    shutdownStep("errorAnalyzer", () => errorAnalyzer.close?.());
+    shutdownStep("routeAction", () => routeAction.close());
+    shutdownStep("telemetryStore", () => telemetryStore.close());
     if (developmentMode && scoped && activityLogs.runDirectory) {
-      cleanupEmptyDevelopmentRunDirectory(
-        activityLogs.runDirectory,
-        activityLogs,
-        helpRequests,
+      shutdownStep("developmentRunDirectory", () =>
+        cleanupEmptyDevelopmentRunDirectory(
+          activityLogs.runDirectory,
+          activityLogs,
+          helpRequests,
+        ),
       );
     }
-    log("info", "server_stopped");
-    runtimeJournal?.flushSync?.();
+    shutdownStep("journalWorkers", closeJournalWorkers);
+    log(
+      server.shutdownFailed ? "warn" : "info",
+      server.shutdownFailed ? "server_shutdown_incomplete" : "server_stopped",
+    );
+    shutdownStep("runtimeJournal", () => runtimeJournal?.flushSync?.());
   });
   return server;
 }

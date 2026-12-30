@@ -190,3 +190,34 @@ test("classroom NAT allows distinct learners while throttling repeated single-ev
   assert.equal(throttled.status, 429);
   assert.ok(Number(throttled.headers.get("retry-after")) >= 1);
 });
+
+test("closing handout handler cancels pending PDF transfer without an error log", async (t) => {
+  const started = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  const { port } = await setup(t, (response) => {
+    response.writeHead(200, { "Content-Type": "application/pdf" });
+    response.once("close", cancelled.resolve);
+    response.write("%PDF");
+    started.resolve();
+  });
+  const errors = [];
+  const handler = createHandoutsHandler({
+    port,
+    onError: (error) => errors.push(error),
+  });
+  const server = createServer((request, response) =>
+    handler(
+      request,
+      response,
+      new URL(request.url, "http://localhost").pathname,
+    ),
+  );
+  const base = `http://127.0.0.1:${await listen(t, server)}`;
+  const request = press(base, { evaluation: EVALUATION });
+  await started.promise;
+  handler.close();
+  assert.equal((await request).status, 503);
+  await cancelled.promise;
+  assert.equal(errors.length, 0);
+  assert.equal((await press(base, { evaluation: EVALUATION })).status, 503);
+});

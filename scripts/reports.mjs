@@ -221,7 +221,14 @@ export function startReports(
       };
       if (logFile) childEnv.REPORT_LOG_FILE = logFile;
       else delete childEnv.REPORT_LOG_FILE;
-      const child = spawnManaged(["cli.py"], directory, childEnv, python);
+      const child = spawnManaged(
+        ["cli.py"],
+        directory,
+        childEnv,
+        python,
+        "inherit",
+        { shutdownPipe: true, label: "Report" },
+      );
       child.once("error", (error) => restart(error.message));
       child.once("close", (exitCode, signal) => {
         if (ended || isStopping()) return;
@@ -235,4 +242,8 @@ export function startReports(
     }
   }
   start();
+  return () => {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  };
 }
