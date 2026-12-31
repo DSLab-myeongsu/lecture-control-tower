@@ -87,6 +87,7 @@ const dashboardActions = new Set([
 ]);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const maxRequestBytes = 64 * 1024 * 1024;
+const LECTURE_SIGNAL_DURATION_MS = 20_000;
 const isUuid = (value) => typeof value === "string" && uuid.test(value);
 
 export function createActionRoutes({
@@ -136,6 +137,7 @@ export function createActionRoutes({
   let activeLargeRequests = 0;
   let activeLayoutRequests = 0;
   const activeWorkSeats = new Set();
+  const lectureSignalTimers = new Map();
   const studentState = (student) => {
     const activeHelp = helpRequests.activeFor(student);
     return {
@@ -763,7 +765,21 @@ export function createActionRoutes({
               return fail(403, "Chrome pairing required");
             if (![null, "green", "yellow", "red"].includes(body.signal))
               return fail(400, "Invalid lecture signal");
+            clearTimeout(lectureSignalTimers.get(student));
+            lectureSignalTimers.delete(student);
             student.signal = body.signal;
+            if (student.signal !== null) {
+              const timer = setTimeout(() => {
+                lectureSignalTimers.delete(student);
+                student.signal = null;
+                // 같은 좌석에 새 수강생이 접속했다면 이전 신호만 정리한다.
+                if (students.get(student.seatId) !== student) return;
+                broadcastInstructorSignals();
+                wakeStudent?.(student);
+              }, LECTURE_SIGNAL_DURATION_MS);
+              timer.unref();
+              lectureSignalTimers.set(student, timer);
+            }
             broadcastInstructorSignals();
             sendJson(response, 200, { ok: true });
             return true;
@@ -1103,6 +1119,8 @@ export function createActionRoutes({
       }),
     );
   route.close = () => {
+    for (const timer of lectureSignalTimers.values()) clearTimeout(timer);
+    lectureSignalTimers.clear();
     largeUploadSlots.close();
     commitSlots.close();
     deduplication.clear();

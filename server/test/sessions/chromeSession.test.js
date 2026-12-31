@@ -277,6 +277,7 @@ for (const attendanceMode of ["onsite", "online"]) {
       if (students.some((student) => Object.hasOwn(student, "signal")))
         dashboardSignalLeaked = true;
     });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     for (const signal of ["green", "yellow", "red", null]) {
       const received = next();
       await call(browser, "chrome/signal", { signal });
@@ -297,13 +298,35 @@ for (const attendanceMode of ["onsite", "online"]) {
         await fetch(serverUrl + "/api/dashboard/snapshot")
       ).json();
       assert.equal(JSON.stringify(dashboardState).includes('"signal":'), false);
+      if (signal === "green" || signal === "yellow") {
+        t.mock.timers.tick(19_999);
+        assert.equal((await call(browser, "chrome/state")).signal, signal);
+        const expired = next();
+        t.mock.timers.tick(1);
+        assert.equal((await expired).responded, 0);
+        assert.equal((await call(browser, "chrome/state")).signal, null);
+      }
     }
+    t.mock.timers.reset();
     const disconnected = next();
     await call(browser, "disconnect");
     assert.equal((await disconnected).connected, 0);
     assert.equal(dashboardSignalLeaked, false);
   });
 }
+
+test("changing a lecture signal restarts its 20-second lifetime", async (t) => {
+  const { call, connect } = await setup(t);
+  const browser = await connect("onsite", true);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await call(browser, "chrome/signal", { signal: "green" });
+  t.mock.timers.tick(15_000);
+  await call(browser, "chrome/signal", { signal: "red" });
+  t.mock.timers.tick(5_000);
+  assert.equal((await call(browser, "chrome/state")).signal, "red");
+  t.mock.timers.tick(15_000);
+  assert.equal((await call(browser, "chrome/state")).signal, null);
+});
 
 test("invalid lecture signals and cross-role tokens cannot modify instructor counts", async (t) => {
   const { call, connect, serverUrl } = await setup(t, {
