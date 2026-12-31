@@ -810,10 +810,7 @@ function createWorkSnapshots({
           result.errorExecution
         )
           snapshot.terminalErrorExecution = result.errorExecution;
-        snapshot.terminalCoverage =
-          result.partial && result.coverage !== "none"
-            ? "partial"
-            : result.coverage;
+        snapshot.terminalCoverage = result.coverage;
         if (result.partial) markPartial("terminal", "incomplete");
       })
       .catch((error) => {

@@ -71,15 +71,17 @@ export function getTerminalNotice({
   version: string;
   seenVersion: string;
 }): TerminalNotice | null {
-  if (!live || visible) return null;
+  if (!live) return null;
+  const hasOutput = Boolean(
+    records?.some((record) => cleanTerminalOutput(record.output).trim()),
+  );
+  const coverageKnown = coverage === "none" || coverage === "integrated";
+  // 미수집 상태에서는 터미널 탭을 열거나 확인한 이후에도 해소될 때까지 지속적으로 표시한다.
+  if (!hasOutput && !coverageKnown) return "unknown";
+  if (visible) return null;
   if (version !== seenVersion) return "changed";
   if (hasViewed) return null;
-  if (records?.some((record) => cleanTerminalOutput(record.output).trim()))
-    return "output";
-  // 미수집 상태에서는 실제 터미널에 출력이 없다고 단정하지 않는다.
-  return coverage === "none" || coverage === "integrated"
-    ? "empty"
-    : "unknown";
+  return hasOutput ? "output" : "empty";
 }
 
 export function cleanTerminalOutput(value: string): string {

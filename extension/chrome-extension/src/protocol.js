@@ -101,6 +101,18 @@ const pending = new Map();
 let retryKey;
 let failures = 0;
 let retryAt = 0;
+let serverShutdown = false;
+
+function isServerShutdownClose(event) {
+  return (
+    event?.code === 1001 ||
+    /server shutting down/i.test(String(event?.reason ?? ""))
+  );
+}
+
+export function isServerShutdown() {
+  return serverShutdown;
+}
 
 export function setRealtimeHandlers(handlers = {}) {
   realtimeHandlers = handlers ?? {};
@@ -157,17 +169,25 @@ function armWatchdog(connection, key, session) {
   watchdogTimer.unref?.();
 }
 
-function failRealtime(connection, key, session, error) {
+function failRealtime(
+  connection,
+  key,
+  session,
+  error,
+  { serverShutdown: shutdown = false } = {},
+) {
   if (socket !== connection || socketKey !== key) return;
+  if (shutdown) serverShutdown = true;
   recordFailure(key);
   disposeRealtime(error);
   scheduleReconnect();
-  realtimeHandlers.onClose?.({ session });
+  realtimeHandlers.onClose?.({ session, serverShutdown: shutdown });
 }
 export function closeRealtime() {
   desiredSession = undefined;
   desiredKey = undefined;
   lastOpenedKey = undefined;
+  serverShutdown = false;
   clearReconnect();
   resetRetry(undefined);
   disposeRealtime();
@@ -221,6 +241,7 @@ function rememberSession(session, key) {
     clearReconnect();
     disposeRealtime();
     resetRetry(key);
+    serverShutdown = false;
     lastOpenedKey = undefined;
   }
   desiredSession = session;
@@ -241,7 +262,12 @@ async function connectRealtime(session, key) {
   // 최초 연결, 자동 재연결, 사용자 RPC가 모두 동일한 재시도 제한을 사용한다.
   if (retryKey === key && Date.now() < retryAt) {
     scheduleReconnect();
-    throw Error("실시간 연결을 다시 시도하는 중입니다.");
+    const error = Error("실시간 연결을 다시 시도하는 중입니다.");
+    if (serverShutdown) {
+      error.code = "SERVER_SHUTDOWN";
+      error.serverShutdown = true;
+    }
+    throw error;
   }
   clearReconnect();
   disposeRealtime();
@@ -278,14 +304,26 @@ async function connectRealtime(session, key) {
       clearTimeout(timer);
       cancelOpening = undefined;
       opening = undefined;
+      serverShutdown = false;
       const reconnected = lastOpenedKey === key;
       lastOpenedKey = key;
       armWatchdog(connection, key, session);
       resolve(connection);
       realtimeHandlers.onOpen?.({ session, reconnected });
     };
+    // 정상 서버 종료(1001)와 실제 연결 오류를 구분하여 불필요한 오류 누적 및 즉시 폴백을 방지한다.
+    connection.onclose = (event) => {
+      const shutdown = isServerShutdownClose(event);
+      failRealtime(
+        connection,
+        key,
+        session,
+        Error(shutdown ? "서버가 종료되었습니다." : "실시간 연결 실패"),
+        { serverShutdown: shutdown },
+      );
+    };
     // 브라우저는 Upgrade 실패의 HTTP 상태(예: 502)를 제공하지 않는다.
-    connection.onclose = connection.onerror = () => {
+    connection.onerror = () => {
       failRealtime(connection, key, session, Error("실시간 연결 실패"));
     };
     connection.onmessage = ({ data }) => {
@@ -367,7 +405,7 @@ export async function realtimePost(
   try {
     connection = await connectRealtime(session, key);
   } catch (error) {
-    if (httpFallbackOnDisconnect && desiredKey === key)
+    if (httpFallbackOnDisconnect && desiredKey === key && !serverShutdown)
       return post(session, action, body, id);
     throw error;
   }
@@ -400,10 +438,11 @@ export async function realtimePost(
       if (desiredKey === key) return post(session, action, body, id);
     }
     // 상태 조회는 전송 후 응답을 잃어도 HTTP로 안전하게 다시 조회할 수 있다.
+    // 단, 정상 서버 종료로 연결이 닫힌 경우에는 즉시 HTTP 재시도로 오류를 누적하지 않는다.
     if (
       desiredKey === key &&
       (error.code === "REALTIME_HTTP_REQUIRED" ||
-        (readOnly && error.status === undefined))
+        (readOnly && error.status === undefined && !serverShutdown))
     )
       return post(session, action, body, id);
     throw error;

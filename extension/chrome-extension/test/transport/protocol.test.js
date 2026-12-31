@@ -6,6 +6,7 @@ import {
   isRealtimeConnected,
   normalizeServer,
   post,
+  isServerShutdown,
   realtimePost,
   setRealtimeHandlers,
   hostPermission,
@@ -620,4 +621,64 @@ test("switching sessions while connecting cancels the old handshake and timer", 
   closeRealtime();
   t.mock.timers.tick(120_000);
   assert.equal(sockets.length, 2);
+});
+
+test("normal server shutdown (1001) suppresses immediate HTTP fallback and resets on reconnect", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 50_000 });
+  const sockets = [];
+  const closeEvents = [];
+  class ShutdownSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 0;
+      sockets.push(this);
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen?.();
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  const originalWs = globalThis.WebSocket;
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.WebSocket = ShutdownSocket;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("HTTP fallback should not run during server shutdown");
+  };
+  t.after(() => {
+    setRealtimeHandlers({});
+    closeRealtime();
+    globalThis.WebSocket = originalWs;
+    globalThis.fetch = originalFetch;
+  });
+
+  const session = { ...identity, sessionToken: identity.ticket };
+  setRealtimeHandlers({
+    onClose: (info) => closeEvents.push(info),
+  });
+  ensureRealtime(session);
+  sockets[0].open();
+  assert.equal(isServerShutdown(), false);
+
+  sockets[0].readyState = 3;
+  sockets[0].onclose({ code: 1001, reason: "Server shutting down" });
+  assert.equal(isServerShutdown(), true);
+  assert.equal(closeEvents.length, 1);
+  assert.equal(closeEvents[0].serverShutdown, true);
+
+  await assert.rejects(
+    realtimePost(session, "chrome/state", { active: true }),
+    (err) => err?.code === "SERVER_SHUTDOWN" && err?.serverShutdown === true,
+  );
+  assert.equal(fetchCalls, 0);
+
+  t.mock.timers.tick(5_000);
+  assert.equal(sockets.length, 2, "자동 재연결은 계속 유지된다");
+  sockets[1].open();
+  assert.equal(isServerShutdown(), false);
 });

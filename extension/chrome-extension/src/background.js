@@ -3,6 +3,7 @@ import {
   ensureRealtime,
   hostPermission,
   isRealtimeConnected,
+  isServerShutdown,
   realtimePost as post,
   setRealtimeHandlers,
 } from "./protocol.js";
@@ -1144,6 +1145,14 @@ export function initializeBackground({
         result.unreadReplyCount = 0;
       }
       return result;
+    }
+    if (type === "alarm" && isServerShutdown()) {
+      ensureRealtime(session);
+      return {
+        ...sessionView(session),
+        state: null,
+        warning: "서버 응답을 기다리는 중입니다. 자동으로 다시 확인합니다.",
+      };
     }
     return refresh(
       session,

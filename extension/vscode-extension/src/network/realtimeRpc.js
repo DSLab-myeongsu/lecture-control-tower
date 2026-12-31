@@ -30,9 +30,15 @@ function getSocketPending(socket) {
     socket.off("message", onMessage);
     socket.off("close", onClose);
   };
-  const onClose = () => {
+  const onClose = (code, reason) => {
     detach();
-    for (const handler of [...pending.values()]) handler(null);
+    const reasonText = typeof Buffer !== "undefined" && Buffer.isBuffer(reason)
+      ? reason.toString("utf8")
+      : String(reason ?? "");
+    const serverShutdown =
+      code === 1001 || /server shutting down/i.test(reasonText);
+    for (const handler of [...pending.values()])
+      handler(null, { serverShutdown });
     pending.clear();
   };
   socket.on("message", onMessage);
@@ -46,17 +52,25 @@ function requestRealtime(socket, action, packet, timeoutMs, signal) {
   return new Promise((resolve, reject) => {
     const requestId = randomUUID();
     const { pending, detach } = getSocketPending(socket);
-    const fail = () => {
+    const fail = (options = {}) => {
       finish(
-        Object.assign(Error("Realtime response unavailable"), {
-          code: "ETIMEDOUT",
-        }),
+        Object.assign(
+          Error(
+            options.serverShutdown
+              ? "Server shutting down"
+              : "Realtime response unavailable",
+          ),
+          {
+            code: options.serverShutdown ? "SERVER_SHUTDOWN" : "ETIMEDOUT",
+            ...(options.serverShutdown ? { serverShutdown: true } : {}),
+          },
+        ),
       );
     };
     const abort = () => finish(signal.reason ?? Error("Aborted"));
-    const receive = (message) => {
+    const receive = (message, closeInfo) => {
       if (!message) {
-        fail();
+        fail(closeInfo);
         return;
       }
       finish(null, {

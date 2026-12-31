@@ -1410,3 +1410,42 @@ test("terminal error candidates with zero or unknown exit codes retain exact exe
     evidence.dispose();
   }
 });
+
+test("non-trackable terminals do not degrade terminalCoverage and observed integration marks integrated", async () => {
+  const state = setup();
+  const evidence = state.load("officialEvidence.js").createOfficialEvidence();
+  const hiddenTerminal = {
+    name: "hidden-task",
+    creationOptions: { hideFromUser: true },
+  };
+  const featureTerminal = {
+    name: "feature-shell",
+    creationOptions: { isFeatureTerminal: true },
+  };
+  const exitedTerminal = {
+    name: "closed-shell",
+    exitStatus: { code: 0 },
+  };
+  const userTerminal = {
+    name: "pwsh",
+    shellIntegration: undefined,
+  };
+  state.vscode.window.terminals.push(hiddenTerminal, featureTerminal, exitedTerminal, userTerminal);
+  assert.equal(evidence.terminalCoverage(), "partial");
+
+  const execution = {
+    cwd: state.uri("/lab"),
+    commandLine: { value: "echo ok" },
+    async *read() {
+      yield "ok";
+    },
+  };
+  state.events.start({ terminal: userTerminal, execution });
+  assert.equal(evidence.terminalCoverage(), "integrated");
+  state.events.end({ terminal: userTerminal, execution, exitCode: 0 });
+  await new Promise(setImmediate);
+  assert.equal(evidence.terminalCoverage(), "integrated");
+  const dashboardCapture = await evidence.captureDashboardTerminals(userTerminal);
+  assert.equal(dashboardCapture.coverage, "integrated");
+  evidence.dispose();
+});

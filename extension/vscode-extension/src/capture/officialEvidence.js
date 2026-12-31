@@ -241,6 +241,7 @@ function createOfficialEvidence({
     unavailableTerminals = new Map(),
     pendingTerminalIntegrations = new Map(),
     observedTerminalCwds = new WeakMap(),
+    observedTerminalIntegrations = new WeakSet(),
     terminalSkipReasons = new WeakMap(),
     observedTerminalExecutions = new WeakSet();
   const failedDebugSessions = new Map(),
@@ -308,10 +309,19 @@ function createOfficialEvidence({
     // 명령과 작업 경로 등 수강생 정보는 진단 로그에 남기지 않는다.
     logger("warn", "terminal_execution_skipped", undefined, { reason });
   }
+  function isTrackableTerminal(terminal) {
+    if (!terminal || terminal.exitStatus) return false;
+    const options = terminal.creationOptions;
+    if (options?.hideFromUser || options?.isFeatureTerminal || options?.pty)
+      return false;
+    return true;
+  }
   // 기존 터미널도 연동 이후 실행되는 명령은 수집할 수 있다.
   // 통합 스크립트 준비 중인 신규 터미널은 실패로 표시하지 않는다.
   const terminalCoverage = () => {
-    const availableTerminals = vscode.window.terminals ?? [];
+    const availableTerminals = (vscode.window.terminals ?? []).filter(
+      isTrackableTerminal,
+    );
     if (!availableTerminals.length) return "none";
     let pending = false;
     for (const terminal of availableTerminals) {
@@ -321,17 +331,17 @@ function createOfficialEvidence({
         unavailableTerminals.has(terminal)
       )
         return "partial";
+      const hasIntegration = Boolean(
+        terminal.shellIntegration ||
+          observedTerminalIntegrations.has(terminal),
+      );
       const cwd =
         terminal.shellIntegration?.cwd ?? observedTerminalCwds.get(terminal);
-      if (
-        (!terminal.shellIntegration || !cwd) &&
-        pendingTerminalIntegrations.has(terminal)
-      ) {
+      if ((!hasIntegration || !cwd) && pendingTerminalIntegrations.has(terminal)) {
         pending = true;
         continue;
       }
-      if (!terminal.shellIntegration || !shareableTerminalCwd(cwd))
-        return "partial";
+      if (!hasIntegration || !shareableTerminalCwd(cwd)) return "partial";
     }
     return pending ? "unknown" : "integrated";
   };
@@ -345,7 +355,11 @@ function createOfficialEvidence({
   }
   function waitForTerminalIntegration(terminal) {
     cancelTerminalIntegrationWait(terminal);
-    if (!terminal.shellIntegration?.cwd) {
+    if (!isTrackableTerminal(terminal)) return;
+    if (terminal.shellIntegration) observedTerminalIntegrations.add(terminal);
+    if (shareableTerminalCwd(terminal.shellIntegration?.cwd)) {
+      observedTerminalCwds.set(terminal, terminal.shellIntegration.cwd);
+    } else if (!terminal.shellIntegration?.cwd) {
       const timer = setTimeout(() => {
         pendingTerminalIntegrations.delete(terminal);
         if (!disposed && (vscode.window.terminals ?? []).includes(terminal))
@@ -372,6 +386,7 @@ function createOfficialEvidence({
     logger("warn", "terminal_execution_api_unavailable");
   // 대시보드용 터미널 출력 외에 Agent 전용 이력은 추가로 저장하지 않는다.
   for (const terminal of vscode.window.terminals ?? []) {
+    if (terminal.shellIntegration) observedTerminalIntegrations.add(terminal);
     if (shareableTerminalCwd(terminal.shellIntegration?.cwd))
       observedTerminalCwds.set(terminal, terminal.shellIntegration.cwd);
   }
@@ -394,6 +409,7 @@ function createOfficialEvidence({
       return;
     }
     terminalSkipReasons.delete(event.terminal);
+    observedTerminalIntegrations.add(event.terminal);
     observedTerminalCwds.set(event.terminal, cwd);
     if (unavailableTerminals.get(event.terminal) !== "output")
       unavailableTerminals.delete(event.terminal);
@@ -602,6 +618,8 @@ function createOfficialEvidence({
     vscode.window.onDidChangeTerminalShellIntegration,
     ({ terminal, shellIntegration }) => {
       const integration = shellIntegration ?? terminal.shellIntegration;
+      if (integration) observedTerminalIntegrations.add(terminal);
+      else observedTerminalIntegrations.delete(terminal);
       if (integration?.cwd) {
         cancelTerminalIntegrationWait(terminal);
         if (shareableTerminalCwd(integration.cwd)) {
@@ -622,6 +640,7 @@ function createOfficialEvidence({
     terminalHistory.delete(terminal);
     unavailableTerminals.delete(terminal);
     observedTerminalCwds.delete(terminal);
+    observedTerminalIntegrations.delete(terminal);
     for (const [key, target] of terminalTargets.get(terminal)?.entries() ??
       []) {
       if (!unfingerprintedTerminalTargetKeys.delete(key))
@@ -1110,18 +1129,21 @@ function createOfficialEvidence({
     const render = () =>
       histories.map((history) => renderTerminalHistory(history));
     const initial = render();
-    const result = () => ({
-      records: render(),
-      errorExecution: renderErrorExecution(),
-      coverage,
-      partial:
-        coverage === "partial" ||
-        partialAtEvent ||
-        terminalsAtLimit ||
-        histories.some((history) => history.truncated) ||
-        [...readers].some((reader) => reader.failed || reader.truncated) ||
-        [...pending.values()].some(({ reader }) => !reader.done),
-    });
+    const result = () => {
+      const currentCoverage = terminalCoverage();
+      return {
+        records: render(),
+        errorExecution: renderErrorExecution(),
+        coverage: currentCoverage,
+        partial:
+          currentCoverage === "partial" ||
+          partialAtEvent ||
+          terminalsAtLimit ||
+          histories.some((history) => history.truncated) ||
+          [...readers].some((reader) => reader.failed || reader.truncated) ||
+          [...pending.values()].some(({ reader }) => !reader.done),
+      };
+    };
     const terminalsAtLimit = terminals.size > 6;
     return {
       initial,

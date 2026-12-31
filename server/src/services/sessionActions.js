@@ -979,6 +979,7 @@ export function createSessionActions({
           revokeAnalysisConsent(student);
         }
         const acknowledgedSnapshotIds = [];
+        const acceptedSnapshots = [];
         const rejectedSnapshotIds = [];
         const rejectedSnapshots = [];
         if (Array.isArray(workSnapshots)) {
@@ -1034,6 +1035,7 @@ export function createSessionActions({
               // 병렬 재전송도 단일 수신 순번만 부여한다.
               if (student.seenWorkIds.has(item.id)) {
                 acknowledgedSnapshotIds.push(item.id);
+                acceptedSnapshots.push(item);
                 continue;
               }
               log("debug", "work_snapshot_stored", {
@@ -1068,6 +1070,7 @@ export function createSessionActions({
               rememberAnalysisEvent(student, snapshotMetadata);
             }
             acknowledgedSnapshotIds.push(item.id);
+            acceptedSnapshots.push(item);
           }
           const activeHelpSnapshotId =
             helpRequests.activeFor(student)?.captureSnapshotId;
@@ -1133,6 +1136,41 @@ export function createSessionActions({
               notify("work:changed", { seatId });
             }
           } else log("warn", "invalid_telemetry", { seatId });
+        } else if (
+          acceptedSnapshots.length &&
+          student.telemetry?.monitoring &&
+          (!editor ||
+            (student.workSharingAllowed &&
+              liveWorkspaceRevision === student.liveWorkspaceRevision))
+        ) {
+          stage = "sync_terminal_coverage";
+          const newestAccepted = acceptedSnapshots
+            .filter((item) =>
+              ["none", "integrated", "partial", "unknown"].includes(
+                item.terminalCoverage,
+              ),
+            )
+            .sort(
+              (first, second) =>
+                Date.parse(second.capturedAt) - Date.parse(first.capturedAt),
+            )[0];
+          if (
+            newestAccepted &&
+            (!student.telemetry.capturedAt ||
+              newestAccepted.capturedAt >= student.telemetry.capturedAt) &&
+            student.telemetry.monitoring.terminalCoverage !==
+              newestAccepted.terminalCoverage
+          ) {
+            student.telemetry = {
+              ...student.telemetry,
+              monitoring: {
+                ...student.telemetry.monitoring,
+                terminalCoverage: newestAccepted.terminalCoverage,
+              },
+              receivedAt: new Date().toISOString(),
+            };
+            broadcastStudents();
+          }
         }
 
         if (student.pendingPing && acknowledgedPing === student.pendingPing) {

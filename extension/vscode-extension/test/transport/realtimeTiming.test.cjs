@@ -357,3 +357,54 @@ test("heartbeat falls back to HTTP with the same request ID when realtime socket
   assert.equal(session.realtimeFailures, 1);
   assert.ok(session.realtimeRetryAt > Date.now());
 });
+
+test("normal server shutdown (1001) is distinguished from real socket errors", () => {
+  const { readFileSync } = require("node:fs");
+  const { join } = require("node:path");
+  const { runInNewContext } = require("node:vm");
+  const module = { exports: {} };
+  runInNewContext(
+    readFileSync(join(__dirname, "../../src/extension.js"), "utf8") +
+      "\nmodule.exports.isServerShutdownClose = isServerShutdownClose;" +
+      "\nmodule.exports.isExpectedServerShutdownError = isExpectedServerShutdownError;",
+    {
+      module,
+      URL,
+      setTimeout,
+      clearTimeout,
+      require(name) {
+        if (name === "./capture/powerShellIntegration")
+          return require("../../src/capture/powerShellIntegration");
+        if (name === "vscode") return {};
+        if (name.startsWith("./network/") || name.startsWith("./logging/"))
+          return require("../../src/" + name.slice(2));
+        return require(name);
+      },
+    },
+  );
+  assert.equal(module.exports.isServerShutdownClose(1001, "Server shutting down"), true);
+  assert.equal(module.exports.isServerShutdownClose(1001, ""), true);
+  assert.equal(module.exports.isServerShutdownClose(1000, "Server shutting down"), true);
+  assert.equal(module.exports.isServerShutdownClose(1006, "Abnormal closure"), false);
+  assert.equal(module.exports.isServerShutdownClose(1000, "normal"), false);
+
+  const shutdownErr = Object.assign(new Error("실시간 연결 종료"), {
+    code: "SERVER_SHUTDOWN",
+    serverShutdown: true,
+  });
+  assert.equal(module.exports.isExpectedServerShutdownError({}, shutdownErr), true);
+  assert.equal(
+    module.exports.isExpectedServerShutdownError(
+      { serverShutdown: true },
+      Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+    ),
+    true,
+  );
+  assert.equal(
+    module.exports.isExpectedServerShutdownError(
+      { serverShutdown: false },
+      Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+    ),
+    false,
+  );
+});

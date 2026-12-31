@@ -7,6 +7,13 @@ import { hostPermission } from "./protocol.js";
 
 const storageKey = "instructorSession";
 
+function isServerShutdownClose(event) {
+  return (
+    event?.code === 1001 ||
+    /server shutting down/i.test(String(event?.reason ?? ""))
+  );
+}
+
 // 강사 세션은 수강생 좌석 인증과 독립적으로 브라우저 세션에서만 유지한다.
 export function createInstructorSession({
   serverUrl,
@@ -200,10 +207,15 @@ export function createInstructorSession({
         /* 이미 종료 중인 소켓은 무시한다. */
       }
     };
-    connection.onclose = () => {
+    connection.onclose = (event) => {
       if (!current()) return;
       socket = undefined;
       clearTimeout(watchdog);
+      if (isServerShutdownClose(event)) {
+        publish("reconnecting", state.snapshot);
+        scheduleRetry(attempt);
+        return;
+      }
       void recover(attempt);
     };
   }

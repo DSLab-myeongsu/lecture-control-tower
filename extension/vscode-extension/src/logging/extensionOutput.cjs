@@ -5,6 +5,7 @@ const EVENT_MESSAGES = {
   extension_log_write_failed: "진단 로그 저장 실패",
   session_connected: "수강생 VS Code 연결",
   connection_restored: "서버 연결 복구",
+  server_shutdown_detected: "서버 정상 종료 감지 · 재연결 대기",
   local_session_closed: "로컬 세션 종료",
   session_restore_failed: "세션 복원 실패",
   session_storage_failed: "세션 저장 실패",

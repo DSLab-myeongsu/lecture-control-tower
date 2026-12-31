@@ -174,6 +174,59 @@ test("initial live workbench indicates captured terminal output without claiming
   assert.equal(notice({ records: controlOnly }), "empty");
 });
 
+test("unknown terminal status persists until resolved and clears immediately once collected", () => {
+  // 터미널 탭이 열려 있거나 이미 조회한 상태에서도 확인 불가 상태는 해소 전까지 계속 표시된다.
+  assert.equal(
+    notice({ records: [], coverage: "partial", visible: true, hasViewed: true }),
+    "unknown",
+  );
+  assert.equal(
+    notice({ records: [], coverage: "unknown", visible: false, hasViewed: true }),
+    "unknown",
+  );
+  assert.equal(
+    notice({
+      records: [],
+      coverage: "partial",
+      visible: false,
+      hasViewed: true,
+      seenVersion: initialVersion,
+    }),
+    "unknown",
+  );
+  // 정상적으로 터미널 정보가 수집되면 즉시 확인 불가 표시를 해제한다.
+  assert.equal(
+    notice({ records: [], coverage: "integrated", visible: true, hasViewed: true }),
+    null,
+  );
+  assert.equal(
+    notice({ records: [], coverage: "none", visible: false, hasViewed: true }),
+    null,
+  );
+  assert.equal(
+    notice({ records: [], coverage: "integrated", visible: false, hasViewed: false }),
+    "empty",
+  );
+  assert.equal(
+    notice({ records: initialRecords, coverage: "partial", visible: true, hasViewed: true }),
+    null,
+  );
+  assert.equal(
+    notice({
+      records: initialRecords,
+      coverage: "integrated",
+      visible: false,
+      hasViewed: true,
+      seenVersion: getTerminalVersion([]),
+    }),
+    "changed",
+  );
+  assert.equal(
+    notice({ records: [], coverage: "partial", live: false }),
+    null,
+  );
+});
+
 test("later changes supersede initial badge, clear when viewed and reappear after closing", () => {
   const updated = [{ ...initialRecords[0], output: "new output" }, initialRecords[1]];
   const updatedVersion = getTerminalVersion(updated);

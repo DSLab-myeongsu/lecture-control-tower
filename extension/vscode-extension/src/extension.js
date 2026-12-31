@@ -352,6 +352,21 @@ const sessionRejected = (error) =>
 // 연결 복원은 서버가 세션 종료를 확인할 때까지 반복한다. TLS 검증 정책은 변경하지 않는다.
 const isResumeRetryable = (error) => !sessionRejected(error);
 
+function isServerShutdownClose(code, reason) {
+  const text = typeof Buffer !== "undefined" && Buffer.isBuffer(reason)
+    ? reason.toString("utf8")
+    : String(reason ?? "");
+  return code === 1001 || /server shutting down/i.test(text);
+}
+
+function isExpectedServerShutdownError(session, error) {
+  if (!error) return false;
+  if (error.serverShutdown === true || error.code === "SERVER_SHUTDOWN")
+    return true;
+  if (session?.serverShutdown !== true) return false;
+  return !sessionRejected(error) && isTransient(error);
+}
+
 function retryDelay(attempt, retryAfter) {
   const base = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5));
   const seconds = Number(retryAfter);
@@ -486,6 +501,10 @@ async function sendRequest(session, action, extra = {}, options = {}) {
               Date.now() + realtimeRetryDelay(session.realtimeFailures);
           }
           if (action === "heartbeat") {
+            if (isExpectedServerShutdownError(session, realtimeError)) {
+              realtimeError.transport = "websocket";
+              throw realtimeError;
+            }
             log("warn", "realtime_request_failed", realtimeError, {
               action,
               fallback: "http",
@@ -520,7 +539,7 @@ async function sendRequest(session, action, extra = {}, options = {}) {
       return data;
     } catch (error) {
       log(
-        "warn",
+        isExpectedServerShutdownError(session, error) ? "debug" : "warn",
         error?.transport === "websocket"
           ? "realtime_request_failed"
           : "http_request_failed",
@@ -607,12 +626,27 @@ function ensureRealtimeSocket(session) {
   socket.on("open", resetIdleTimer);
   socket.on("ping", resetIdleTimer);
   socket.on("error", () => socket.terminate());
-  socket.on("close", () => {
+  socket.on("close", (code, reason) => {
     if (!isCurrent()) return;
+    const serverShutdown = isServerShutdownClose(code, reason);
     stopRealtimeSocket(session);
     session.realtimeFailures = (session.realtimeFailures ?? 0) + 1;
     session.realtimeRetryAt =
       Date.now() + realtimeRetryDelay(session.realtimeFailures);
+    if (serverShutdown) {
+      session.serverShutdown = true;
+      if (!session.serverShutdownLogged) {
+        session.serverShutdownLogged = true;
+        log("info", "server_shutdown_detected");
+      }
+      session.ready = false;
+      session.reconnecting = true;
+      for (const operation of session.agentToolOperations?.values() ?? [])
+        operation.controller.abort();
+      updateStatus("재연결 대기");
+      scheduleHeartbeat(session);
+      return;
+    }
     if (session.ready) requestHeartbeat(session, Math.random() * 1000);
   });
   socket.on("message", (bytes) => {
@@ -708,6 +742,8 @@ async function heartbeat(session) {
       hasShareableWorkspace();
     if (session.workspaceAdvertised && !wasAdvertised)
       queueFlush(session, true);
+    session.serverShutdown = false;
+    session.serverShutdownLogged = false;
     if (!session.ready) {
       session.ready = true;
       session.reconnecting = false;
@@ -743,7 +779,13 @@ async function heartbeat(session) {
   } catch (error) {
     if (activeSession !== session) return;
     session.heartbeatFailures = (session.heartbeatFailures ?? 0) + 1;
-    log("warn", "heartbeat_failed", error);
+    const expectedShutdown = isExpectedServerShutdownError(session, error);
+    if (expectedShutdown && !session.serverShutdownLogged) {
+      session.serverShutdown = true;
+      session.serverShutdownLogged = true;
+      log("info", "server_shutdown_detected");
+    }
+    log(expectedShutdown ? "debug" : "warn", "heartbeat_failed", error);
     if (
       session.ready &&
       session.heartbeatFailures < 3 &&
@@ -1504,8 +1546,18 @@ async function attachWorkCollector(session) {
     aiAnalysisAllowed: session.aiAnalysisAllowed === true,
     onPending: () => queueFlush(session, true),
     onSummary: () => {
-      if (!session.heartbeatTelemetry) queueFlush(session, true);
-      else requestHeartbeat(session, FALLBACK_HEARTBEAT_MS);
+      if (!session.heartbeatTelemetry) {
+        queueFlush(session, true);
+        return;
+      }
+      const nextCoverage =
+        session.workSnapshots?.pendingSummary()?.monitoring?.terminalCoverage;
+      const coverageChanged =
+        nextCoverage !== undefined &&
+        nextCoverage !== session.lastReportedTerminalCoverage;
+      if (nextCoverage !== undefined)
+        session.lastReportedTerminalCoverage = nextCoverage;
+      requestHeartbeat(session, coverageChanged ? 0 : FALLBACK_HEARTBEAT_MS);
     },
     onQueueError: (error) => {
       log("error", "snapshot_queue_write_failed", error);
@@ -1788,7 +1840,11 @@ async function flushWork(session) {
   } catch (error) {
     session.workSnapshots?.setDeliveryFailed?.(true);
     session.flushRequested = true;
-    log("warn", "work_delivery_failed", error);
+    log(
+      isExpectedServerShutdownError(session, error) ? "debug" : "warn",
+      "work_delivery_failed",
+      error,
+    );
     retry =
       isTransient(error) ||
       (error.status === 410 && error.code === "UPLOAD_EXPIRED");
