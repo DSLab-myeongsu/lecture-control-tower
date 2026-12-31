@@ -15,6 +15,7 @@ const {
 const {
   createTerminalOutputCapture,
   compactTerminalOutput,
+  terminalErrorLines,
 } = require("./terminalEvidence.cjs");
 const excluded =
   /(?:^|\/)(?:node_modules|\.venv|venv|\.git|\.ssh|\.aws|\.vscode|\.idea|dist|build|__pycache__|\.ipynb_checkpoints|\.env(?:\.[^/]*)?|[^/]*(?:credential|secret|token|password|private[_-]?key)[^/]*)(?:\/|$)|\.(?:pem|key|pfx|p12|lock)$/i;
@@ -527,11 +528,6 @@ function createOfficialEvidence({
       record.endedAt = new Date().toISOString();
       record.exitCode = event.exitCode ?? null;
       record.command = commandText(event.execution.commandLine?.value);
-      if (event.exitCode === 0) {
-        const reader = outputReads.get(record);
-        if (reader) reader.analysis = null;
-      }
-
       executionFingerprints.set(
         record,
         commandFingerprint(
@@ -540,51 +536,64 @@ function createOfficialEvidence({
         ),
       );
     }
-    if (record) {
-      observeTerminalForTasks(event.terminal, record);
-      if (Number.isInteger(event.exitCode)) {
-        const fingerprint = executionFingerprints.get(record);
-        const targets = terminalTargets.get(event.terminal) ?? new Map();
-        if (event.exitCode !== 0) {
-          const targetKey = fingerprint ?? record.executionId;
-          if (!fingerprint) unfingerprintedTerminalTargetKeys.add(targetKey);
-          targets.set(targetKey, {
-            id: record.executionId,
-            kind: "terminal_error",
-            executionId: record.executionId,
-          });
-          terminalTargets.set(event.terminal, targets);
-        } else {
-          if (fingerprint) {
-            targets.delete(fingerprint);
-            closedTerminalTargets.delete(fingerprint);
-          }
-          for (const key of [...targets.keys()]) {
-            if (unfingerprintedTerminalTargetKeys.delete(key))
-              targets.delete(key);
-          }
-          if (!targets.size) terminalTargets.delete(event.terminal);
-        }
-      }
-      onRuntimeStatusChange();
-      onTerminalChanged();
-    }
-    if (
-      record &&
-      Number.isInteger(event.exitCode) &&
-      event.exitCode !== 0 &&
-      !disposed
-    ) {
-      // 후속 명령이 덮어쓰기 전에 오류 시점 출력을 고정한다.
-      onTerminalError({
-        exitCode: event.exitCode,
-        terminalCapture: captureDashboardTerminals(event.terminal, record),
-        capturedAt: record.endedAt,
-        target: {
+    observeTerminalForTasks(event.terminal, record);
+    const classifyExecution = () => {
+      if (
+        disposed ||
+        !canCollect() ||
+        terminalHistory.get(event.terminal) !== executionHistories.get(record)
+      )
+        return;
+
+      // 종료 코드와 오류 문구는 자동 수집 후보를 찾는 신호일 뿐이다.
+      const failedExit =
+        Number.isInteger(record.exitCode) && record.exitCode !== 0;
+      const outputHint =
+        terminalErrorLines(analysisTerminalOutput(record).output).length > 0;
+      const fingerprint = executionFingerprints.get(record);
+      const targets = terminalTargets.get(event.terminal) ?? new Map();
+      if (failedExit || outputHint) {
+        const targetKey = fingerprint ?? record.executionId;
+        if (!fingerprint) unfingerprintedTerminalTargetKeys.add(targetKey);
+        const target = {
           id: record.executionId,
           kind: "terminal_error",
           executionId: record.executionId,
-        },
+        };
+        targets.set(targetKey, target);
+        terminalTargets.set(event.terminal, targets);
+        // 같은 실행의 관찰만 고정하고 원인의 판단은 Agent와 검증 모델에 맡긴다.
+        onTerminalError({
+          exitCode: record.exitCode,
+          terminalCapture: captureDashboardTerminals(event.terminal, record),
+          capturedAt: record.endedAt,
+          target,
+        });
+      } else if (record.exitCode === 0) {
+        if (fingerprint) {
+          targets.delete(fingerprint);
+          closedTerminalTargets.delete(fingerprint);
+        }
+        for (const key of [...targets.keys()]) {
+          if (unfingerprintedTerminalTargetKeys.delete(key))
+            targets.delete(key);
+        }
+        if (!targets.size) terminalTargets.delete(event.terminal);
+      }
+      onRuntimeStatusChange();
+      onTerminalChanged();
+      return failedExit || outputHint;
+    };
+    const reader = outputReads.get(record);
+    const candidateDetected = classifyExecution();
+    if (!candidateDetected && reader && !reader.done) {
+      // 늦게 도착하는 출력도 확인하되 후속 실행의 상태를 덮어쓰지 않는다.
+      void reader.promise.then(() => {
+        if (
+          terminals.get(event.terminal) === record &&
+          terminalErrorLines(analysisTerminalOutput(record).output).length
+        )
+          classifyExecution();
       });
     }
   });
@@ -1821,11 +1830,7 @@ function createOfficialEvidence({
               ]
             : [];
           const failedExecution = candidates.find(
-            (record) =>
-              record.executionId === args.executionId &&
-              record.ended &&
-              Number.isInteger(record.exitCode) &&
-              record.exitCode !== 0,
+            (record) => record.executionId === args.executionId && record.ended,
           );
           records = failedExecution ? [failedExecution] : [];
         }

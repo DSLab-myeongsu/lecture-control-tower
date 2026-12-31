@@ -1563,3 +1563,19 @@
   padding: 2px 5px;
   border-radius: 4px;
 }
+
+
+/* 최초 출력 상태는 변경 알림과 구분하되 기존 탭 배지 형태를 유지한다. */
+.lct-workbench .lct-vscode-tabs .lct-terminal-output-present,
+.lct-workbench .lct-vscode-tabs .lct-terminal-output-status {
+  padding: 2px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.lct-workbench .lct-vscode-tabs .lct-terminal-output-present {
+  background: #36513b;
+  color: #d3ecd2;
+}
+.lct-workbench .lct-vscode-tabs .lct-terminal-output-status {
+  color: #c4c4c4;
+}

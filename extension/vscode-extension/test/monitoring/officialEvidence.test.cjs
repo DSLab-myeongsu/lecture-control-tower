@@ -976,7 +976,7 @@ test("new and replacement integrated PowerShell terminals collect real shell eve
     "first PowerShell output",
     "replacement PowerShell output",
   ]) {
-    assert.equal(environment.get(POLICY_VARIABLE), "RemoteSigned");
+    assert.equal(environment.has(POLICY_VARIABLE), false);
     const terminal = {
       name: "PowerShell",
       shellIntegration: { cwd: state.uri("/lab") },
@@ -1065,7 +1065,7 @@ test("preexisting integrated terminals are available; new and recovered terminal
   collector.dispose();
 });
 
-test("existing and first restricted PowerShell recover in place and collect subsequent commands", async () => {
+test("existing and first PowerShell receive late native shell integration and collect subsequent commands", async () => {
   const state = setup();
   const {
     createPowerShellIntegration,
@@ -1075,7 +1075,6 @@ test("existing and first restricted PowerShell recover in place and collect subs
   const first = { name: "PowerShell" };
   state.vscode.window.terminals.push(existing);
   state.vscode.workspace.getConfiguration = () => ({ get: () => true });
-  state.vscode.env.clipboard = { writeText: async () => {} };
   const integration = createPowerShellIntegration({
     vscode: state.vscode,
     platform: "win32",
@@ -1092,7 +1091,6 @@ test("existing and first restricted PowerShell recover in place and collect subs
     [existing, "existing output"],
     [first, "first terminal output"],
   ]) {
-    assert.equal(await integration.copyRecoveryCommand(terminal), true);
     terminal.shellIntegration = { cwd };
     integration.shellIntegrationChanged(terminal);
     state.events.shellIntegrationChange({ terminal });
@@ -1190,11 +1188,12 @@ test("interpreter, launcher and environment errors survive output truncation in 
   }
 });
 
-for (const { policy, initialIntegration } of [
+for (const { policy, initialIntegration, openedAfterConnection = false } of [
   { policy: "Restricted", initialIntegration: undefined },
-  { policy: "RemoteSigned", initialIntegration: {} },
+  { policy: "Restricted", initialIntegration: {} },
+  { policy: "Restricted", initialIntegration: undefined, openedAfterConnection: true },
 ]) {
-  test(`automatic ${policy} PowerShell recreation publishes subsequent command and output to dashboard snapshots`, async (t) => {
+  test(`automatic ${policy} PowerShell recreation (${openedAfterConnection ? "new" : "existing"} terminal) publishes subsequent command and output to dashboard snapshots`, async (t) => {
     const state = setup();
     const {
       createPowerShellIntegration,
@@ -1206,13 +1205,14 @@ for (const { policy, initialIntegration } of [
       name: "PowerShell",
       creationOptions: { cwd },
       shellIntegration: initialIntegration,
+      state: { isInteractedWith: true },
       dispose() {
         terminals.splice(terminals.indexOf(this), 1);
         state.events.close(this);
         integration.cancelCheck(this);
       },
     };
-    terminals.push(original);
+    if (!openedAfterConnection) terminals.push(original);
     state.vscode.workspace.getConfiguration = () => ({ get: () => true });
     let replacement;
     state.vscode.window.createTerminal = (options) => {
@@ -1231,6 +1231,7 @@ for (const { policy, initialIntegration } of [
       platform: "win32",
       collection: { replace() {}, delete() {} },
       existingCheckDelayMs: 5,
+      isTerminalIdle: async () => false,
       inspectPolicy: async () => ({
         shellPath:
           "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
@@ -1244,9 +1245,14 @@ for (const { policy, initialIntegration } of [
     });
     await collector.initialize();
     await waitFor(() => collector.pending().length);
-    assert.equal(collector.pending()[0].terminalCoverage, "partial");
+    assert.equal(collector.pending()[0].terminalCoverage, openedAfterConnection ? "none" : "partial");
     await collector.acknowledge([collector.pending()[0].id]);
     integration.sync(true);
+    if (openedAfterConnection) {
+      terminals.push(original);
+      state.events.terminalOpen(original);
+      integration.checkTerminal(original);
+    }
     await waitFor(() => Boolean(replacement));
     // 셸 통합 객체만 먼저 생성된 단계에서는 원본을 보존한다.
     replacement.shellIntegration = {};
@@ -1255,6 +1261,7 @@ for (const { policy, initialIntegration } of [
     replacement.shellIntegration = { cwd };
     integration.shellIntegrationChanged(replacement);
     state.events.shellIntegrationChange({ terminal: replacement });
+    await waitFor(() => terminals.length === 1);
     assert.deepEqual(terminals, [replacement]);
 
     const execution = {
@@ -1373,4 +1380,33 @@ test("terminal output is queued even when other snapshot evidence collection thr
   assert.equal(snapshot.trigger, "live_update");
   assert.match(snapshot.terminalExecutions[0].output, /LCT_TEST/);
   assert.equal(snapshot.terminalExecutions[0].exitCode, 0);
+});
+
+test("terminal error candidates with zero or unknown exit codes retain exact execution output", async () => {
+  for (const exitCode of [0, undefined]) {
+    const state = setup();
+    const evidence = state.load("officialEvidence.js").createOfficialEvidence();
+    const terminal = {
+      name: "shell",
+      shellIntegration: { cwd: state.uri("/lab") },
+    };
+    const execution = {
+      cwd: terminal.shellIntegration.cwd,
+      commandLine: { value: "custom-tool" },
+      async *read() {
+        yield "ValueError: invalid input";
+      },
+    };
+    state.events.start({ terminal, execution });
+    state.events.end({ terminal, execution, exitCode });
+    await waitFor(() => evidence.activeRuntimeTargets().length === 1);
+    const { executionId } = evidence.activeRuntimeTargets()[0];
+    const { records } = await evidence.invoke("get_terminal_execution", {
+      executionId,
+    });
+    assert.equal(records.length, 1);
+    assert.equal(records[0].exitCode, exitCode ?? null);
+    assert.match(records[0].output, /ValueError: invalid input/);
+    evidence.dispose();
+  }
 });

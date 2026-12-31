@@ -197,8 +197,9 @@ export function appendJsonRecord(
 }
 
 // 기존 JSON 배열 저널도 원자적 교체로 호환한다.
-export function appendLargeJsonRecord(filePath, entry) {
-  if (filePath.endsWith(".jsonl")) return appendJsonRecord(filePath, entry);
+export function appendLargeJsonRecord(filePath, entry, options) {
+  if (filePath.endsWith(".jsonl"))
+    return appendJsonRecord(filePath, entry, options);
   if (!existsSync(filePath)) return writeJsonRecords(filePath, [entry]);
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
   let descriptor;

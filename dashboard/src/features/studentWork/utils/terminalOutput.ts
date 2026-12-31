@@ -1,9 +1,5 @@
 import type { WorkSnapshot } from "../../../shared/types/dashboard";
 
-type TerminalExecution = NonNullable<
-  WorkSnapshot["terminalExecutions"]
->[number];
-
 // 탭의 선택 상태는 터미널 ID로 유지하고, 종료된 터미널은 최신 기록으로 대체한다.
 export function getTerminalView(
   records: WorkSnapshot["terminalExecutions"],
@@ -17,38 +13,73 @@ export function getTerminalView(
     ? (executions.find((record) => record.executionId === preferredId) ??
       executions.at(-1))
     : undefined;
-  const names = new Map<string, TerminalExecution[]>();
-  for (const execution of executions) {
-    const name = execution.shellName || "Terminal";
-    const matching = names.get(name) ?? [];
-    matching.push(execution);
-    names.set(name, matching);
-  }
-  const labels = new Map<string, string>();
-  // 동일한 이름의 터미널도 입력 시각 순서가 바뀌면 번호가 뒤섞이지 않도록 구분한다.
-  for (const [name, matching] of names) {
-    matching.sort((first, second) =>
-      first.executionId.localeCompare(second.executionId),
-    );
-    matching.forEach((execution, index) =>
-      labels.set(
-        execution.executionId,
-        matching.length > 1 ? `${name} ${index + 1}` : name,
-      ),
-    );
-  }
+  // 출력 시각과 셸 종류에 관계없이 동일한 ID 집합에서는 번호와 순서를 유지한다.
+  const options =
+    hasTranscript && executions.length > 1
+      ? [...executions]
+          .sort((first, second) =>
+            first.executionId.localeCompare(second.executionId),
+          )
+          .map(({ executionId }, index) => ({
+            id: executionId,
+            label: `Terminal ${index + 1}`,
+          }))
+      : [];
   return {
     count: executions.length,
     selectedId: selected?.executionId ?? "",
     visibleRecords: selected ? [selected] : executions,
-    options:
-      hasTranscript && executions.length > 1
-        ? executions.map(({ executionId }) => ({
-            id: executionId,
-            label: labels.get(executionId) ?? "Terminal",
-          }))
-        : [],
+    options,
   };
+}
+
+// 기록의 정렬이나 수신 시각만 바뀌어도 변경 알림이 발생하지 않도록 한다.
+export function getTerminalVersion(
+  records: WorkSnapshot["terminalExecutions"],
+): string {
+  return JSON.stringify(
+    [...(records ?? [])]
+      .sort((first, second) =>
+        first.executionId.localeCompare(second.executionId),
+      )
+      .map(({ executionId, shellName, command, output, exitCode }) => [
+        executionId,
+        shellName,
+        command,
+        output,
+        exitCode,
+      ]),
+  );
+}
+
+export type TerminalNotice = "changed" | "output" | "empty" | "unknown";
+
+export function getTerminalNotice({
+  records,
+  coverage,
+  live,
+  visible,
+  hasViewed,
+  version,
+  seenVersion,
+}: {
+  records: WorkSnapshot["terminalExecutions"];
+  coverage: WorkSnapshot["terminalCoverage"];
+  live: boolean;
+  visible: boolean;
+  hasViewed: boolean;
+  version: string;
+  seenVersion: string;
+}): TerminalNotice | null {
+  if (!live || visible) return null;
+  if (version !== seenVersion) return "changed";
+  if (hasViewed) return null;
+  if (records?.some((record) => cleanTerminalOutput(record.output).trim()))
+    return "output";
+  // 미수집 상태에서는 실제 터미널에 출력이 없다고 단정하지 않는다.
+  return coverage === "none" || coverage === "integrated"
+    ? "empty"
+    : "unknown";
 }
 
 export function cleanTerminalOutput(value: string): string {

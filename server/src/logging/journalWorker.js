@@ -6,14 +6,12 @@ import {
   renameSync,
   rmSync,
   copyFileSync,
-  openSync,
-  fsyncSync,
-  closeSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { appendLargeJsonRecord, readJsonRecords } from "./jsonJournalIo.js";
 
 const MAX_INDEX_ENTRIES_PER_FILE = 10_000;
+const MAX_INDEX_FILES = 256;
 
 function addBoundedKey(index, key) {
   if (index.size >= MAX_INDEX_ENTRIES_PER_FILE && !index.has(key)) {
@@ -30,19 +28,22 @@ function workSnapshotKey(record) {
 
 function getWorkSnapshotIndex(filePath) {
   let index = workSnapshotIndexByFile.get(filePath);
-  if (!index) {
-    index = new Set();
-    for (const record of readJsonRecords(filePath)) {
-      if (record.type === "work_snapshot")
-        addBoundedKey(index, workSnapshotKey(record));
-    }
-    if (workSnapshotIndexByFile.size >= 16) {
-      workSnapshotIndexByFile.delete(
-        workSnapshotIndexByFile.keys().next().value,
-      );
-    }
+  if (index) {
+    workSnapshotIndexByFile.delete(filePath);
     workSnapshotIndexByFile.set(filePath, index);
+    return index;
   }
+  index = new Set();
+  for (const record of readJsonRecords(filePath)) {
+    if (record.type === "work_snapshot")
+      addBoundedKey(index, workSnapshotKey(record));
+  }
+  if (workSnapshotIndexByFile.size >= MAX_INDEX_FILES) {
+    workSnapshotIndexByFile.delete(
+      workSnapshotIndexByFile.keys().next().value,
+    );
+  }
+  workSnapshotIndexByFile.set(filePath, index);
   return index;
 }
 
@@ -54,17 +55,20 @@ function helpLinkKey(record) {
 
 function getHelpLinkIndex(filePath) {
   let index = helpLinkIndexByFile.get(filePath);
-  if (!index) {
-    index = new Set();
-    for (const record of readJsonRecords(filePath)) {
-      if (record.type === "help_link")
-        addBoundedKey(index, helpLinkKey(record));
-    }
-    if (helpLinkIndexByFile.size >= 16) {
-      helpLinkIndexByFile.delete(helpLinkIndexByFile.keys().next().value);
-    }
+  if (index) {
+    helpLinkIndexByFile.delete(filePath);
     helpLinkIndexByFile.set(filePath, index);
+    return index;
   }
+  index = new Set();
+  for (const record of readJsonRecords(filePath)) {
+    if (record.type === "help_link")
+      addBoundedKey(index, helpLinkKey(record));
+  }
+  if (helpLinkIndexByFile.size >= MAX_INDEX_FILES) {
+    helpLinkIndexByFile.delete(helpLinkIndexByFile.keys().next().value);
+  }
+  helpLinkIndexByFile.set(filePath, index);
   return index;
 }
 
@@ -78,11 +82,11 @@ function writeJournal(workerData) {
         const index = getHelpLinkIndex(workerData.filePath);
         const key = helpLinkKey(entry);
         if (!index.has(key)) {
-          appendLargeJsonRecord(workerData.filePath, entry);
+          appendLargeJsonRecord(workerData.filePath, entry, { flush: false });
           addBoundedKey(index, key);
         }
       } else {
-        appendLargeJsonRecord(workerData.filePath, entry);
+        appendLargeJsonRecord(workerData.filePath, entry, { flush: false });
       }
     } else {
       const alreadyStored = existsSync(options.snapshotPath);
@@ -91,17 +95,11 @@ function writeJournal(workerData) {
         try {
           if (options.normalizedPath) {
             copyFileSync(options.normalizedPath, temporary);
-            const descriptor = openSync(temporary, "r+");
-            try {
-              fsyncSync(descriptor);
-            } finally {
-              closeSync(descriptor);
-            }
           } else
             writeFileSync(temporary, JSON.stringify(options.snapshot), {
               flag: "wx",
               mode: 0o600,
-              flush: true,
+              flush: false,
             });
           renameSync(temporary, options.snapshotPath);
         } finally {
@@ -116,7 +114,9 @@ function writeJournal(workerData) {
           : workSnapshotIndexByFile.get(workerData.filePath);
         const snapshotKey = workSnapshotKey(workerData.entry);
         if (!alreadyStored || !snapshotIndex.has(snapshotKey)) {
-          appendLargeJsonRecord(workerData.filePath, workerData.entry);
+          appendLargeJsonRecord(workerData.filePath, workerData.entry, {
+            flush: false,
+          });
           if (snapshotIndex) addBoundedKey(snapshotIndex, snapshotKey);
         }
       }

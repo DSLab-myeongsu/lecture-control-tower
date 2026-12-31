@@ -1045,7 +1045,7 @@ export function createRequestHandler({
     const snapshotId = diagnosableSnapshotId(student);
     if (closing || !snapshotId || !errorAnalyzer.configured) return;
     student.aiInFlight ??= new Set();
-    if (student.aiInFlight.size || activeAnalyses >= 2) return;
+    if (student.aiInFlight.size || activeAnalyses >= analysisLimit) return;
     const snapshot = student.workSnapshots.find(
       (item) => item.id === snapshotId,
     );

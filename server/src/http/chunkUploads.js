@@ -6,7 +6,7 @@ import { processUpload } from "./json.js";
 export const CHUNK_BYTES = 4 * 1024 * 1024;
 export const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024;
 const MAX_RESERVED_BYTES = 2 * 1024 * 1024 * 1024;
-const MAX_PENDING_UPLOADS = 128;
+const MAX_PENDING_UPLOADS = 256;
 const MAX_SEAT_UPLOADS = 2;
 const MAX_SEAT_RESERVED_BYTES = MAX_SNAPSHOT_BYTES;
 const TTL_MS = 10 * 60 * 1000;

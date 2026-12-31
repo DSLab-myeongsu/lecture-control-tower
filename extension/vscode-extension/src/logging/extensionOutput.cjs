@@ -38,10 +38,8 @@ const EVENT_MESSAGES = {
   work_save_observed: "실습 파일 저장 감지",
   initial_diagnostics_failed: "초기 진단 정보 수집 실패",
   powershell_shell_integration_unavailable: "PowerShell 셸 통합 확인 실패",
-  powershell_recovery_copy_failed: "PowerShell 셸 통합 복구 명령 복사 실패",
   powershell_existing_terminal_check_started:
     "기존 PowerShell 터미널 상태 검사",
-  powershell_existing_terminal_busy: "기존 PowerShell 터미널 작업 종료 대기",
   powershell_existing_terminal_recovery_started:
     "기존 PowerShell 터미널 복구 시작",
   powershell_terminal_recreated: "PowerShell 터미널 자동 재생성 완료",
@@ -51,15 +49,10 @@ const EVENT_MESSAGES = {
   powershell_policy_inspection_failed: "PowerShell 실행 정책 확인 실패",
   powershell_group_policy_restricted:
     "PowerShell 그룹 정책 제한 · 기존 터미널 유지",
-  powershell_shell_integration_auto_recovery_sent:
-    "PowerShell 셸 통합 자동 복구 요청",
-  powershell_auto_recovery_failed: "PowerShell 셸 통합 자동 복구 실패",
   powershell_shell_integration_recovered: "PowerShell 셸 통합 복구",
   powershell_shell_integration_disabled: "PowerShell 셸 통합 비활성화",
-  powershell_environment_cleanup_failed: "PowerShell 환경 변수 정리 실패",
+  powershell_shell_integration_check_failed: "PowerShell 셸 통합 상태 검사 실패",
   powershell_environment_initialization_failed: "PowerShell 환경 초기화 실패",
-  powershell_environment_api_unavailable: "PowerShell 환경 API 사용 불가",
-  powershell_environment_registration_failed: "PowerShell 환경 변수 등록 실패",
 };
 
 function formatExtensionOutputLine(entry) {

@@ -72,8 +72,11 @@ export function updateRelayViewer(
   const { closed } = pruneScreenViewers(share, now);
   if (closed.has(viewerId)) return 409;
   const relayViewers = activeRelayViewers(share, now);
-  if (requested === true) relayViewers.set(viewerId, now + RELAY_LEASE_MS);
-  else if (requested === false) relayViewers.delete(viewerId);
+  if (requested === true) {
+    if (!relayViewers.has(viewerId) && relayViewers.size >= MAX_VIEWERS)
+      return 429;
+    relayViewers.set(viewerId, now + RELAY_LEASE_MS);
+  } else if (requested === false) relayViewers.delete(viewerId);
   return 200;
 }
 

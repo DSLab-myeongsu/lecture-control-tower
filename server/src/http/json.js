@@ -17,19 +17,35 @@ export class RequestBodyError extends Error {
   }
 }
 
-const MAX_IDLE_UPLOAD_WORKERS = 2;
+const MAX_UPLOAD_WORKERS = 6;
+const MAX_IDLE_UPLOAD_WORKERS = MAX_UPLOAD_WORKERS;
+const MAX_WAITING_UPLOAD_JOBS = 256;
 // 서버별 워커 풀을 사용하여 한 서버의 종료가 다른 서버에 영향을 주지 않도록 한다.
-export function createUploadWorkerPool() {
+export function createUploadWorkerPool({
+  maxWaitingJobs = MAX_WAITING_UPLOAD_JOBS,
+} = {}) {
   const idleUploadWorkers = [];
+  const idleCleanups = new WeakMap();
   const activeUploadWorkers = new Set();
+  const waitingJobs = [];
   let uploadWorkersClosed = false;
+
+  function detachIdleWorker(worker) {
+    const detach = idleCleanups.get(worker);
+    if (detach) {
+      idleCleanups.delete(worker);
+      detach();
+    }
+  }
 
   function acquireUploadWorker() {
     const existing = idleUploadWorkers.pop();
     if (existing) {
+      detachIdleWorker(existing);
       existing.ref();
       return existing;
     }
+    if (activeUploadWorkers.size >= MAX_UPLOAD_WORKERS) return null;
     return new Worker(new URL("./uploadWorker.js", import.meta.url));
   }
 
@@ -38,23 +54,131 @@ export function createUploadWorkerPool() {
       !uploadWorkersClosed &&
       idleUploadWorkers.length < MAX_IDLE_UPLOAD_WORKERS
     ) {
+      const onIdleFailure = () => {
+        const index = idleUploadWorkers.indexOf(worker);
+        if (index === -1) return;
+        idleUploadWorkers.splice(index, 1);
+        detachIdleWorker(worker);
+        void worker.terminate().catch(() => {});
+      };
+      worker.once("error", onIdleFailure);
+      worker.once("exit", onIdleFailure);
+      idleCleanups.set(worker, () => {
+        worker.off("error", onIdleFailure);
+        worker.off("exit", onIdleFailure);
+      });
       worker.unref();
       idleUploadWorkers.push(worker);
       return;
     }
-    void worker.terminate();
+    void worker.terminate().catch(() => {});
   }
 
   function close() {
     uploadWorkersClosed = true;
+    while (waitingJobs.length > 0) {
+      const job = waitingJobs.shift();
+      job.reject(
+        new RequestBodyError("SERVER_CLOSING", "Server is shutting down", 503),
+      );
+    }
     while (idleUploadWorkers.length > 0) {
       const worker = idleUploadWorkers.pop();
+      detachIdleWorker(worker);
       void worker.terminate().catch(() => {});
     }
     for (const worker of activeUploadWorkers) {
       void worker.terminate().catch(() => {});
     }
     activeUploadWorkers.clear();
+  }
+
+  function dispatchWaiting() {
+    while (!uploadWorkersClosed && waitingJobs.length > 0) {
+      const worker = acquireUploadWorker();
+      if (!worker) break;
+      const job = waitingJobs.shift();
+      runOnWorker(worker, job.workerData, job.resolve, job.reject);
+    }
+  }
+
+  function runOnWorker(worker, workerData, resolve, reject) {
+    activeUploadWorkers.add(worker);
+    let answered = false;
+    const finish = (callback, reusable) => {
+      if (answered) return;
+      answered = true;
+      activeUploadWorkers.delete(worker);
+      clearTimeout(timer);
+      removeResultListener();
+      worker.off("error", onError);
+      worker.off("exit", onExit);
+      if (reusable) releaseUploadWorker(worker);
+      else void worker.terminate();
+      dispatchWaiting();
+      callback();
+    };
+    const timer = setTimeout(() => {
+      finish(
+        () =>
+          reject(
+            Object.assign(new Error("Upload worker timed out"), {
+              code: "UPLOAD_WORKER_TIMEOUT",
+              stage: "worker_runtime",
+            }),
+          ),
+        false,
+      );
+    }, UPLOAD_WORKER_TIMEOUT_MS);
+    timer.unref?.();
+    const removeResultListener = onWorkerResult(worker, (message) => {
+      if (message.error) {
+        finish(
+          () =>
+            reject(
+              Object.assign(new Error(message.error), {
+                code: message.code ?? "UPLOAD_WORKER_FAILED",
+                stage: message.stage,
+              }),
+            ),
+          true,
+        );
+      } else {
+        finish(() => resolve(message.result), true);
+      }
+    });
+    const onError = (error) => {
+      finish(
+        () => reject(Object.assign(error, { stage: "worker_runtime" })),
+        false,
+      );
+    };
+    const onExit = (code) => {
+      finish(
+        () =>
+          reject(
+            Object.assign(
+              new Error(
+                code === 0
+                  ? "Upload worker exited"
+                  : `Upload worker exited (${code})`,
+              ),
+              {
+                code: "UPLOAD_WORKER_FAILED",
+                stage: "worker_runtime",
+              },
+            ),
+          ),
+        false,
+      );
+    };
+    worker.once("error", onError);
+    worker.once("exit", onExit);
+    try {
+      worker.postMessage(workerData);
+    } catch (error) {
+      onError(error);
+    }
   }
 
   function processUpload(workerData) {
@@ -65,80 +189,18 @@ export function createUploadWorkerPool() {
     }
     return new Promise((resolve, reject) => {
       const worker = acquireUploadWorker();
-      activeUploadWorkers.add(worker);
-      let answered = false;
-      const finish = (callback, reusable) => {
-        if (answered) return;
-        answered = true;
-        activeUploadWorkers.delete(worker);
-        clearTimeout(timer);
-        removeResultListener();
-        worker.off("error", onError);
-        worker.off("exit", onExit);
-        if (reusable) releaseUploadWorker(worker);
-        else void worker.terminate();
-        callback();
-      };
-      const timer = setTimeout(() => {
-        finish(
-          () =>
-            reject(
-              Object.assign(new Error("Upload worker timed out"), {
-                code: "UPLOAD_WORKER_TIMEOUT",
-                stage: "worker_runtime",
-              }),
-            ),
-          false,
+      if (worker) {
+        runOnWorker(worker, workerData, resolve, reject);
+      } else if (waitingJobs.length >= maxWaitingJobs) {
+        reject(
+          new RequestBodyError(
+            "UPLOAD_QUEUE_FULL",
+            "Server upload queue is full",
+            503,
+          ),
         );
-      }, UPLOAD_WORKER_TIMEOUT_MS);
-      timer.unref?.();
-      const removeResultListener = onWorkerResult(worker, (message) => {
-        if (message.error) {
-          finish(
-            () =>
-              reject(
-                Object.assign(new Error(message.error), {
-                  code: message.code ?? "UPLOAD_WORKER_FAILED",
-                  stage: message.stage,
-                }),
-              ),
-            true,
-          );
-        } else {
-          finish(() => resolve(message.result), true);
-        }
-      });
-      const onError = (error) => {
-        finish(
-          () => reject(Object.assign(error, { stage: "worker_runtime" })),
-          false,
-        );
-      };
-      const onExit = (code) => {
-        finish(
-          () =>
-            reject(
-              Object.assign(
-                new Error(
-                  code === 0
-                    ? "Upload worker exited"
-                    : `Upload worker exited (${code})`,
-                ),
-                {
-                  code: "UPLOAD_WORKER_FAILED",
-                  stage: "worker_runtime",
-                },
-              ),
-            ),
-          false,
-        );
-      };
-      worker.once("error", onError);
-      worker.once("exit", onExit);
-      try {
-        worker.postMessage(workerData);
-      } catch (error) {
-        onError(error);
+      } else {
+        waitingJobs.push({ workerData, resolve, reject });
       }
     });
   }
@@ -161,6 +223,10 @@ export function sendJson(response, status, body) {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
   });
+  if (typeof response.lctEndJson === "function") {
+    response.lctEndJson(body);
+    return;
+  }
   response.end(JSON.stringify(body));
 }
 
@@ -223,6 +289,9 @@ export async function readJson(
   const tooLarge = () =>
     new RequestBodyError("REQUEST_TOO_LARGE", "Request too large", 413);
   if (Number(request.headers["content-length"]) > maxBytes) throw tooLarge();
+  if (request.lctPreParsedPacket !== undefined) {
+    return validate(request.lctPreParsedPacket);
+  }
   const chunks = [];
   let receivedBytes = 0;
   let directory,

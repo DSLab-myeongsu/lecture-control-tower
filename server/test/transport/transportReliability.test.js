@@ -426,3 +426,48 @@ test("commit slots permit two small independent uploads and reject excess work w
   }
   assert.equal((await uploads.commit(bodies[2], operation)).status, 200);
 });
+
+test("concurrent chunked work:sync commits above maxConcurrentCommits queue and succeed", async (t) => {
+  const { post } = await setup(t, { maxConcurrentCommits: 2 });
+  const students = await Promise.all(
+    Array.from({ length: 6 }, async (_, index) => {
+      const student = { seatId: `seat-${index + 1}`, clientId: randomUUID() };
+      const connected = await post("student", "connect", student);
+      assert.equal(connected.status, 200);
+      return student;
+    }),
+  );
+  const uploads = await Promise.all(
+    students.map(async (student, index) => {
+      const raw = {
+        ...snapshot(),
+        sources: [
+          {
+            file: `task_${index}.py`,
+            content: `print(${index})\n`.repeat(200),
+            startLine: 1,
+          },
+        ],
+      };
+      const payload = Buffer.from(JSON.stringify(raw));
+      const chunk = await post("student", "work:chunk", {
+        ...student,
+        uploadId: raw.id,
+        offset: 0,
+        totalBytes: payload.length,
+        data: payload.toString("base64"),
+      });
+      assert.equal(chunk.status, 200);
+      return { student, uploadId: raw.id };
+    }),
+  );
+  const results = await Promise.all(
+    uploads.map(({ student, uploadId }) =>
+      post("student", "work:sync", { ...student, uploadId }),
+    ),
+  );
+  assert.deepEqual(
+    results.map((result) => result.status),
+    uploads.map(() => 200),
+  );
+});

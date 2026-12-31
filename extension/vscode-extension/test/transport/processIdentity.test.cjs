@@ -255,3 +255,12 @@ test("isProcessIdle ignores Windows console host helpers while still detecting r
   assert.equal(isProcessIdle(100, processTable), true);
   assert.equal(isProcessIdle(200, processTable), false);
 });
+
+test("isProcessIdle detects work below a console helper", () => {
+  const entries = parseWindowsProcesses([
+    "100,50,1000,powershell.exe",
+    "101,100,1001,conhost.exe",
+    "102,101,1002,python.exe",
+  ].join("\n"));
+  assert.equal(isProcessIdle(100, new Map(entries.map((entry) => [entry.pid, entry]))), false);
+});

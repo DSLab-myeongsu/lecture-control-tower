@@ -844,20 +844,31 @@ body:not(.embedded) :is(#questions-dialog, #compose-dialog)[open] {
 /* 권한 요청 안내는 기존 카드 및 질문 작성 영역 안에서만 표시한다. */
 .capture-permission-notice {
   margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
+  padding: 14px 16px;
+  border: 2px solid var(--accent);
+  border-top-width: 5px;
   border-radius: var(--radius);
-  background: var(--muted);
+  background: var(--surface);
   color: var(--text);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.65;
+  box-shadow: 0 6px 20px #17213526;
 }
 .capture-permission-notice p {
   margin: 0;
 }
+.capture-permission-notice p:first-child {
+  font-size: 16px;
+  font-weight: 750;
+  line-height: 1.5;
+}
 .capture-permission-notice p + p {
-  margin-top: 4px;
-  color: var(--secondary);
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--muted);
+  color: var(--text);
+  font-weight: 600;
 }
 #onsite > .capture-permission-notice {
   margin: 10px 0;

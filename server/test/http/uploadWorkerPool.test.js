@@ -32,3 +32,24 @@ test("closing an upload worker pool does not close an existing or newly created 
   context.after(() => restartedPool.close());
   assert.deepEqual(await restartedPool.processUpload({ path }), payload);
 });
+
+test("upload worker pool rejects excess queued jobs with HTTP 503 when waiting queue is full", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "lct-upload-queue-cap-"));
+  const pool = createUploadWorkerPool({ maxWaitingJobs: 2 });
+  context.after(async () => {
+    pool.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const path = join(directory, "body.json");
+  await writeFile(path, JSON.stringify({ ok: true }));
+
+  // 6개 활성 워커 + 2개 대기 큐까지 수용하고, 초과 요청은 503 UPLOAD_QUEUE_FULL로 거절한다.
+  const accepted = Array.from({ length: 8 }, () => pool.processUpload({ path }));
+  await assert.rejects(pool.processUpload({ path }), {
+    code: "UPLOAD_QUEUE_FULL",
+    status: 503,
+  });
+  const results = await Promise.all(accepted);
+  assert.equal(results.length, 8);
+  for (const item of results) assert.deepEqual(item, { ok: true });
+});

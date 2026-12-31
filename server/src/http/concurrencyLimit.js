@@ -21,13 +21,13 @@ export function createRequestSlotLimiter({
         const index = waitQueue.indexOf(entry);
         if (index !== -1) waitQueue.splice(index, 1);
         clearTimeout(entry.timer);
-        response.off("close", entry.onClose);
+        response?.off?.("close", entry.onClose);
         resolve(false);
       };
       entry.onClose = cancel;
       entry.timer = setTimeout(cancel, queueTimeoutMs);
       entry.timer.unref?.();
-      response.once("close", entry.onClose);
+      response?.once?.("close", entry.onClose);
       waitQueue.push(entry);
     });
   }
@@ -40,7 +40,7 @@ export function createRequestSlotLimiter({
     if (waitQueue.length > 0) {
       const entry = waitQueue.shift();
       clearTimeout(entry.timer);
-      entry.response.off("close", entry.onClose);
+      entry.response?.off?.("close", entry.onClose);
       entry.resolve(true);
       return;
     }
@@ -52,7 +52,7 @@ export function createRequestSlotLimiter({
     while (waitQueue.length > 0) {
       const entry = waitQueue.shift();
       clearTimeout(entry.timer);
-      entry.response.off("close", entry.onClose);
+      entry.response?.off?.("close", entry.onClose);
       entry.resolve(false);
     }
   }

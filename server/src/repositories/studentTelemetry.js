@@ -662,10 +662,13 @@ function normalizeDashboardSnapshot(input) {
     (input.trigger === "terminal_error" || taskTerminalMatch) &&
     object(failedExecution) &&
     typeof failedExecution.executionId === "string" &&
+    failedExecution.transcript !== true &&
+    (!analysisTarget ||
+      taskTerminalMatch ||
+      (analysisTarget.kind === "terminal_error" &&
+        failedExecution.executionId === analysisTarget.executionId)) &&
     time(failedExecution.at) &&
-    time(failedExecution.at) <= time(input.capturedAt) &&
-    Number.isSafeInteger(failedExecution.exitCode) &&
-    failedExecution.exitCode !== 0
+    time(failedExecution.at) <= time(input.capturedAt)
   ) {
     const failureOutput = compactTerminalOutput(
       safeText(failedExecution.output),
@@ -678,7 +681,9 @@ function normalizeDashboardSnapshot(input) {
         ? { cwd: safeText(failedExecution.cwd, 2000) }
         : {}),
       at: time(failedExecution.at),
-      exitCode: failedExecution.exitCode,
+      exitCode: Number.isSafeInteger(failedExecution.exitCode)
+        ? failedExecution.exitCode
+        : null,
       output: failureOutput.output,
       truncated: failedExecution.truncated === true || failureOutput.truncated,
       ...(typeof failedExecution.outputIncomplete === "boolean"

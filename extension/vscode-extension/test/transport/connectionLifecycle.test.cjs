@@ -1422,7 +1422,7 @@ test("an already open idle eligible window restores a session saved after its in
   assert.equal(idle.confirmations.length, 0);
 });
 
-test("PowerShell process environment is registered only after consent and trusted workspace, and removed on disconnect", async () => {
+test("PowerShell blanket process environment remains unchanged across connection and workspace changes", async () => {
   const environment = new Map();
   const collection = {
     persistent: true,
@@ -1440,15 +1440,22 @@ test("PowerShell process environment is registered only after consent and truste
   assert.equal(environment.size, 0);
   harness.setTrusted(true);
   harness.setFolders([require("node:os").tmpdir()]);
-  assert.equal(environment.get("PSExecutionPolicyPreference"), "RemoteSigned");
+  assert.equal(environment.has("PSExecutionPolicyPreference"), false);
   harness.setFolders([]);
   assert.equal(environment.size, 0);
   harness.setFolders([require("node:os").tmpdir()]);
-  assert.equal(environment.get("PSExecutionPolicyPreference"), "RemoteSigned");
+  assert.equal(environment.has("PSExecutionPolicyPreference"), false);
   await harness.commands.get("lectureControl.disconnect")();
   assert.equal(environment.size, 0);
   assert.equal(
     harness.commands.has("lectureControl.openIntegratedPowerShell"),
+    false,
+  );
+  assert.equal(harness.commands.has("lectureControl.recoverPowerShell"), false);
+  assert.equal(
+    require("../../package.json").contributes.commands.some(
+      ({ command }) => command === "lectureControl.recoverPowerShell",
+    ),
     false,
   );
   await harness.deactivate();

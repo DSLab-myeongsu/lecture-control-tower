@@ -20,6 +20,7 @@ import { readBinary, readJson, sendJson, RequestBodyError } from "./json.js";
 import { CHUNK_BYTES, createChunkUploads } from "./chunkUploads.js";
 import { isLocalDashboardRequest } from "./localDashboard.js";
 import { createActionDeduplication } from "./actionDeduplication.js";
+import { createRequestSlotLimiter } from "./concurrencyLimit.js";
 
 import {
   advertiseCapture,
@@ -110,8 +111,8 @@ export function createActionRoutes({
   helpRequests,
   events,
   log,
-  maxConcurrentUploads = 4,
-  maxConcurrentCommits = 2,
+  maxConcurrentUploads = 16,
+  maxConcurrentCommits = 4,
   uploadProcessor,
 }) {
   const chunkUploads = createChunkUploads({
@@ -122,6 +123,16 @@ export function createActionRoutes({
   const clientAccessAttempts = createAuthRateLimit({ maxFailures: 5 });
   const legacyAccessAttempts = createAuthRateLimit();
   const deduplication = createActionDeduplication();
+  const largeUploadSlots = createRequestSlotLimiter({
+    maxActive: maxConcurrentUploads,
+    maxQueued: 256,
+    queueTimeoutMs: 2000,
+  });
+  const commitSlots = createRequestSlotLimiter({
+    maxActive: maxConcurrentCommits,
+    maxQueued: 256,
+    queueTimeoutMs: 2000,
+  });
   let activeLargeRequests = 0;
   let activeLayoutRequests = 0;
   const activeWorkSeats = new Set();
@@ -431,17 +442,25 @@ export function createActionRoutes({
       response.setHeader("Retry-After", "2");
       return fail(429, "Seat upload already in progress", "SEAT_UPLOAD_LIMIT");
     }
-    if (large && activeLargeRequests >= maxConcurrentUploads) {
-      response.setHeader("Retry-After", "2");
-      return fail(429, "Upload capacity busy");
-    }
     // 좌석 편집은 학생 데이터 업로드와 독립적인 두 개의 처리 슬롯을 사용한다.
     if (layoutRequest && activeLayoutRequests >= 2)
       return fail(429, "Seat layout capacity busy");
-    if (layoutRequest) activeLayoutRequests++;
-    if (large) activeLargeRequests++;
     const lockedSeat = workRequest ? headerSeat : null;
     if (lockedSeat) activeWorkSeats.add(lockedSeat);
+    let largeSlotAcquired = false;
+    if (large) {
+      if (!(await largeUploadSlots.acquire(response))) {
+        if (lockedSeat) activeWorkSeats.delete(lockedSeat);
+        if (!response.destroyed && !response.headersSent) {
+          response.setHeader("Retry-After", "2");
+          return fail(429, "Upload capacity busy");
+        }
+        return true;
+      }
+      largeSlotAcquired = true;
+      activeLargeRequests++;
+    }
+    if (layoutRequest) activeLayoutRequests++;
     // 느린 요청이 연결 또는 업로드 슬롯을 장시간 점유하지 않도록 본문 수신 시간을 제한한다.
     const bodyDeadline = setTimeout(
       () => {
@@ -930,7 +949,7 @@ export function createActionRoutes({
           "attachment",
         ].includes(action);
       const key = `${role}:${clientId}:${requestStudent?.telemetrySessionId ?? ""}:${action}:${id}`;
-      const performAction = () => {
+      const performAction = async () => {
         if (
           requestStudent?.floating &&
           requestStudent.floatingShare !== undefined &&
@@ -970,8 +989,11 @@ export function createActionRoutes({
               isLocalDashboardRequest(request) ||
               (mode === "main" && chromeOrigin),
           });
-        return action === "work:sync" && body.uploadId
-          ? chunkUploads.commit(body, (snapshot, normalizedPath) =>
+        if (action === "work:sync" && body.uploadId) {
+          if (!(await commitSlots.acquire(response)))
+            return { status: 429, data: { error: "Upload commit busy" } };
+          try {
+            return await chunkUploads.commit(body, (snapshot, normalizedPath) =>
               students.get(body.seatId) === requestStudent &&
               authorized(requestStudent)
                 ? invoke(
@@ -980,8 +1002,12 @@ export function createActionRoutes({
                     normalizedPath,
                   )
                 : { status: 404, data: { error: "Session changed" } },
-            )
-          : invoke(body);
+            );
+          } finally {
+            commitSlots.release();
+          }
+        }
+        return invoke(body);
       };
       const result = await (cacheable
         ? deduplication.execute(key, performAction)
@@ -1063,7 +1089,10 @@ export function createActionRoutes({
     } finally {
       clearTimeout(bodyDeadline);
       if (lockedSeat) activeWorkSeats.delete(lockedSeat);
-      if (large) activeLargeRequests--;
+      if (largeSlotAcquired) {
+        activeLargeRequests--;
+        largeUploadSlots.release();
+      }
       if (layoutRequest) activeLayoutRequests--;
     }
   };
@@ -1074,6 +1103,8 @@ export function createActionRoutes({
       }),
     );
   route.close = () => {
+    largeUploadSlots.close();
+    commitSlots.close();
     deduplication.clear();
     accessAttempts.clear();
     clientAccessAttempts.clear();

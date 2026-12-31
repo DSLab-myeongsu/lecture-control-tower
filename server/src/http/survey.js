@@ -10,26 +10,38 @@ const defaultDatabase = fileURLToPath(
   new URL("../../data/survey/responses.jsonl", import.meta.url),
 );
 
-const MAX_IDLE_WORKERS = 4;
-const MAX_ACTIVE_REQUESTS = 8;
-const MAX_QUEUED_REQUESTS = 32;
-const QUEUE_TIMEOUT_MS = 10_000;
+const MAX_IDLE_WORKERS = 6;
+const MAX_ACTIVE_REQUESTS = 6;
+const MAX_QUEUED_REQUESTS = 512;
+const QUEUE_TIMEOUT_MS = 15_000;
 const WORKER_TIMEOUT_MS = 15000;
 
 // 설문 처리 지연이 메인 HTTP/WebSocket 통신에 영향을 주지 않도록 분리하고,
 // 워커를 풀링해 openSurveyStore() 캐시와 모듈 로드를 재사용한다.
-function createSurveyWorkerPool() {
+export function createSurveyWorkerPool({
+  createWorker = () => new Worker(new URL("../survey/worker.js", import.meta.url)),
+} = {}) {
   const idleWorkers = [];
+  const idleCleanups = new WeakMap();
   const activeWorkers = new Set();
   let closed = false;
+
+  function detachIdleWorker(worker) {
+    const detach = idleCleanups.get(worker);
+    if (detach) {
+      idleCleanups.delete(worker);
+      detach();
+    }
+  }
 
   function acquire() {
     while (idleWorkers.length > 0) {
       const worker = idleWorkers.pop();
+      detachIdleWorker(worker);
       worker.ref();
       return worker;
     }
-    return new Worker(new URL("../survey/worker.js", import.meta.url));
+    return createWorker();
   }
 
   function release(worker) {
@@ -37,6 +49,19 @@ function createSurveyWorkerPool() {
       void worker.terminate().catch(() => {});
       return;
     }
+    const onIdleFailure = () => {
+      const index = idleWorkers.indexOf(worker);
+      if (index === -1) return;
+      idleWorkers.splice(index, 1);
+      detachIdleWorker(worker);
+      void worker.terminate().catch(() => {});
+    };
+    worker.once("error", onIdleFailure);
+    worker.once("exit", onIdleFailure);
+    idleCleanups.set(worker, () => {
+      worker.off("error", onIdleFailure);
+      worker.off("exit", onIdleFailure);
+    });
     worker.unref();
     idleWorkers.push(worker);
   }
@@ -95,6 +120,7 @@ function createSurveyWorkerPool() {
         () => finish(new Error("Survey timeout"), null, false),
         WORKER_TIMEOUT_MS,
       );
+      timeout.unref?.();
       try {
         worker.postMessage(packet);
       } catch (error) {
@@ -107,6 +133,7 @@ function createSurveyWorkerPool() {
     closed = true;
     while (idleWorkers.length > 0) {
       const worker = idleWorkers.pop();
+      detachIdleWorker(worker);
       void worker.terminate().catch(() => {});
     }
     for (const worker of [...activeWorkers]) {

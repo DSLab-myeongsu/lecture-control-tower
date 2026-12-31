@@ -83,6 +83,7 @@ const extensionHostId = randomUUID();
 const {
   refreshProcessTable,
   processIdentity,
+  sameProcess,
   isProcessIdle,
 } = require("./network/processIdentity");
 let windowProcessTable = new Map();
@@ -2030,6 +2031,7 @@ function activate(context) {
     workspaceFolderCount: vscode.workspace.workspaceFolders?.length ?? 0,
     logFileName: logFilePath ? basename(logFilePath) : null,
   });
+  const terminalProcessIdentities = new WeakMap();
   powerShellIntegration = createPowerShellIntegration({
     vscode,
     collection: context.environmentVariableCollection,
@@ -2039,6 +2041,17 @@ function activate(context) {
       const pid = await terminal.processId;
       if (!Number.isSafeInteger(pid) || pid <= 0) return false;
       const table = await refreshProcessTable({ fresh: true });
+      const entry = table.get(pid);
+      if (
+        !entry ||
+        !/^(?:powershell|pwsh)(?:\.exe)?$/i.test(entry.name ?? "")
+      )
+        return false;
+      const identity = processIdentity(entry);
+      const previous = terminalProcessIdentities.get(terminal);
+      if (!identity || (previous && !sameProcess(previous, identity)))
+        return false;
+      terminalProcessIdentities.set(terminal, identity);
       return isProcessIdle(pid, table);
     },
     logger: log,
@@ -2080,9 +2093,6 @@ function activate(context) {
         "Chrome 확장 프로그램에서 접속하세요.",
       );
     }),
-    vscode.commands.registerCommand("lectureControl.recoverPowerShell", () =>
-      powerShellIntegration.copyRecoveryCommand(),
-    ),
     vscode.commands.registerCommand("lectureControl.disconnect", async () => {
       cancelSessionResume();
       await startupConnection;

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { authenticationSource } from "../services/authRateLimit.js";
+import { createRequestSlotLimiter } from "./concurrencyLimit.js";
 import { readJson, RequestBodyError, sendJson } from "./json.js";
 import { reportPort } from "./reports.js";
 
@@ -8,7 +9,7 @@ export const HANDOUTS_PATH = "/handouts";
 // 리포트와 요약본은 미리 만들어 두지만, 없으면 PDF 생성(최대 90초)을 기다린다.
 const REQUEST_TIMEOUT_MS = 110_000;
 const LINK_LIFETIME_MS = 60_000;
-const MAX_LINK_ENTRIES = 128;
+const MAX_LINK_ENTRIES = 256;
 const DEFAULT_HANDOUT_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 export function parseHandoutCacheMaxBytes(env = process.env) {
   const parsed = Number.parseInt(env?.HANDOUT_CACHE_MAX_BYTES ?? "", 10);
@@ -17,10 +18,12 @@ export function parseHandoutCacheMaxBytes(env = process.env) {
     : DEFAULT_HANDOUT_CACHE_MAX_BYTES;
 }
 const MAX_CONCURRENT_PREPARES = 8;
+const MAX_QUEUED_PREPARES = 256;
+const PREPARE_QUEUE_TIMEOUT_MS = 15_000;
 const RATE_WINDOW_MS = 60_000;
-// 현장 강의장 공용 NAT(IP)에서 다수 수강생이 동시에 내려받을 수 있도록
+// 현장 강의장 공용 NAT(IP)에서 200명 규모 수강생이 동시에 내려받을 수 있도록
 // 유효한 설문 제출 ID별 제한과 IP별 상한을 분리한다.
-const MAX_PREPARES_PER_IP_WINDOW = 120;
+const MAX_PREPARES_PER_IP_WINDOW = 300;
 const MAX_INVALID_PER_IP_WINDOW = 30;
 const MAX_PREPARES_PER_EVALUATION_WINDOW = 10;
 const MAX_RATE_KEYS = 1024;
@@ -41,7 +44,11 @@ export function createHandoutsHandler({
   const recentInvalidByIp = new Map();
   const recentByEvaluation = new Map();
   const shutdown = new AbortController();
-  let activePrepares = 0;
+  const prepareSlots = createRequestSlotLimiter({
+    maxActive: MAX_CONCURRENT_PREPARES,
+    maxQueued: MAX_QUEUED_PREPARES,
+    queueTimeoutMs: PREPARE_QUEUE_TIMEOUT_MS,
+  });
   let totalBytes = 0;
 
   function consumeWindow(bucket, key, limit) {
@@ -133,11 +140,13 @@ export function createHandoutsHandler({
       response.setHeader("Retry-After", String(limit.retryAfter));
       return sendJson(response, 429, { error: UNAVAILABLE });
     }
-    if (activePrepares >= MAX_CONCURRENT_PREPARES) {
-      response.setHeader("Retry-After", "2");
-      return sendJson(response, 503, { error: UNAVAILABLE });
+    if (!(await prepareSlots.acquire(response))) {
+      if (!response.destroyed && !response.headersSent) {
+        response.setHeader("Retry-After", "2");
+        return sendJson(response, 503, { error: UNAVAILABLE });
+      }
+      return;
     }
-    activePrepares++;
     const clientCancellation = new AbortController();
     const cancel = () => clientCancellation.abort();
     response.once("close", cancel);
@@ -213,7 +222,7 @@ export function createHandoutsHandler({
       return sendJson(response, 503, { error: UNAVAILABLE });
     } finally {
       response.off("close", cancel);
-      activePrepares--;
+      prepareSlots.release();
     }
   }
 
@@ -253,6 +262,7 @@ export function createHandoutsHandler({
 
   handleHandout.close = () => {
     shutdown.abort();
+    prepareSlots.close();
     for (const key of [...links.keys()]) remove(key);
     recentByIp.clear();
     recentInvalidByIp.clear();

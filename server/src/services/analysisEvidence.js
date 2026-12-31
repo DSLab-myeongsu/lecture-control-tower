@@ -218,11 +218,15 @@ export function buildEventEvidence(snapshot, expectedEventAt = null) {
         (!target ||
           item.executionId === (relatedTaskExecution ?? target.executionId)) &&
         (!relatedTaskExecution || item.exitCode === target.exitCode) &&
-        Number.isInteger(item.exitCode) &&
-        item.exitCode !== 0 &&
         !item.transcript &&
-        item.at <= snapshot.capturedAt &&
-        Date.parse(snapshot.capturedAt) - Date.parse(item.at) <= 60_000,
+        isText(item.executionId) &&
+        Number.isFinite(Date.parse(item.at)) &&
+        Date.parse(item.at) <= Date.parse(snapshot.capturedAt) &&
+        // 식별자가 없는 과거 형식은 이벤트 전용 실행 기록만 신뢰한다.
+        (Boolean(target) ||
+          item === snapshot.terminalErrorExecution ||
+          ((!expectedEventAt || expectedEventAt === snapshot.capturedAt) &&
+            item.at === snapshot.capturedAt)),
     )
     .sort((first, second) => second.at.localeCompare(first.at))
     .slice(0, 1)
@@ -231,7 +235,7 @@ export function buildEventEvidence(snapshot, expectedEventAt = null) {
       return {
         executionId: item.executionId,
         at: item.at,
-        exitCode: item.exitCode,
+        exitCode: Number.isInteger(item.exitCode) ? item.exitCode : null,
         command: safeText(item.command, 4000),
         ...(typeof item.cwd === "string"
           ? { cwd: safeText(item.cwd, 2000) }
@@ -505,7 +509,7 @@ function diagnosticAnchor(item, context, captured) {
 }
 
 function terminalAnchor(item, context, captured) {
-  if (!isFailure(item)) return false;
+  if (item?.transcript === true || !isText(item?.executionId)) return false;
   if (context.target) {
     if (context.target.kind === "terminal_error")
       return item.executionId === context.target.executionId;
@@ -528,18 +532,15 @@ function terminalAnchor(item, context, captured) {
     ].includes(context.trigger)
   )
     return false;
-  if (!captured && context.terminalExecutions.length) {
+  if (context.terminalExecutions.length) {
     return context.terminalExecutions.some(
-      (previous) =>
-        isText(previous.executionId) &&
-        previous.executionId === item.executionId,
+      (previous) => previous.executionId === item.executionId,
     );
   }
-  if (!captured && context.trigger === "terminal_error" && context.capturedAt) {
-    const elapsed = Date.parse(context.capturedAt) - Date.parse(item.endedAt);
-    return Number.isFinite(elapsed) && elapsed >= 0 && elapsed <= 60_000;
-  }
-  return true;
+  // ID 없는 이전 이벤트는 동일 종료 시각만 연결한다. 임의 시간 창으로 추정하지 않는다.
+  if (context.trigger === "terminal_error" && context.capturedAt)
+    return (item.endedAt ?? item.at) === context.capturedAt;
+  return captured ? false : isFailure(item);
 }
 
 function notebookAnchor(file, cell, context, captured) {
@@ -729,12 +730,17 @@ export function registerEvidence(
       limitations: evidenceLimitations(item),
     });
   const addTerminal = (item, captured) => {
-    if (!isFailure(item)) return;
+    if (item?.transcript === true || !isText(item?.executionId)) return;
     const matchesTarget = terminalAnchor(item, context, captured);
-    if (context.target && !matchesTarget) return;
+    if (
+      (context.target || context.trigger === "terminal_error") &&
+      !matchesTarget
+    )
+      return;
     const metadata = {
       kind: "terminal",
-      exitCode: item.exitCode,
+      targetMatched: matchesTarget,
+      exitCode: Number.isInteger(item.exitCode) ? item.exitCode : null,
       executionId: item.executionId,
       executionAt: item.at,
       endedAt: item.endedAt,
@@ -754,10 +760,10 @@ export function registerEvidence(
       kind: "terminal_context",
       field: "cwd",
     });
-    if (matchesTarget) {
+    // 정규표현식은 출력 내 후보 줄을 표시하는 보조 정보이며 진단 승인 조건이 아니다.
+    if (matchesTarget && isFailure(item)) {
       for (const errorLine of terminalErrorLines(item.output)) {
-        // 오류 줄만 핵심 근거로 인정하고 주변 출력을 문맥으로 사용한다.
-
+        // 후속 관찰과 비교할 수 있도록 후보 줄의 원문 위치를 남긴다.
         add(errorLine.text, true, {
           ...metadata,
           executionOutput: item.output,
@@ -813,7 +819,11 @@ export function registerEvidence(
       add(item.message, true, { kind: "debug" });
     }
     if (item.kind === "task_error")
-      add(item.name, false, { kind: "task", exitCode: item.exitCode });
+      add(item.name, false, {
+        kind: "task",
+        targetMatched: true,
+        exitCode: item.exitCode,
+      });
   };
 
   switch (toolName) {
@@ -1015,6 +1025,17 @@ export function registerEvidence(
   };
 }
 
+// 대상 데이터의 존재만 확인하고 원인 타당성은 판단하지 않는다.
+export function hasTargetObservation(registry) {
+  return Object.values(registry).some(
+    (observation) =>
+      observation.status !== "unavailable" &&
+      observation.entries?.some(
+        (entry) => entry.anchor || entry.targetMatched === true,
+      ),
+  );
+}
+
 // 인용 선택과 독립적으로 이미 확보한 허용 필드의 관찰 정보를 전달한다.
 export function buildVerificationSupplement(
   registry,
@@ -1160,6 +1181,7 @@ export function buildVerificationSupplement(
   // 복구·재시도 및 다른 진단을 직접 오류와 같은 우선순위로 보존한다.
   const priority = (item) =>
     item.anchor ||
+    item.targetMatched === true ||
     item.contextOnly === true ||
     (item.kind === "source" && item.sameTargetFile === true) ||
     (typeof item.text === "string" &&

@@ -122,3 +122,13 @@ test("relay lease expiry and renewal do not affect another viewer", () => {
   assert.deepEqual([...activeRelayViewers(share, 26000).keys()], ["viewer-b"]);
   assert.equal(activeRelayViewers(share, 45000).size, 0);
 });
+
+test("updateRelayViewer enforces maximum concurrent relay viewers", () => {
+  const share = {};
+  for (let i = 0; i < 16; i++) {
+    assert.equal(updateRelayViewer(share, `relay-${i}`, true, 1000), 200);
+  }
+  assert.equal(updateRelayViewer(share, "relay-0", true, 2000), 200);
+  assert.equal(updateRelayViewer(share, "relay-overflow", true, 2000), 429);
+  assert.equal(updateRelayViewer(share, "relay-overflow", true, 30000), 200);
+});

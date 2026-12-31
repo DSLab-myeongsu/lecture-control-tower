@@ -301,7 +301,10 @@ export function createSessionActions({
             relayRequested,
             now,
           );
-          if (status !== 200) return reply(status, { error: "Viewer closed" });
+          if (status !== 200)
+            return reply(status, {
+              error: status === 429 ? "Too many viewers" : "Viewer closed",
+            });
         }
         const viewer = viewers.get(viewerKey);
         if (viewer) {

@@ -37,10 +37,10 @@ export function mountFloatingPanel(
     .panel.help-expanded iframe { flex:1; min-height:0; height:0; }
     .backdrop { position:fixed; inset:0; background:rgba(23,33,53,.30); z-index:1; }
     /* 페이지 배경막 위에 불투명한 고대비 안내를 유지한다. Chrome 자체의 화면 어둡게 처리는 CSS로 제어할 수 없다. */
-    .permission-notice { position:fixed; top:12px; right:16px; z-index:3; width:min(360px,calc(100vw - 32px)); padding:14px 16px; border:1px solid #ded9ed; border-radius:16px; background:#fff; box-shadow:0 4px 12px #322a6210,0 16px 40px #322a6226; font:500 14px/1.6 Pretendard,"Noto Sans KR","Segoe UI","Malgun Gothic",system-ui,sans-serif; color:#172135; }
+    .permission-notice { position:fixed; top:12px; right:16px; z-index:3; width:min(420px,calc(100vw - 32px)); max-height:calc(100dvh - 24px); overflow:auto; padding:18px 20px; border:2px solid #5940a4; border-top:5px solid #5940a4; border-radius:16px; background:#fff; box-shadow:0 4px 16px #17213540,0 16px 48px #17213550; font:500 15px/1.65 Pretendard,"Noto Sans KR","Segoe UI","Malgun Gothic",system-ui,sans-serif; color:#172135; }
     .permission-notice p { margin:0; }
-    .permission-notice p:first-child { font-weight:650; }
-    .permission-notice p + p { margin-top:6px; }
+    .permission-notice p:first-child { font-weight:750; font-size:17px; line-height:1.5; }
+    .permission-notice p + p { margin-top:10px; padding:10px 12px; background:#f0ebfa; border-radius:10px; font-weight:600; }
     .toolbar { display:flex; align-items:center; justify-content:space-between; padding:12px 18px; gap:12px; background:linear-gradient(110deg,#fff 55%,#f1edff); border-bottom:1px solid #dfd9ec; font-weight:650; }
     .handle { font-size:15px; font-weight:700; letter-spacing:-.025em; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .connection { margin-left:auto; margin-right:0; font-size:12px; font-weight:650; color:#665c80; white-space:nowrap; display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border-radius:999px; background:#eae7f3; }
@@ -317,11 +317,10 @@ export function mountFloatingPanel(
   permissionNotice.setAttribute("aria-live", "polite");
   permissionNotice.hidden = true;
   const permissionNoticePrimary = document.createElement("p");
-  permissionNoticePrimary.textContent =
-    "조교 호출 시 화면 캡처 기능을 이용하려면 Chrome의 추가 권한 승인이 필요합니다.";
+  permissionNoticePrimary.textContent = "Chrome 화면 캡처 추가 권한 안내";
   const permissionNoticeSecondary = document.createElement("p");
   permissionNoticeSecondary.textContent =
-    "권한 승인은 선택 사항이며, 거부하더라도 화면 캡처 외의 모든 기능을 정상적으로 이용할 수 있습니다.";
+    "현재 탭 화면 캡처에 필요한 선택 권한입니다. Chrome 권한 창에서 거부해도 화면 캡처 외 모든 기능을 이용할 수 있습니다.";
   permissionNotice.append(permissionNoticePrimary, permissionNoticeSecondary);
   panel.append(toolbar, frame);
   shadow.append(panel, actions, backdrop, permissionNotice);

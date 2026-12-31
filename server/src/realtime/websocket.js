@@ -46,7 +46,37 @@ export function createRealtimeSockets({
   }
   const studentSockets = new Map();
   const companionSockets = new Map();
+  const companionsByStudent = new Map();
   let closed = false;
+
+  function setCompanionSocket(identity, entry) {
+    const previous = companionSockets.get(identity);
+    if (previous) {
+      const previousSet = companionsByStudent.get(previous.student);
+      previousSet?.delete(identity);
+      if (previousSet?.size === 0) companionsByStudent.delete(previous.student);
+      previous.connection.terminate();
+    }
+    companionSockets.set(identity, entry);
+    let identities = companionsByStudent.get(entry.student);
+    if (!identities) {
+      identities = new Set();
+      companionsByStudent.set(entry.student, identities);
+    }
+    identities.add(identity);
+  }
+
+  function deleteCompanionSocket(identity, expectedConnection = null) {
+    const existing = companionSockets.get(identity);
+    if (!existing) return null;
+    if (expectedConnection && existing.connection !== expectedConnection)
+      return null;
+    companionSockets.delete(identity);
+    const identities = companionsByStudent.get(existing.student);
+    identities?.delete(identity);
+    if (identities?.size === 0) companionsByStudent.delete(existing.student);
+    return existing;
+  }
 
   function sendSerialized(socket, data) {
     if (socket.readyState !== 1) return;
@@ -353,20 +383,26 @@ export function createRealtimeSockets({
           }
         });
         if (student) {
-          const sockets = companion ? companionSockets : studentSockets;
-          const identity = companion ? token : student;
-          sockets.get(identity)?.connection.terminate();
-          sockets.set(identity, {
+          const entry = {
             student,
             companion,
             connection,
             token,
             hostId: request.headers["x-lct-host-id"],
-          });
-          connection.on("close", () => {
-            if (sockets.get(identity)?.connection === connection)
-              sockets.delete(identity);
-          });
+          };
+          if (companion) {
+            setCompanionSocket(token, entry);
+            connection.on("close", () => {
+              deleteCompanionSocket(token, connection);
+            });
+          } else {
+            studentSockets.get(student)?.connection.terminate();
+            studentSockets.set(student, entry);
+            connection.on("close", () => {
+              if (studentSockets.get(student)?.connection === connection)
+                studentSockets.delete(student);
+            });
+          }
           // 구버전 확장도 wake를 처리하며, 신버전만 완화된 주기를 사용한다.
           send(connection, { event: "wake", adaptiveHeartbeat, rpc: true });
         } else {
@@ -418,11 +454,12 @@ export function createRealtimeSockets({
 
   function closeStudent(student) {
     closeEditor(student);
-    for (const [identity, companion] of companionSockets)
-      if (companion.student === student) {
-        companionSockets.delete(identity);
-        companion.connection.terminate();
-      }
+    const identities = companionsByStudent.get(student);
+    if (!identities) return;
+    for (const identity of [...identities]) {
+      const companion = deleteCompanionSocket(identity);
+      companion?.connection.terminate();
+    }
   }
 
   function wake(student) {
@@ -432,10 +469,13 @@ export function createRealtimeSockets({
       if (!validStudentSocket(student, entry)) closeStudent(student);
       else send(entry.connection, { event: "wake" });
     }
-    for (const [identity, companion] of companionSockets) {
-      if (companion.student !== student) continue;
+    const identities = companionsByStudent.get(student);
+    if (!identities) return;
+    for (const identity of [...identities]) {
+      const companion = companionSockets.get(identity);
+      if (!companion) continue;
       if (!validStudentSocket(student, companion)) {
-        companionSockets.delete(identity);
+        deleteCompanionSocket(identity);
         companion.connection.terminate();
         continue;
       }
@@ -447,7 +487,7 @@ export function createRealtimeSockets({
     if (!submissionId || (kind !== "survey" && kind !== "evaluation")) return;
     for (const [identity, entry] of companionSockets) {
       if (!validStudentSocket(entry.student, entry)) {
-        companionSockets.delete(identity);
+        deleteCompanionSocket(identity);
         entry.connection.terminate();
         continue;
       }
@@ -465,7 +505,7 @@ export function createRealtimeSockets({
       if (!validStudentSocket(student, entry)) closeStudent(student);
     for (const [identity, entry] of companionSockets)
       if (!validStudentSocket(entry.student, entry)) {
-        companionSockets.delete(identity);
+        deleteCompanionSocket(identity);
         entry.connection.terminate();
       }
     for (const socket of hub.clients) {

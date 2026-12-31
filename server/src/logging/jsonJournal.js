@@ -12,12 +12,41 @@ export {
 // 대용량 저널 처리는 파일별 순서를 유지한 채 이벤트 루프 밖에서 수행한다.
 const pendingWrites = new Map();
 const idleWorkers = [];
+const idleCleanups = new WeakMap();
 const activeWorkers = new Set();
 const retiringWorkers = new WeakSet();
 const waitingJobs = [];
 const MAX_WAITING_JOBS = 1000;
-const maxWorkers = 2;
+const maxWorkers = 4;
 let workerCount = 0;
+
+function parkIdleWorker(worker) {
+  const onIdleFailure = () => {
+    const index = idleWorkers.indexOf(worker);
+    if (index === -1) return;
+    idleWorkers.splice(index, 1);
+    detachIdleWorker(worker);
+    workerCount = Math.max(0, workerCount - 1);
+    void worker.terminate().catch(() => {});
+    dispatchJobs();
+  };
+  worker.once("error", onIdleFailure);
+  worker.once("exit", onIdleFailure);
+  idleCleanups.set(worker, () => {
+    worker.off("error", onIdleFailure);
+    worker.off("exit", onIdleFailure);
+  });
+  idleWorkers.push(worker);
+  worker.unref();
+}
+
+function detachIdleWorker(worker) {
+  const detach = idleCleanups.get(worker);
+  if (detach) {
+    idleCleanups.delete(worker);
+    detach();
+  }
+}
 
 function dispatchJobs() {
   while (
@@ -26,7 +55,9 @@ function dispatchJobs() {
   ) {
     const job = waitingJobs.shift();
     let worker = idleWorkers.pop();
-    if (!worker) {
+    if (worker) {
+      detachIdleWorker(worker);
+    } else {
       try {
         worker = new Worker(new URL("./journalWorker.js", import.meta.url));
         workerCount++;
@@ -37,6 +68,7 @@ function dispatchJobs() {
     }
     worker.ref();
     activeWorkers.add(worker);
+    let settled = false;
     const cleanup = () => {
       activeWorkers.delete(worker);
       removeResultListener();
@@ -44,14 +76,15 @@ function dispatchJobs() {
       worker.off("exit", onExit);
     };
     const onMessage = (result) => {
+      if (settled) return;
+      settled = true;
       cleanup();
       if (retiringWorkers.has(worker)) {
         retiringWorkers.delete(worker);
         workerCount = Math.max(0, workerCount - 1);
         void worker.terminate().catch(() => {});
       } else {
-        idleWorkers.push(worker);
-        worker.unref();
+        parkIdleWorker(worker);
       }
       if (result.ok) job.resolve();
       else
@@ -63,8 +96,11 @@ function dispatchJobs() {
       dispatchJobs();
     };
     const onError = (error) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      workerCount--;
+      retiringWorkers.delete(worker);
+      workerCount = Math.max(0, workerCount - 1);
       worker.terminate().catch(() => {});
       job.reject(error);
       dispatchJobs();
@@ -89,6 +125,7 @@ function dispatchJobs() {
 export function closeJournalWorkers() {
   while (idleWorkers.length > 0) {
     const worker = idleWorkers.pop();
+    detachIdleWorker(worker);
     workerCount = Math.max(0, workerCount - 1);
     void worker.terminate().catch(() => {});
   }

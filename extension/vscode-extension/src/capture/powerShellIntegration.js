@@ -22,7 +22,13 @@ function isPowerShellTerminal(terminal) {
 const EXECUTION_POLICIES =
   /^(?:Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default)$/i;
 const POLICY_ARGUMENT =
-  /(?:^|\s)-(?:ExecutionPolicy|ep)[:=]?\s+["']?(Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default)["']?(?=\s|$)/i;
+  /(?:^|\s)-(?:ExecutionPolicy|ep)(?:\s+|[:=])["']?(Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default)["']?(?=\s|$)/i;
+
+function policyEntry(environment) {
+  return Object.entries(environment ?? {}).find(
+    ([name]) => name.toLowerCase() === POLICY_VARIABLE.toLowerCase(),
+  );
+}
 
 function launchPolicy(shellArgs) {
   const commandLine = Array.isArray(shellArgs)
@@ -31,6 +37,30 @@ function launchPolicy(shellArgs) {
   return typeof commandLine === "string"
     ? commandLine.match(POLICY_ARGUMENT)?.[1]
     : undefined;
+}
+
+// 명령이나 스크립트 실행용 프로필을 재생성하면 작업이 중복 실행될 수 있다.
+function safeLaunchArguments(shellArgs) {
+  if (shellArgs == null) return true;
+  const args = Array.isArray(shellArgs)
+    ? shellArgs
+    : typeof shellArgs === "string"
+      ? shellArgs.trim().split(/\s+/).filter(Boolean)
+      : null;
+  if (!args) return false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (/^-(?:NoLogo|NoProfile|NoExit)$/i.test(arg)) continue;
+    if (
+      /^-(?:ExecutionPolicy|ep)$/i.test(arg) &&
+      /^Restricted$/i.test(args[index + 1] ?? "")
+    ) {
+      index++;
+      continue;
+    }
+    return false;
+  }
+  return true;
 }
 
 function replacementShellArgs(shellArgs) {
@@ -57,9 +87,27 @@ const runProcess = promisify(execFile);
 // 실제 터미널 PID의 실행 파일로 새 프로세스를 조회해 시작 정책과 그룹 정책을 확인한다.
 async function inspectTerminalPolicy(
   terminal,
-  { run = runProcess, environment = process.env } = {},
+  {
+    run = runProcess,
+    environment = process.env,
+    terminalEnvironment = {},
+    integrationScript,
+    processIdTimeoutMs = 5000,
+  } = {},
 ) {
-  const pid = await terminal.processId;
+  let timer;
+  let pid;
+  try {
+    // 신규 터미널의 PID가 끝내 보고되지 않아 복구가 멈추는 상황을 방지한다.
+    pid = await Promise.race([
+      terminal.processId,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), processIdTimeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   const options = {
     windowsHide: true,
@@ -74,6 +122,7 @@ async function inspectTerminalPolicy(
     "v1.0",
     "powershell.exe",
   );
+  const allowedScript = (integrationScript ?? "").replace(/'/g, "''");
   const { stdout: executableOutput } = await run(
     systemPowerShell,
     [
@@ -81,31 +130,53 @@ async function inspectTerminalPolicy(
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-Process -Id ${pid} -ErrorAction Stop).Path`,
+      [
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
+        `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop;`,
+        "if (!$p.ExecutablePath -or !$p.CommandLine) { throw 'Terminal process unavailable' };",
+        // 명령줄 전체 대신 시작 옵션의 실행 정책만 반환한다.
+        "$parts = @($p.CommandLine -split '(?i)\\s+-(?:command|c|file|f|encodedcommand|enc|ec)(?:\\s|$)', 2);",
+        "$startup = $parts[0];",
+        `$approvedScript = '${allowedScript}';`,
+        // VS Code의 공식 초기화 스크립트 이외의 시작 작업은 자동 재실행하지 않는다.
+        "$customStartup = $parts.Count -gt 1 -and (!$approvedScript -or $parts[1].IndexOf($approvedScript, [StringComparison]::OrdinalIgnoreCase) -lt 0);",
+        `$policy = [regex]::Match($startup, '(?i)(?:^|\\s)-(?:executionpolicy|ep|ex)(?:\\s+|[:=])["'']?([a-z]+)');`,
+        "$launchPolicy = if ($policy.Success) { $policy.Groups[1].Value } else { '' };",
+        "@{ shellPath = $p.ExecutablePath; launchPolicy = $launchPolicy; customStartup = $customStartup } | ConvertTo-Json -Compress",
+      ].join(" "),
     ],
     options,
   );
-  const shellPath = executableOutput.trim();
+  const {
+    shellPath,
+    launchPolicy: actualLaunchPolicy,
+    customStartup,
+  } = JSON.parse(executableOutput);
+  if (typeof shellPath !== "string" || typeof actualLaunchPolicy !== "string")
+    return null;
   if (!win32.isAbsolute(shellPath)) return null;
   if (!isPowerShellExecutable(shellPath)) return { shellPath };
+  if (customStartup !== false) return null;
 
   const creationOptions = terminal.creationOptions ?? {};
   const probeEnvironment = { ...environment };
-  const configuredPolicy = Object.entries(creationOptions.env ?? {}).find(
-    ([name]) => name.toLowerCase() === POLICY_VARIABLE.toLowerCase(),
-  );
+  const configuredPolicy =
+    policyEntry(creationOptions.env) ?? policyEntry(terminalEnvironment);
   if (configuredPolicy) {
     for (const key of Object.keys(probeEnvironment)) {
       if (key.toLowerCase() === POLICY_VARIABLE.toLowerCase())
         delete probeEnvironment[key];
     }
-    if (typeof configuredPolicy[1] === "string")
+    if (typeof configuredPolicy[1] === "string") {
+      if (!EXECUTION_POLICIES.test(configuredPolicy[1])) return null;
       probeEnvironment[POLICY_VARIABLE] = configuredPolicy[1];
+    }
   }
-  const explicitPolicy = launchPolicy(creationOptions.shellArgs);
+  const explicitPolicy =
+    actualLaunchPolicy || launchPolicy(creationOptions.shellArgs);
+  if (explicitPolicy && !EXECUTION_POLICIES.test(explicitPolicy)) return null;
   const args = ["-NoLogo", "-NoProfile", "-NonInteractive"];
-  if (explicitPolicy && EXECUTION_POLICIES.test(explicitPolicy))
-    args.push("-ExecutionPolicy", explicitPolicy);
+  if (explicitPolicy) args.push("-ExecutionPolicy", explicitPolicy);
   args.push(
     "-Command",
     "Get-ExecutionPolicy; Get-ExecutionPolicy -Scope MachinePolicy; Get-ExecutionPolicy -Scope UserPolicy",
@@ -150,25 +221,6 @@ function replacementOptions(terminal, shellPath) {
   };
 }
 
-// 기존 셸은 환경 변수 컬렉션만으로 변경할 수 없으므로 공식 스크립트를 직접 로드할 수 있게 한다.
-function recoveryCommand(scriptPath) {
-  const script = "'" + scriptPath.replace(/'/g, "''") + "'";
-  return [
-    "if ($env:TERM_PROGRAM -eq 'vscode') {",
-    "if ((Get-ExecutionPolicy) -in @('Restricted', 'AllSigned')) {",
-    "if ((Get-ExecutionPolicy -Scope MachinePolicy) -ne 'Undefined' -or (Get-ExecutionPolicy -Scope UserPolicy) -ne 'Undefined') {",
-    "Write-Warning 'PowerShell group policy prevents shell integration.'",
-    "} else {",
-    "$__lctPreviousPolicy = Get-ExecutionPolicy -Scope Process;",
-    "try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force -ErrorAction Stop;",
-    "if ((Get-ExecutionPolicy) -eq 'RemoteSigned') { . " + script + " }",
-    "} finally { Set-ExecutionPolicy -Scope Process -ExecutionPolicy $__lctPreviousPolicy -Force; Remove-Variable __lctPreviousPolicy -ErrorAction SilentlyContinue }",
-    "}",
-    "} else { . " + script + " }",
-    "}",
-  ].join(" ");
-}
-
 function installedIntegrationScript(appRoot) {
   if (typeof appRoot !== "string" || !appRoot) return null;
   // PATH나 실습 폴더의 스크립트 대신 현재 실행 중인 VS Code의 설치 파일만 사용한다.
@@ -211,39 +263,46 @@ function createPowerShellIntegration({
   collection,
   logger = () => {},
   platform = process.platform,
-  checkDelayMs = 2500,
+  checkDelayMs = 0,
   existingCheckDelayMs,
-  busyRetryDelayMs,
-  maxBusyRetries = 10,
-  verifyDelayMs,
+  inspectionRetryDelayMs = 750,
+  maxInspectionRetries = 2,
   canRecover = () => true,
   findIntegrationScript = installedIntegrationScript,
   isTerminalIdle = null,
-  inspectPolicy = process.platform === "win32" ? inspectTerminalPolicy : null,
+  inspectPolicy = process.platform === "win32"
+    ? (terminal) => {
+        const config = vscode.workspace.getConfiguration("terminal.integrated");
+        // 생성 옵션에 없는 프로필별 정책을 정확히 특정할 수 없으면 자동 변경하지 않는다.
+        const profiles = config.get("profiles.windows", {});
+        if (
+          !policyEntry(terminal.creationOptions?.env) &&
+          Object.values(profiles ?? {}).some((profile) => policyEntry(profile?.env))
+        )
+          return null;
+        return inspectTerminalPolicy(terminal, {
+          terminalEnvironment: config.get("env.windows", {}),
+          integrationScript: findIntegrationScript(vscode.env?.appRoot),
+        });
+      }
+    : null,
   replacementVerifyDelayMs = 10000,
 }) {
   let enabled = false;
-  let unavailableReported = false;
   let disabledReported = false;
-  let recoveryPrompted = false;
   let generation = 0;
   let checkedTerminals = new WeakSet();
-  let autoRecoveredTerminals = new WeakSet();
-  let awaitingRecoveryTerminals = new WeakSet();
-  let busyRetryCounts = new WeakMap();
-  let existingTerminals = new WeakSet();
   let inspectedTerminals = new WeakSet();
+  let inspectionRetryCounts = new WeakMap();
   let inspectingTerminals = new WeakSet();
   let reportedInspections = new WeakSet();
   let terminalsWithObservedCwd = new WeakSet();
+  const terminalsWithExecution = new WeakSet();
   const pendingReplacements = new Map();
   const pendingChecks = new Map();
-  const isSupported = platform === "win32" && Boolean(collection);
+  const isSupported = platform === "win32";
   const resolvedExistingDelay =
-    existingCheckDelayMs ?? Math.min(checkDelayMs, 1200);
-  const resolvedBusyRetryDelay =
-    busyRetryDelayMs ?? Math.max(checkDelayMs, 3000);
-  const resolvedVerifyDelay = verifyDelayMs ?? Math.max(checkDelayMs, 3000);
+    existingCheckDelayMs ?? 1200;
 
   function report(event, error) {
     logger("warn", event, error);
@@ -262,80 +321,6 @@ function createPowerShellIntegration({
     );
   }
 
-  function isRecoveryCandidate(terminal) {
-    return Boolean(
-      enabled &&
-      vscode.workspace.isTrusted &&
-      canRecover() &&
-      !vscode.env?.remoteName &&
-      terminal &&
-      !terminal.creationOptions?.pty &&
-      isPowerShellTerminal(terminal) &&
-      !integrationReady(terminal) &&
-      (vscode.window.terminals ?? []).includes(terminal),
-    );
-  }
-
-  async function copyRecoveryCommand(terminal = vscode.window.activeTerminal) {
-    if (!isRecoveryCandidate(terminal)) {
-      vscode.window.showInformationMessage?.(
-        "LCT: 연동된 실습 창에서 셸 통합이 되지 않은 PowerShell 터미널을 선택하세요.",
-      );
-      return false;
-    }
-    const script = findIntegrationScript(vscode.env?.appRoot);
-    if (!script || !vscode.env?.clipboard?.writeText) {
-      vscode.window.showWarningMessage?.(
-        "LCT: 현재 VS Code의 셸 통합 스크립트를 찾을 수 없습니다. 작업을 마친 뒤 Terminal: Relaunch Active Terminal을 실행하세요.",
-      );
-      return false;
-    }
-    const currentGeneration = generation;
-    try {
-      await vscode.env.clipboard.writeText(recoveryCommand(script));
-      if (currentGeneration !== generation || !isRecoveryCandidate(terminal))
-        return false;
-      // 실행 중인 프로그램에 명령을 주입하지 않고 학생이 프롬프트에서 직접 실행한다.
-      terminal.show?.();
-      vscode.window.showInformationMessage?.(
-        "LCT: 복구 명령을 복사했습니다. PowerShell 프롬프트에서 붙여넣고 실행하세요. 현재 프로세스 정책만 일시 변경한 후 복원합니다.",
-      );
-      return true;
-    } catch (error) {
-      report("powershell_recovery_copy_failed", error);
-      return false;
-    }
-  }
-
-  function offerRecovery(terminal) {
-    if (
-      recoveryPrompted ||
-      !isRecoveryCandidate(terminal) ||
-      typeof vscode.window.showInformationMessage !== "function"
-    )
-      return;
-    recoveryPrompted = true;
-    const currentGeneration = generation;
-    const action = "복구 명령 복사";
-    // 자동 복구가 불가하거나 그룹 정책 등으로 실패한 경우 수동 복구 경로를 안내한다.
-    void Promise.resolve(
-      vscode.window.showInformationMessage(
-        "LCT: PowerShell 셸 통합이 활성화되지 않았습니다. 기존 터미널을 종료하지 않고 복구할 수 있습니다.",
-        action,
-      ),
-    ).then(
-      (choice) => {
-        if (
-          choice === action &&
-          currentGeneration === generation &&
-          isRecoveryCandidate(terminal)
-        )
-          return copyRecoveryCommand(terminal);
-      },
-      (error) => report("powershell_recovery_copy_failed", error),
-    );
-  }
-
   function markUnavailable(terminal) {
     if (
       !enabled ||
@@ -345,7 +330,6 @@ function createPowerShellIntegration({
       return;
     checkedTerminals.add(terminal);
     report("powershell_shell_integration_unavailable");
-    offerRecovery(terminal);
   }
 
   function canReplace(terminal, currentGeneration) {
@@ -359,65 +343,129 @@ function createPowerShellIntegration({
       !terminal.creationOptions?.hideFromUser &&
       !terminal.creationOptions?.isFeatureTerminal &&
       !terminal.creationOptions?.isTask &&
+      !terminal.exitStatus &&
       !integrationReady(terminal) &&
       (vscode.window.terminals ?? []).includes(terminal)
     );
   }
 
-  function finishReplacement(replacement, { timedOut = false } = {}) {
-    const pending = pendingReplacements.get(replacement);
-    if (!pending) return;
-    if (!timedOut && !integrationReady(replacement)) return;
+  function replacementUnused(terminal) {
+    // 자식 프로세스가 없어도 입력 중인 명령, PowerShell 내장 명령, 세션 상태는 남아 있을 수 있다.
+    return (
+      terminal.state?.isInteractedWith === false &&
+      !terminalsWithExecution.has(terminal)
+    );
+  }
+
+  async function confirmReplacementIdle(terminal) {
+    if (!replacementUnused(terminal) || typeof isTerminalIdle !== "function")
+      return false;
+    try {
+      return (await isTerminalIdle(terminal)) === true && replacementUnused(terminal);
+    } catch {
+      return false;
+    }
+  }
+
+  function discardReplacement(replacement, pending, { timedOut = false } = {}) {
+    if (pendingReplacements.get(replacement) !== pending) return;
     pendingReplacements.delete(replacement);
     cancelCheck(replacement);
     checkedTerminals.add(replacement);
+    // 새 터미널에서 학생이 작업을 시작했다면 새 터미널도 보존한다.
+    if (!integrationReady(replacement)) {
+      void confirmReplacementIdle(replacement).then((idle) => {
+        if (
+          !idle ||
+          !replacementUnused(replacement) ||
+          integrationReady(replacement) ||
+          !(vscode.window.terminals ?? []).includes(replacement)
+        )
+          return;
+        try {
+          const wasActive = vscode.window.activeTerminal === replacement;
+          replacement.dispose?.();
+          if (
+            wasActive &&
+            (vscode.window.terminals ?? []).includes(pending.original)
+          )
+            pending.original.show?.(true);
+        } catch (error) {
+          report("powershell_terminal_recreation_failed", error);
+        }
+      });
+    }
+    if (timedOut && pending.generation === generation) {
+      report("powershell_terminal_recreation_unverified");
+      markUnavailable(pending.original);
+    }
+  }
+
+  function finishReplacement(replacement, { timedOut = false } = {}) {
+    const pending = pendingReplacements.get(replacement);
+    if (!pending) return;
     if (
-      integrationReady(replacement) &&
-      canReplace(pending.original, pending.generation)
+      timedOut ||
+      Date.now() >= pending.deadline ||
+      !canReplace(pending.original, pending.generation) ||
+      !(vscode.window.terminals ?? []).includes(replacement)
     ) {
-      try {
-        const wasActive =
-          vscode.window.activeTerminal === pending.original ||
-          (pending.wasActive && !vscode.window.activeTerminal);
-        pending.original.dispose();
-        if (wasActive) replacement.show?.(true);
-        logger("info", "powershell_terminal_recreated");
-      } catch (error) {
-        report("powershell_terminal_recreation_failed", error);
-      }
+      discardReplacement(replacement, pending, {
+        timedOut: timedOut || Date.now() >= pending.deadline,
+      });
       return;
     }
-    // 새 터미널의 통합이 실패했거나 연결이 해제되면 원본은 보존한다.
+    if (!integrationReady(replacement)) return;
+
+    // 새 셸 통합이 확인되면 원본의 입력 여부나 실행 중인 작업과 관계없이 종료한다.
+    pendingReplacements.delete(replacement);
+    cancelCheck(replacement);
+    checkedTerminals.add(replacement);
     try {
-      if (!replacement.state?.isInteractedWith) replacement.dispose?.();
+      const wasActive =
+        vscode.window.activeTerminal === pending.original ||
+        (pending.wasActive && !vscode.window.activeTerminal);
+      pending.original.dispose();
+      if (wasActive) replacement.show?.(true);
+      logger("info", "powershell_terminal_recreated");
     } catch (error) {
       report("powershell_terminal_recreation_failed", error);
     }
-    if (timedOut && pending.generation === generation)
-      report("powershell_terminal_recreation_unverified");
   }
 
   function verifyReplacement(replacement) {
     const pending = pendingReplacements.get(replacement);
     if (!pending) return;
     const remaining = pending.deadline - Date.now();
-    if (integrationReady(replacement) || remaining <= 0) {
-      finishReplacement(replacement, { timedOut: remaining <= 0 });
+    if (remaining <= 0) {
+      finishReplacement(replacement, { timedOut: true });
       return;
     }
+    if (integrationReady(replacement)) finishReplacement(replacement);
+    if (!pendingReplacements.has(replacement)) return;
     cancelCheck(replacement);
     // CWD 보고가 통합 활성화 이벤트보다 늦어도 새 터미널을 다시 검사한다.
     const timer = setTimeout(
       () => verifyReplacement(replacement),
-      Math.min(250, remaining),
+      Math.min(100, remaining),
     );
     timer.unref?.();
     pendingChecks.set(replacement, timer);
   }
 
-  async function tryReplaceExisting(terminal, currentGeneration) {
+  function retryPolicyInspection(terminal, currentGeneration) {
+    if (!canReplace(terminal, currentGeneration)) return true;
+    const retries = (inspectionRetryCounts.get(terminal) ?? 0) + 1;
+    inspectionRetryCounts.set(terminal, retries);
+    if (retries > maxInspectionRetries) return false;
+    // 생성 직후 PID 또는 프로세스 정보가 준비되지 않은 경우 다시 확인한다.
+    inspectedTerminals.delete(terminal);
+    scheduleCheck(terminal, inspectionRetryDelayMs);
+    return true;
+  }
+
+  async function tryReplaceTerminal(terminal, currentGeneration) {
     if (
-      !existingTerminals.has(terminal) ||
       inspectedTerminals.has(terminal) ||
       typeof inspectPolicy !== "function" ||
       typeof vscode.window.createTerminal !== "function" ||
@@ -440,8 +488,8 @@ function createPowerShellIntegration({
     try {
       policy = await inspectPolicy(terminal);
     } catch (error) {
-      if (currentGeneration === generation)
-        report("powershell_policy_inspection_failed", error);
+      if (retryPolicyInspection(terminal, currentGeneration)) return true;
+      report("powershell_policy_inspection_failed", error);
       return false;
     } finally {
       currentInspections.delete(terminal);
@@ -450,9 +498,11 @@ function createPowerShellIntegration({
     if (policy?.shellPath && !isPowerShellExecutable(policy.shellPath))
       return true;
     if (!policy || !isPowerShellExecutable(policy.shellPath)) {
+      if (retryPolicyInspection(terminal, currentGeneration)) return true;
       report("powershell_policy_inspection_failed");
       return false;
     }
+    inspectionRetryCounts.delete(terminal);
 
     if (policy.groupPolicy !== "Undefined") {
       // 조직에서 강제한 정책은 프로세스 범위에서도 우회하지 않는다.
@@ -461,33 +511,12 @@ function createPowerShellIntegration({
       return true;
     }
 
-    // 별도 프로세스의 정책은 기존 세션의 실제 Process 정책과 다를 수 있다.
-    // RemoteSigned로 조회되더라도 실제 셸 통합이 불완전하면 복구 대상으로 본다.
-    if (!["Restricted", "RemoteSigned"].includes(policy.effectivePolicy))
+    // 별도 프로세스 조회는 시작 정책의 추정치이다. 명확한 Restricted 후보만 재생성한다.
+    if (
+      policy.effectivePolicy !== "Restricted" ||
+      !safeLaunchArguments(terminal.creationOptions?.shellArgs)
+    )
       return false;
-
-    if (typeof isTerminalIdle === "function") {
-      let idle = false;
-      currentInspections.add(terminal);
-      try {
-        idle = Boolean(await isTerminalIdle(terminal));
-      } catch {
-        idle = false;
-      } finally {
-        currentInspections.delete(terminal);
-      }
-      if (!canReplace(terminal, currentGeneration)) return true;
-      if (!idle) {
-        const retries = (busyRetryCounts.get(terminal) ?? 0) + 1;
-        busyRetryCounts.set(terminal, retries);
-        if (retries === 1) logger("info", "powershell_existing_terminal_busy");
-        if (retries <= maxBusyRetries) {
-          inspectedTerminals.delete(terminal);
-          scheduleCheck(terminal, resolvedBusyRetryDelay);
-        } else markUnavailable(terminal);
-        return true;
-      }
-    }
 
     logger("info", "powershell_existing_terminal_recovery_started", undefined, {
       probedPolicy: policy.effectivePolicy,
@@ -509,10 +538,13 @@ function createPowerShellIntegration({
         deadline: Date.now() + replacementVerifyDelayMs,
       });
       verifyReplacement(replacement);
+      // 선택된 원본을 계속 입력하기 전에 새 셸을 보여주되, 검증 전에는 원본을 삭제하지 않는다.
+      if (wasActive && canReplace(terminal, currentGeneration))
+        replacement.show?.(true);
       return true;
     } catch (error) {
-      checkedTerminals.add(terminal);
       report("powershell_terminal_recreation_failed", error);
+      markUnavailable(terminal);
       return true;
     }
   }
@@ -526,75 +558,12 @@ function createPowerShellIntegration({
     )
       return;
 
-    if (await tryReplaceExisting(terminal, currentGeneration)) return;
-    if (currentGeneration !== generation || !isRecoveryCandidate(terminal))
+    if (await tryReplaceTerminal(terminal, currentGeneration)) return;
+    if (!canReplace(terminal, currentGeneration) || !isPowerShellTerminal(terminal))
       return;
 
-    const script = findIntegrationScript(vscode.env?.appRoot);
-    const canAttemptAutoRecovery =
-      typeof isTerminalIdle === "function" &&
-      !terminal.shellIntegration &&
-      Boolean(script) &&
-      typeof terminal.sendText === "function" &&
-      !autoRecoveredTerminals.has(terminal) &&
-      isRecoveryCandidate(terminal);
-
-    if (!canAttemptAutoRecovery) {
-      markUnavailable(terminal);
-      return;
-    }
-
-    let idle = false;
-    try {
-      idle = Boolean(await isTerminalIdle(terminal));
-    } catch {
-      idle = false;
-    }
-    if (
-      currentGeneration !== generation ||
-      !enabled ||
-      integrationReady(terminal) ||
-      !(vscode.window.terminals ?? []).includes(terminal)
-    )
-      return;
-
-    if (!idle) {
-      const retries = (busyRetryCounts.get(terminal) ?? 0) + 1;
-      busyRetryCounts.set(terminal, retries);
-      if (retries <= maxBusyRetries) {
-        scheduleCheck(terminal, resolvedBusyRetryDelay);
-        return;
-      }
-      markUnavailable(terminal);
-      return;
-    }
-
-    if (!isRecoveryCandidate(terminal) || autoRecoveredTerminals.has(terminal))
-      return;
-
-    autoRecoveredTerminals.add(terminal);
-    awaitingRecoveryTerminals.add(terminal);
-    try {
-      // 유휴 상태의 기존 PowerShell 프롬프트에 프로세스 범위 복구 명령을 실행해 터미널 재생성 없이 셸 통합을 활성화한다.
-      terminal.sendText(recoveryCommand(script), true);
-      logger("info", "powershell_shell_integration_auto_recovery_sent");
-    } catch (error) {
-      awaitingRecoveryTerminals.delete(terminal);
-      report("powershell_auto_recovery_failed", error);
-      markUnavailable(terminal);
-      return;
-    }
-
-    if (integrationReady(terminal)) return;
-
-    const verifyTimer = setTimeout(() => {
-      pendingChecks.delete(terminal);
-      if (currentGeneration !== generation) return;
-      awaitingRecoveryTerminals.delete(terminal);
-      markUnavailable(terminal);
-    }, resolvedVerifyDelay);
-    verifyTimer.unref?.();
-    pendingChecks.set(terminal, verifyTimer);
+    // 자동 복구 실패는 로그로만 기록한다.
+    markUnavailable(terminal);
   }
 
   function scheduleCheck(terminal, delayMs) {
@@ -609,12 +578,14 @@ function createPowerShellIntegration({
   }
 
   function checkTerminal(terminal, { existing = false } = {}) {
-    if (enabled && existing) existingTerminals.add(terminal);
     if (
       !enabled ||
       pendingReplacements.has(terminal) ||
-      (!isPowerShellTerminal(terminal) &&
-        !(existing && typeof inspectPolicy === "function")) ||
+      [...pendingReplacements.values()].some(
+        ({ original }) => original === terminal,
+      ) ||
+      (terminal.creationOptions?.shellPath && !isPowerShellTerminal(terminal)) ||
+      (!isPowerShellTerminal(terminal) && typeof inspectPolicy !== "function") ||
       terminal.creationOptions?.pty ||
       terminal.creationOptions?.hideFromUser ||
       terminal.creationOptions?.isFeatureTerminal ||
@@ -626,11 +597,8 @@ function createPowerShellIntegration({
     )
       return;
 
-    // 새 터미널은 자동 셸 통합 초기화를 기다리고 기존 터미널만 재생성을 검토한다.
-    scheduleCheck(
-      terminal,
-      existingTerminals.has(terminal) ? resolvedExistingDelay : checkDelayMs,
-    );
+    // 새 셸은 즉시 조회하고 비동기 검증 중 정상 통합이 확인되면 재생성하지 않는다.
+    scheduleCheck(terminal, existing ? resolvedExistingDelay : checkDelayMs);
   }
 
   function shellIntegrationChanged(terminal) {
@@ -638,15 +606,18 @@ function createPowerShellIntegration({
       finishReplacement(terminal);
       return;
     }
-    if (!enabled || !isPowerShellTerminal(terminal)) return;
+    if (!enabled) return;
     if (!terminal.shellIntegration) terminalsWithObservedCwd.delete(terminal);
     if (integrationReady(terminal)) {
+      for (const [replacement, pending] of pendingReplacements) {
+        if (pending.original === terminal)
+          discardReplacement(replacement, pending);
+      }
       cancelCheck(terminal);
-      busyRetryCounts.delete(terminal);
       inspectedTerminals.delete(terminal);
+      inspectionRetryCounts.delete(terminal);
       const wasUnavailable = checkedTerminals.delete(terminal);
-      const wasAwaiting = awaitingRecoveryTerminals.delete(terminal);
-      if (wasUnavailable || wasAwaiting)
+      if (wasUnavailable)
         logger("info", "powershell_shell_integration_recovered");
     } else {
       checkTerminal(terminal);
@@ -654,8 +625,10 @@ function createPowerShellIntegration({
   }
 
   function shellExecutionStarted(event) {
-    if (!enabled || !event?.terminal) return;
+    if (!event?.terminal) return;
     const terminal = event.terminal;
+    terminalsWithExecution.add(terminal);
+    if (!enabled) return;
     const cwd =
       event.execution?.cwd ??
       event.shellIntegration?.cwd ??
@@ -666,31 +639,21 @@ function createPowerShellIntegration({
     shellIntegrationChanged(terminal);
   }
 
-  function removePolicy() {
+  function stopChecks() {
     enabled = false;
     generation++;
-    recoveryPrompted = false;
-    for (const replacement of pendingReplacements.keys())
-      finishReplacement(replacement, { timedOut: true });
+    for (const [replacement, pending] of pendingReplacements)
+      discardReplacement(replacement, pending);
     for (const terminal of pendingChecks.keys()) cancelCheck(terminal);
     checkedTerminals = new WeakSet();
-    autoRecoveredTerminals = new WeakSet();
-    awaitingRecoveryTerminals = new WeakSet();
-    busyRetryCounts = new WeakMap();
-    existingTerminals = new WeakSet();
     inspectedTerminals = new WeakSet();
+    inspectionRetryCounts = new WeakMap();
     inspectingTerminals = new WeakSet();
     reportedInspections = new WeakSet();
     terminalsWithObservedCwd = new WeakSet();
-    if (!isSupported) return;
-    try {
-      collection.delete(POLICY_VARIABLE);
-    } catch (error) {
-      report("powershell_environment_cleanup_failed", error);
-    }
   }
 
-  if (isSupported) {
+  if (isSupported && collection) {
     try {
       // 재시작 시 이전 동의 상태에 의한 정책 적용을 방지한다.
       collection.persistent = false;
@@ -703,44 +666,35 @@ function createPowerShellIntegration({
   function sync(allowed) {
     if (platform !== "win32") return;
     if (!allowed || !vscode.workspace.isTrusted || vscode.env?.remoteName) {
-      if (enabled) removePolicy();
+      if (enabled) stopChecks();
       disabledReported = false;
-      unavailableReported = false;
       return;
     }
-    if (!isSupported) {
-      if (!unavailableReported)
-        report("powershell_environment_api_unavailable");
-      unavailableReported = true;
-      return;
-    }
-
     try {
       const shellIntegrationEnabled = vscode.workspace
         .getConfiguration("terminal.integrated")
         .get("shellIntegration.enabled", true);
       if (shellIntegrationEnabled === false) {
-        if (enabled) removePolicy();
+        if (enabled) stopChecks();
         if (!disabledReported) report("powershell_shell_integration_disabled");
         disabledReported = true;
         return;
       }
       disabledReported = false;
-      if (enabled) return;
+      if (enabled) {
+        // 이벤트와 연결 상태 갱신의 순서가 바뀌어도 미확인 터미널을 놓치지 않는다.
+        for (const terminal of vscode.window.terminals ?? [])
+          checkTerminal(terminal);
+        return;
+      }
 
-      // 프로세스 범위에서만 적용하며 사용자·컴퓨터·그룹 정책은 수정하지 않는다.
-      collection.replace(POLICY_VARIABLE, "RemoteSigned", {
-        applyAtProcessCreation: true,
-        applyAtShellIntegration: false,
-      });
       enabled = true;
-      for (const terminal of vscode.window.terminals ?? [])
+      for (const terminal of vscode.window.terminals ?? []) {
         checkTerminal(terminal, { existing: true });
+      }
     } catch (error) {
-      removePolicy();
-      if (!unavailableReported)
-        report("powershell_environment_registration_failed", error);
-      unavailableReported = true;
+      stopChecks();
+      report("powershell_shell_integration_check_failed", error);
     }
   }
 
@@ -753,9 +707,12 @@ function createPowerShellIntegration({
       cancelCheck(terminal);
       // 수강생이 먼저 닫은 터미널의 예약된 재생성도 정리한다.
       pendingReplacements.delete(terminal);
+      for (const [replacement, pending] of pendingReplacements) {
+        if (pending.original === terminal)
+          discardReplacement(replacement, pending);
+      }
     },
-    copyRecoveryCommand,
-    dispose: removePolicy,
+    dispose: stopChecks,
   };
 }
 
@@ -764,7 +721,6 @@ module.exports = {
   isPowerShellTerminal,
   inspectTerminalPolicy,
   replacementOptions,
-  recoveryCommand,
   installedIntegrationScript,
   createPowerShellIntegration,
 };

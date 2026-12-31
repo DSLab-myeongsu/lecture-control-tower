@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { handleSurvey } from "../../src/survey/app.js";
 import { summarizeParticipation } from "../../src/survey/summary.js";
+import { EventEmitter } from "node:events";
 import { COURSES, evaluationQuestions } from "../../src/survey/questions.js";
+import { createSurveyWorkerPool } from "../../src/http/survey.js";
 
 function fixture(context) {
   const directory = mkdtempSync(join(tmpdir(), "lct-survey-node-"));
@@ -486,4 +488,51 @@ test("participation counts matched distinct seat IDs, not submissions or overlap
     rate: null,
     unmatched: null,
   });
+});
+
+test("survey worker pool evicts idle workers on unexpected error or exit without crashing", async () => {
+  const created = [];
+  const createWorker = () => {
+    const worker = new EventEmitter();
+    worker.terminated = false;
+    worker.refCount = 0;
+    worker.ref = () => {
+      worker.refCount++;
+    };
+    worker.unref = () => {
+      worker.refCount--;
+    };
+    worker.terminate = async () => {
+      worker.terminated = true;
+    };
+    worker.postMessage = (packet) => {
+      queueMicrotask(() => {
+        worker.emit("message", { type: "lct:worker-result", result: { ok: true, result: { echoed: packet.id } } });
+      });
+    };
+    created.push(worker);
+    return worker;
+  };
+  const pool = createSurveyWorkerPool({ createWorker });
+  try {
+    assert.deepEqual(await pool.run({ id: 1 }), { echoed: 1 });
+    assert.equal(created.length, 1);
+
+    // Idle worker emits an unexpected error: must not throw unhandled error and must be evicted
+    created[0].emit("error", new Error("idle worker crash"));
+    assert.equal(created[0].terminated, true);
+
+    assert.deepEqual(await pool.run({ id: 2 }), { echoed: 2 });
+    assert.equal(created.length, 2);
+
+    // Idle worker exits unexpectedly: must be evicted before next acquire
+    created[1].emit("exit", 1);
+    assert.equal(created[1].terminated, true);
+
+    assert.deepEqual(await pool.run({ id: 3 }), { echoed: 3 });
+    assert.equal(created.length, 3);
+  } finally {
+    pool.close();
+  }
+  assert.equal(created[2].terminated, true);
 });

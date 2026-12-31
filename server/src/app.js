@@ -165,8 +165,8 @@ export function createLectureServer({
   dashboardDistDirectory,
   dashboardDevelopmentUrl = null,
   stunUrls = ["stun:stun.l.google.com:19302"],
-  maxConcurrentUploads = 4,
-  maxConcurrentCommits = 2,
+  maxConcurrentUploads = 16,
+  maxConcurrentCommits = 4,
   maxConcurrentAnalyses = 2,
   allowExternalHttp = false,
   localCallArchive = false,
@@ -480,17 +480,83 @@ export function createLectureServer({
 
   let transport;
   let routeAction;
-  function broadcastStudents() {
+  const STUDENTS_BROADCAST_COALESCE_MS = 50;
+  let lastStudentsBroadcastAt = 0;
+  let studentsBroadcastTimer = null;
+  function flushStudentsBroadcast() {
+    studentsBroadcastTimer = null;
+    if (shuttingDown) return;
+    lastStudentsBroadcastAt = Date.now();
     transport?.emitStudents();
     realtimeSockets?.emitInstructorSignals();
   }
-
-  function broadcastHelpRequests() {
-    transport?.emit("help-requests", helpRequests.snapshot());
+  function broadcastStudents() {
+    if (shuttingDown) return;
+    const elapsed = Date.now() - lastStudentsBroadcastAt;
+    if (!studentsBroadcastTimer && elapsed >= STUDENTS_BROADCAST_COALESCE_MS) {
+      flushStudentsBroadcast();
+      return;
+    }
+    if (!studentsBroadcastTimer) {
+      studentsBroadcastTimer = setTimeout(
+        flushStudentsBroadcast,
+        Math.max(1, STUDENTS_BROADCAST_COALESCE_MS - elapsed),
+      );
+      studentsBroadcastTimer.unref?.();
+    }
   }
 
-  function broadcastActivityLogs() {
+  const HELP_BROADCAST_COALESCE_MS = 50;
+  let lastHelpBroadcastAt = 0;
+  let helpBroadcastTimer = null;
+  function flushHelpRequestsBroadcast() {
+    helpBroadcastTimer = null;
+    if (shuttingDown) return;
+    lastHelpBroadcastAt = Date.now();
+    transport?.emit("help-requests", helpRequests.snapshot());
+  }
+  function broadcastHelpRequests() {
+    if (shuttingDown) return;
+    const elapsed = Date.now() - lastHelpBroadcastAt;
+    if (!helpBroadcastTimer && elapsed >= HELP_BROADCAST_COALESCE_MS) {
+      flushHelpRequestsBroadcast();
+      return;
+    }
+    if (!helpBroadcastTimer) {
+      helpBroadcastTimer = setTimeout(
+        flushHelpRequestsBroadcast,
+        Math.max(1, HELP_BROADCAST_COALESCE_MS - elapsed),
+      );
+      helpBroadcastTimer.unref?.();
+    }
+  }
+
+  const ACTIVITY_LOGS_BROADCAST_COALESCE_MS = 100;
+  let lastActivityLogsBroadcastAt = 0;
+  let activityLogsBroadcastTimer = null;
+  function flushActivityLogsBroadcast() {
+    activityLogsBroadcastTimer = null;
+    if (shuttingDown) return;
+    lastActivityLogsBroadcastAt = Date.now();
     transport?.emit("activity-logs-changed", {});
+  }
+  function broadcastActivityLogs() {
+    if (shuttingDown) return;
+    const elapsed = Date.now() - lastActivityLogsBroadcastAt;
+    if (
+      !activityLogsBroadcastTimer &&
+      elapsed >= ACTIVITY_LOGS_BROADCAST_COALESCE_MS
+    ) {
+      flushActivityLogsBroadcast();
+      return;
+    }
+    if (!activityLogsBroadcastTimer) {
+      activityLogsBroadcastTimer = setTimeout(
+        flushActivityLogsBroadcast,
+        Math.max(1, ACTIVITY_LOGS_BROADCAST_COALESCE_MS - elapsed),
+      );
+      activityLogsBroadcastTimer.unref?.();
+    }
   }
 
   const flushHelpLinks = () =>
@@ -677,6 +743,20 @@ export function createLectureServer({
     onEvent: (event, payload, legacyPayload, serializedData) =>
       realtimeSockets?.emit(event, payload, legacyPayload, serializedData),
     hasLegacyListeners: () => realtimeSockets?.hasLegacyDashboards() ?? false,
+    beforeSnapshot: () => {
+      if (studentsBroadcastTimer) {
+        clearTimeout(studentsBroadcastTimer);
+        flushStudentsBroadcast();
+      }
+      if (helpBroadcastTimer) {
+        clearTimeout(helpBroadcastTimer);
+        flushHelpRequestsBroadcast();
+      }
+      if (activityLogsBroadcastTimer) {
+        clearTimeout(activityLogsBroadcastTimer);
+        flushActivityLogsBroadcast();
+      }
+    },
   });
   let reports;
   realtimeSockets = createRealtimeSockets({
@@ -1062,6 +1142,12 @@ export function createLectureServer({
   server.closeEventStreams = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearTimeout(studentsBroadcastTimer);
+    studentsBroadcastTimer = null;
+    clearTimeout(helpBroadcastTimer);
+    helpBroadcastTimer = null;
+    clearTimeout(activityLogsBroadcastTimer);
+    activityLogsBroadcastTimer = null;
     clearInterval(cleanupTimer);
     shutdownStep("reports", () => reports.close());
     shutdownStep("handouts", () => handouts.close?.());
@@ -1120,6 +1206,15 @@ export function createLectureServer({
         delete student.screenShare;
         studentsChanged = true;
         transport.emit("screen:ended", { seatId: student.seatId });
+      } else if (
+        student.screenShare?.frame &&
+        now -
+          (student.screenShare.frameUpdatedAt ??
+            student.screenShare.updatedAt ??
+            0) >
+          15000
+      ) {
+        student.screenShare.frame = null;
       }
     }
     if (studentsChanged) broadcastStudents();

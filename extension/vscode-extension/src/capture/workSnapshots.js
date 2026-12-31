@@ -1668,7 +1668,10 @@ function createWorkSnapshots({
     }
   });
   function failedExecution(trigger, event) {
-    if (Number.isInteger(event.exitCode) && event.exitCode !== 0)
+    if (
+      (trigger === "terminal_error" && event.target?.executionId) ||
+      (Number.isInteger(event.exitCode) && event.exitCode !== 0)
+    )
       capture(
         trigger,
         null,

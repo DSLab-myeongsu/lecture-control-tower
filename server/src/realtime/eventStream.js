@@ -6,6 +6,7 @@ export function createEventStream({
   helpRequests,
   onEvent = () => {},
   hasLegacyListeners = () => true,
+  beforeSnapshot = () => {},
 }) {
   // WebSocket 변경 알림을 위한 제한된 HTTP 복구 커서.
   let revision = 0;
@@ -56,6 +57,7 @@ export function createEventStream({
     ];
   }
   function snapshotSince(runId, cursor, studentDelta = false) {
+    beforeSnapshot();
     const previous = Number(cursor);
     const reset =
       runId !== activityLogs.run.id ||

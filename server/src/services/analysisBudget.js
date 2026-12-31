@@ -15,13 +15,23 @@ export const MAX_OUTPUT_TOKENS = 2048;
 // 큰 스냅샷의 토큰 계산은 별도 워커 풀에서 수행해 대시보드/학생 통신을 막지 않는다.
 const pendingTokenCounts = new Map();
 const idleTokenWorkers = [];
+const idleTokenCleanups = new WeakMap();
 const activeTokenWorkers = new Set();
 const MAX_IDLE_TOKEN_WORKERS = 2;
+
+function detachIdleTokenWorker(worker) {
+  const detach = idleTokenCleanups.get(worker);
+  if (detach) {
+    idleTokenCleanups.delete(worker);
+    detach();
+  }
+}
 
 function runTokenWorker(packet) {
   return new Promise((resolve, reject) => {
     let worker = idleTokenWorkers.pop();
     if (worker) {
+      detachIdleTokenWorker(worker);
       worker.ref();
     } else {
       try {
@@ -47,6 +57,19 @@ function runTokenWorker(packet) {
       settled = true;
       cleanup();
       if (reusable && idleTokenWorkers.length < MAX_IDLE_TOKEN_WORKERS) {
+        const onIdleFailure = () => {
+          const index = idleTokenWorkers.indexOf(worker);
+          if (index === -1) return;
+          idleTokenWorkers.splice(index, 1);
+          detachIdleTokenWorker(worker);
+          void worker.terminate().catch(() => {});
+        };
+        worker.once("error", onIdleFailure);
+        worker.once("exit", onIdleFailure);
+        idleTokenCleanups.set(worker, () => {
+          worker.off("error", onIdleFailure);
+          worker.off("exit", onIdleFailure);
+        });
         worker.unref();
         idleTokenWorkers.push(worker);
       } else {
@@ -236,6 +259,7 @@ export function createAnalysisBudget({
 export function closeAnalysisTokenWorkers() {
   while (idleTokenWorkers.length > 0) {
     const worker = idleTokenWorkers.pop();
+    detachIdleTokenWorker(worker);
     void worker.terminate().catch(() => {});
   }
   for (const worker of [...activeTokenWorkers]) {

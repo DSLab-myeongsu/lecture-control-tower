@@ -285,3 +285,70 @@ test("manual diagnosis publishes pending history and commits full files before e
   );
   handler.close();
 });
+
+test("automatic help analysis respects configured maxConcurrentAnalyses", async () => {
+  const makeStudent = (seatId) => ({
+    seatId,
+    telemetrySessionId: `session-${seatId}`,
+    aiAllowed: true,
+    workSharingAllowed: true,
+    workSnapshots: [
+      {
+        id: `snap-${seatId}`,
+        capturedAt: "2026-12-19T00:00:00Z",
+        aiAllowedAtCapture: true,
+        hasError: true,
+      },
+    ],
+    telemetry: { diagnostics: { counts: { errors: 1 } } },
+  });
+
+  // Case 1: maxConcurrentAnalyses = 1 prevents a second concurrent auto-analysis
+  const s1 = makeStudent("seat-1");
+  const s2 = makeStudent("seat-2");
+  const resolvers1 = [];
+  const handler1 = createRequestHandler({
+    students: new Map([
+      [s1.seatId, s1],
+      [s2.seatId, s2],
+    ]),
+    maxConcurrentAnalyses: 1,
+    activityLogs: { run: { id: "run" }, recordAnalysis() {} },
+    errorAnalyzer: {
+      configured: true,
+      analyze() {
+        return new Promise((resolve) => resolvers1.push(resolve));
+      },
+    },
+    log() {},
+  });
+  const p1 = handler1.analyzeHelp(s1, { id: "h1" });
+  const p2 = handler1.analyzeHelp(s2, { id: "h2" });
+  assert.equal(resolvers1.length, 1);
+  resolvers1[0]({ analysisId: "a1", errorType: "runtime", estimatedCause: "c", solution: "s" });
+  await Promise.all([p1, p2]);
+  handler1.close();
+
+  // Case 2: maxConcurrentAnalyses = 3 allows 3 concurrent auto-analyses
+  const students3 = [makeStudent("seat-1"), makeStudent("seat-2"), makeStudent("seat-3"), makeStudent("seat-4")];
+  const resolvers3 = [];
+  const handler3 = createRequestHandler({
+    students: new Map(students3.map((s) => [s.seatId, s])),
+    maxConcurrentAnalyses: 3,
+    activityLogs: { run: { id: "run" }, recordAnalysis() {} },
+    errorAnalyzer: {
+      configured: true,
+      analyze() {
+        return new Promise((resolve) => resolvers3.push(resolve));
+      },
+    },
+    log() {},
+  });
+  const jobs3 = students3.map((s, idx) => handler3.analyzeHelp(s, { id: `h-${idx}` }));
+  assert.equal(resolvers3.length, 3);
+  for (const [idx, resolve] of resolvers3.entries()) {
+    resolve({ analysisId: `a-${idx}`, errorType: "runtime", estimatedCause: "c", solution: "s" });
+  }
+  await Promise.all(jobs3);
+  handler3.close();
+});

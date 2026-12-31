@@ -226,15 +226,22 @@ function isProcessIdle(pid, processTable) {
   if (!validPid(pid) || !(processTable instanceof Map)) return false;
   const parent = processTable.get(pid);
   if (!parent) return false;
-  const parentStart = BigInt(parent.startedAt);
-  for (const candidate of processTable.values()) {
-    if (
-      candidate.pid !== pid &&
-      candidate.ppid === pid &&
-      BigInt(candidate.startedAt) >= parentStart &&
-      !isWindowsConsoleHelper(candidate)
-    ) {
-      return false;
+  // 콘솔 호스트 자체는 제외하되 그 아래에서 실행되는 작업은 유휴 상태로 판단하지 않는다.
+  const helpers = [parent];
+  const visited = new Set([pid]);
+  while (helpers.length) {
+    const current = helpers.pop();
+    const parentStart = BigInt(current.startedAt);
+    for (const candidate of processTable.values()) {
+      if (
+        visited.has(candidate.pid) ||
+        candidate.ppid !== current.pid ||
+        BigInt(candidate.startedAt) < parentStart
+      )
+        continue;
+      if (!isWindowsConsoleHelper(candidate)) return false;
+      visited.add(candidate.pid);
+      helpers.push(candidate);
     }
   }
   return true;

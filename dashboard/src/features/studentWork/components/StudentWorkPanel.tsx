@@ -79,6 +79,8 @@ import {
   cleanTerminalOutput,
   formatTerminalExecution,
   getTerminalView,
+  getTerminalVersion,
+  getTerminalNotice,
 } from "../utils/terminalOutput";
 
 import {
@@ -2040,29 +2042,33 @@ function SnapshotView({
   const [panel, setPanel] = useState<"problems" | "terminal">("problems");
   const [panelHeight, setPanelHeight] = useState(220);
   const terminalVersion = useMemo(
-    () =>
-      JSON.stringify(
-        (snapshot.terminalExecutions ?? []).map(
-          ({ executionId, shellName, command, output, exitCode }) => [
-            executionId,
-            shellName,
-            command,
-            output,
-            exitCode,
-          ],
-        ),
-      ),
+    () => getTerminalVersion(snapshot.terminalExecutions),
     [snapshot.terminalExecutions],
   );
-  const [seenTerminalVersion, setSeenTerminalVersion] =
-    useState(terminalVersion);
+  const [terminalObservation, setTerminalObservation] = useState(() => ({
+    version: terminalVersion,
+    hasViewed: false,
+  }));
   const terminalVisible = panel === "terminal" && panelHeight > 0;
-  // 출력이 표시되는 동안 확인한 버전을 동기화하여 변경 배지를 남기지 않는다.
-  if (terminalVisible && seenTerminalVersion !== terminalVersion)
-    setSeenTerminalVersion(terminalVersion);
-  const terminalChanged = Boolean(
-    liveScope && !terminalVisible && terminalVersion !== seenTerminalVersion,
-  );
+  // 터미널을 실제로 열었을 때만 최초 표시 및 변경 알림을 확인 처리한다.
+  if (
+    terminalVisible &&
+    (!terminalObservation.hasViewed ||
+      terminalObservation.version !== terminalVersion)
+  )
+    setTerminalObservation({ version: terminalVersion, hasViewed: true });
+  const terminalCoverage = liveScope
+    ? (liveTerminalCoverage ?? snapshot.terminalCoverage)
+    : snapshot.terminalCoverage;
+  const terminalNotice = getTerminalNotice({
+    records: snapshot.terminalExecutions,
+    coverage: terminalCoverage,
+    live: Boolean(liveScope),
+    visible: terminalVisible,
+    hasViewed: terminalObservation.hasViewed,
+    version: terminalVersion,
+    seenVersion: terminalObservation.version,
+  });
   const resizeStart = useRef({ y: 0, height: 0 });
   const [panelResizing, setPanelResizing] = useState(false);
   function resizePanel(height: number) {
@@ -2190,9 +2196,32 @@ function SnapshotView({
               onClick={() => selectPanel("terminal")}
             >
               Terminal{" "}
-              {terminalChanged && (
-                <span className="lct-terminal-updated" role="status">
-                  변경
+              {terminalNotice && (
+                <span
+                  className={
+                    terminalNotice === "changed"
+                      ? "lct-terminal-updated"
+                      : terminalNotice === "output"
+                        ? "lct-terminal-output-present"
+                        : "lct-terminal-output-status"
+                  }
+                  role="status"
+                  title={
+                    terminalNotice === "changed"
+                      ? "터미널 상태가 변경되었습니다."
+                      : terminalNotice === "output"
+                        ? "현재 수집된 터미널 출력이 있습니다."
+                        : terminalNotice === "empty"
+                          ? "현재 수집된 터미널 출력이 없습니다."
+                          : "터미널 출력 수집 상태를 확인할 수 없습니다."
+                  }
+                >
+                  {{
+                    changed: "변경",
+                    output: "출력 있음",
+                    empty: "출력 없음",
+                    unknown: "확인 불가",
+                  }[terminalNotice]}
                 </span>
               )}
             </button>
@@ -2239,11 +2268,7 @@ function SnapshotView({
             <TerminalPanel
               records={terminalView.visibleRecords}
               terminalCount={terminalView.count}
-              coverage={
-                liveScope
-                  ? (liveTerminalCoverage ?? snapshot.terminalCoverage)
-                  : snapshot.terminalCoverage
-              }
+              coverage={terminalCoverage}
             />
           </div>
         </div>

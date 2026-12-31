@@ -1,5 +1,3 @@
-import { Readable } from "node:stream";
-
 // 기존 업무 라우터의 인증, 검증 및 중복 방지 정책을 그대로 재사용한다.
 export const realtimeActions = {
   student: new Set([
@@ -56,26 +54,45 @@ export async function dispatchRealtimeAction(
     typeof message.packet !== "object"
   )
     return { status: 400, data: { error: "Invalid realtime action" } };
-  const bytes = Buffer.from(JSON.stringify(message.packet));
-  const request = Readable.from([bytes]);
-  Object.assign(request, {
+  const needsByteSize =
+    message.action === "help-request" ||
+    message.action === "questions/send" ||
+    message.action === "agent:result" ||
+    message.action.endsWith("screen-share/signal");
+  const contentLength = needsByteSize
+    ? Buffer.byteLength(JSON.stringify(message.packet))
+    : 0;
+  const request = {
     method: "POST",
     url: `/api/${role}/${message.action}`,
     socket: upgrade.socket,
     complete: true,
+    lctPreParsedPacket: message.packet,
     headers: {
       ...sanitizeUpgradeHeaders(upgrade.headers),
       "content-type": "application/json",
-      "content-length": String(bytes.length),
+      ...(needsByteSize ? { "content-length": String(contentLength) } : {}),
     },
-  });
+    destroy() {},
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from(JSON.stringify(message.packet));
+    },
+  };
   let status = 500,
     data = { error: "Missing response" },
     hasBody = false;
   const headers = {};
   const response = {
     headersSent: false,
-    destroyed: false,
+    get destroyed() {
+      return Boolean(upgrade.socket?.destroyed);
+    },
+    once(event, listener) {
+      if (event === "close") upgrade.socket?.once?.("close", listener);
+    },
+    off(event, listener) {
+      if (event === "close") upgrade.socket?.off?.("close", listener);
+    },
     setHeader(name, value) {
       headers[name.toLowerCase()] = value;
     },
@@ -84,6 +101,10 @@ export async function dispatchRealtimeAction(
       this.headersSent = true;
       for (const [name, value] of Object.entries(values))
         this.setHeader(name, value);
+    },
+    lctEndJson(body) {
+      hasBody = true;
+      data = body;
     },
     end(body) {
       if (!body) {

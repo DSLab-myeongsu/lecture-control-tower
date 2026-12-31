@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
 import {
+  closeSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeAtomicJson } from "../storage/atomicFile.js";
-import { appendJsonRecord, readJsonRecords } from "../logging/jsonJournal.js";
+import {
+  appendJsonRecord,
+  parseJsonLines,
+  readJsonRecords,
+} from "../logging/jsonJournal.js";
 
 const LOCK_TIMEOUT_MS = 5000;
 const STALE_LOCK_MS = 10000;
@@ -53,7 +60,7 @@ function withStoreLock(lockDir, callback) {
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   const ownerToken = `${process.pid}:${randomUUID()}`;
   const ownerFile = join(lockDir, "owner");
-  let waitMs = 10;
+  let waitMs = 1;
   while (true) {
     try {
       mkdirSync(lockDir, { mode: 0o700 });
@@ -75,7 +82,7 @@ function withStoreLock(lockDir, callback) {
         });
       }
       sleepMs(waitMs);
-      waitMs = Math.min(waitMs * 2, 50);
+      waitMs = Math.min(waitMs * 2, 8);
     }
   }
   try {
@@ -108,13 +115,44 @@ function parseRound(value) {
   return 1n;
 }
 
-function fileSignature(filePath) {
+function fileStatInfo(filePath) {
   try {
     const stats = statSync(filePath);
-    return `${stats.size}:${stats.mtimeMs}`;
+    return {
+      signature: `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}`,
+      dev: stats.dev,
+      ino: stats.ino,
+      size: stats.size,
+    };
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
+  }
+}
+
+function fileSignature(filePath) {
+  return fileStatInfo(filePath)?.signature ?? null;
+}
+
+function readAppendedSlice(filePath, offset, length) {
+  const fd = openSync(filePath, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(length);
+    let totalRead = 0;
+    while (totalRead < length) {
+      const bytesRead = readSync(
+        fd,
+        buffer,
+        totalRead,
+        length - totalRead,
+        offset + totalRead,
+      );
+      if (bytesRead <= 0) break;
+      totalRead += bytesRead;
+    }
+    return totalRead === length ? buffer : null;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -149,14 +187,65 @@ export function openSurveyStore(databasePath) {
     metaCache = { signature: undefined, value: null };
   }
 
-  function readRows(table) {
+  const submissionKey = (courseSlug, submissionId, runId) =>
+    `${courseSlug}\0${submissionId}\0${runId ?? ""}`;
+  const anyRunSubmissionKey = (courseSlug, submissionId) =>
+    `${courseSlug}\0${submissionId}`;
+
+  function indexRow(entry, row) {
+    entry.anyRunKeys.add(anyRunSubmissionKey(row.course, row.submissionId));
+    entry.keys.add(submissionKey(row.course, row.submissionId, row.runId ?? null));
+  }
+
+  function readTableCache(table) {
     const filePath = tableFile(paths, table);
-    const signature = fileSignature(filePath);
+    const info = fileStatInfo(filePath);
+    const signature = info?.signature ?? null;
     const cached = rowsCache.get(table);
-    if (cached && cached.signature === signature) return cached.rows;
+    if (cached && cached.signature === signature) return cached;
+    // 동일 파일에 새 JSONL 레코드만 추가된 경우 전체 재파싱 대신 증분 tail 읽기를 수행한다.
+    if (
+      cached &&
+      info &&
+      cached.dev === info.dev &&
+      cached.ino === info.ino &&
+      info.size > cached.size
+    ) {
+      const delta = info.size - cached.size;
+      try {
+        const chunk = readAppendedSlice(filePath, cached.size, delta);
+        if (chunk && chunk[chunk.length - 1] === 0x0a) {
+          const appended = parseJsonLines(chunk.toString("utf8"));
+          for (const row of appended) {
+            cached.rows.push(row);
+            indexRow(cached, row);
+          }
+          cached.size = info.size;
+          cached.signature = signature;
+          return cached;
+        }
+      } catch {
+        // 증분 읽기·파싱에 실패하면 아래 전체 읽기로 안전하게 복구한다.
+      }
+    }
     const rows = readJsonRecords(filePath);
-    rowsCache.set(table, { signature, rows });
-    return rows;
+    const latestInfo = fileStatInfo(filePath);
+    const entry = {
+      signature: latestInfo?.signature ?? null,
+      dev: latestInfo?.dev ?? null,
+      ino: latestInfo?.ino ?? null,
+      size: latestInfo?.size ?? 0,
+      rows,
+      keys: new Set(),
+      anyRunKeys: new Set(),
+    };
+    for (const row of rows) indexRow(entry, row);
+    rowsCache.set(table, entry);
+    return entry;
+  }
+
+  function readRows(table) {
+    return readTableCache(table).rows;
   }
 
   function evaluationIsOpen(slug) {
@@ -174,12 +263,10 @@ export function openSurveyStore(databasePath) {
   }
 
   function hasSubmission(table, courseSlug, submissionId, runId = undefined) {
-    return readRows(table).some(
-      (row) =>
-        row.course === courseSlug &&
-        row.submissionId === submissionId &&
-        (runId === undefined || (row.runId ?? null) === runId),
-    );
+    const entry = readTableCache(table);
+    return runId === undefined
+      ? entry.anyRunKeys.has(anyRunSubmissionKey(courseSlug, submissionId))
+      : entry.keys.has(submissionKey(courseSlug, submissionId, runId));
   }
 
   function saveSubmission(
@@ -214,8 +301,21 @@ export function openSurveyStore(databasePath) {
         runStartedAt: run.startedAt,
         runLectureName: run.lectureName,
       });
-    appendJsonRecord(tableFile(paths, table), record);
-    invalidateRowsCache(table);
+    const filePath = tableFile(paths, table);
+    const cached = rowsCache.get(table);
+    const beforeSignature = cached ? fileSignature(filePath) : undefined;
+    appendJsonRecord(filePath, record, { flush: false });
+    if (cached && cached.signature === beforeSignature) {
+      const afterInfo = fileStatInfo(filePath);
+      cached.rows.push(record);
+      indexRow(cached, record);
+      cached.signature = afterInfo?.signature ?? null;
+      cached.dev = afterInfo?.dev ?? null;
+      cached.ino = afterInfo?.ino ?? null;
+      cached.size = afterInfo?.size ?? cached.size;
+    } else {
+      invalidateRowsCache(table);
+    }
   }
 
   function responseRows(

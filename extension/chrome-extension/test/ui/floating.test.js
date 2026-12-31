@@ -451,11 +451,11 @@ test("capture permission guidance renders at webpage top-right and hides automat
       Number(backdropStyle.match(/z-index:(\d+)/)[1]),
   );
   assert.match(noticeStyle, /background:#fff;/);
-  assert.match(noticeStyle, /font:500 14px\/1\.6/);
+  assert.match(noticeStyle, /font:500 15px\/1\.65/);
   assert.match(noticeStyle, /color:#172135;/);
   assert.match(
     adoptedCss,
-    /\.permission-notice p:first-child\s*\{[^}]*font-weight:650;/,
+    /\.permission-notice p:first-child\s*\{[^}]*font-weight:750;/,
   );
   assert.doesNotMatch(
     adoptedCss.match(/\.permission-notice p \+ p\s*\{([^}]*)\}/)[1],
@@ -463,11 +463,11 @@ test("capture permission guidance renders at webpage top-right and hides automat
   );
   assert.equal(
     permissionNotice.children[0].textContent,
-    "조교 호출 시 화면 캡처 기능을 이용하려면 Chrome의 추가 권한 승인이 필요합니다.",
+    "Chrome 화면 캡처 추가 권한 안내",
   );
   assert.equal(
     permissionNotice.children[1].textContent,
-    "권한 승인은 선택 사항이며, 거부하더라도 화면 캡처 외의 모든 기능을 정상적으로 이용할 수 있습니다.",
+    "현재 탭 화면 캡처에 필요한 선택 권한입니다. Chrome 권한 창에서 거부해도 화면 캡처 외 모든 기능을 이용할 수 있습니다.",
   );
   messageListener({
     origin: "chrome-extension://test",

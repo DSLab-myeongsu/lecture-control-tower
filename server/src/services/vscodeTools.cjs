@@ -40,7 +40,7 @@ const definitions = [
   [
     "get_terminal_execution",
     "TerminalShellExecution.read / shell execution events",
-    "Read the latest observed workspace terminal executions, or retrieve one still-unresolved failed execution by its executionId (including an inferred Task association). Without executionId, use nextOffset for other terminals.",
+    "Read the latest observed workspace terminal executions, or retrieve one still-unresolved error-candidate execution by its executionId (including an inferred Task association). Without executionId, use nextOffset for other terminals.",
     { offset, executionId: file },
   ],
   [

@@ -99,20 +99,20 @@ export function loadConfig(
     stunUrls.some((url) => !validStunUrl(url))
   )
     throw new Error("STUN_URLS must contain 1–4 STUN server URLs");
-  const maxConcurrentUploads = Number(env.MAX_CONCURRENT_UPLOADS || 4);
+  const maxConcurrentUploads = Number(env.MAX_CONCURRENT_UPLOADS || 16);
   if (
     !Number.isInteger(maxConcurrentUploads) ||
     maxConcurrentUploads < 1 ||
-    maxConcurrentUploads > 16
+    maxConcurrentUploads > 64
   )
-    throw new Error("MAX_CONCURRENT_UPLOADS must be 1–16");
-  const maxConcurrentCommits = Number(env.MAX_CONCURRENT_COMMITS || 2);
+    throw new Error("MAX_CONCURRENT_UPLOADS must be 1–64");
+  const maxConcurrentCommits = Number(env.MAX_CONCURRENT_COMMITS || 4);
   if (
     !Number.isInteger(maxConcurrentCommits) ||
     maxConcurrentCommits < 1 ||
-    maxConcurrentCommits > 4
+    maxConcurrentCommits > 8
   )
-    throw new Error("MAX_CONCURRENT_COMMITS must be 1–4");
+    throw new Error("MAX_CONCURRENT_COMMITS must be 1–8");
   const maxConcurrentAnalyses = Number(env.MAX_CONCURRENT_ANALYSES || 2);
   if (
     !Number.isInteger(maxConcurrentAnalyses) ||
