@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Eye,
   Info,
-  Loader2,
   Sparkles,
   Wrench,
   Search,
@@ -205,9 +204,8 @@ export default function ErrorAnalysisPanel({
             onClick={() => analyze()}
           >
             {busy ? (
-              <Loader2
-                size={15}
-                className="lct-ai-spinner"
+              <span
+                className="lct-ai-spinner lct-ai-spinner--button"
                 aria-hidden="true"
               />
             ) : hasExistingResult ? (
@@ -367,11 +365,9 @@ export default function ErrorAnalysisPanel({
             )}
             {busy && (
               <div className="lct-ai-loading" role="status">
-                <Loader2
-                  size={19}
-                  className="lct-ai-spinner"
-                  aria-hidden="true"
-                />
+                <span className="lct-ai-loading-icon" aria-hidden="true">
+                  <span className="lct-ai-spinner lct-ai-spinner--ring" />
+                </span>
                 <div>
                   {action === "read" ? (
                     <>

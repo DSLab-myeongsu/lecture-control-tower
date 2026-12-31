@@ -387,7 +387,8 @@
   border-radius: 8px;
   background: #f8fafc;
 }
-.lct-ai-empty-icon {
+.lct-ai-empty-icon,
+.lct-ai-loading-icon {
   flex: 0 0 40px;
   display: grid;
   place-items: center;
@@ -409,12 +410,29 @@
   font-size: 12px;
   line-height: 1.6;
 }
-.lct-ai-loading > svg {
-  color: var(--color-primary);
-  flex-shrink: 0;
+@keyframes lct-ai-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .lct-ai-spinner {
-  animation: lct-ai-spin 0.9s linear infinite;
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 50%;
+  box-sizing: border-box;
+  animation: lct-ai-spin 0.8s linear infinite;
+}
+.lct-ai-spinner--button {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: currentColor;
+}
+.lct-ai-spinner--ring {
+  width: 22px;
+  height: 22px;
+  border: 3px solid #cbd9f3;
+  border-top-color: var(--color-primary);
 }
 .lct-markdown {
   min-width: 0;

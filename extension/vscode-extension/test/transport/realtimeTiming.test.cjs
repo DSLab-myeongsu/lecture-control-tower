@@ -408,3 +408,234 @@ test("normal server shutdown (1001) is distinguished from real socket errors", (
     false,
   );
 });
+
+test("server shutdown (4001 SERVER_SHUTDOWN / 503 SERVER_CLOSING) suppresses warn/error logs and preserves auto-reconnect", async () => {
+  const { readFileSync } = require("node:fs");
+  const { join } = require("node:path");
+  const { EventEmitter } = require("node:events");
+  const { runInNewContext } = require("node:vm");
+  const { requestRealtime } = require("../../src/network/realtimeRpc");
+
+  // 1. Verify requestRealtime marks 4001 SERVER_SHUTDOWN vs 1006 abnormal closure
+  const shutdownSocket = new EventEmitter();
+  shutdownSocket.send = (_frame, cb) => cb?.();
+  const shutdownRpc = requestRealtime(shutdownSocket, "heartbeat", "{}", 1000);
+  shutdownSocket.emit("close", 4001, Buffer.from("SERVER_SHUTDOWN"));
+  await assert.rejects(
+    shutdownRpc,
+    (err) => err?.code === "SERVER_SHUTDOWN" && err?.serverShutdown === true,
+  );
+
+  const errorSocket = new EventEmitter();
+  errorSocket.send = (_frame, cb) => cb?.();
+  const errorRpc = requestRealtime(errorSocket, "heartbeat", "{}", 1000);
+  errorSocket.emit("close", 1006, Buffer.from(""));
+  await assert.rejects(
+    errorRpc,
+    (err) => err?.code === "ETIMEDOUT" && err?.serverShutdown !== true,
+  );
+
+  // 2. Verify full extension logging & auto-reconnect behavior
+  const channelLines = [];
+  const sockets = [];
+  let heartbeatMode = "econnrefused";
+  const scheduledTimers = [];
+
+  class FakeWebSocket extends EventEmitter {
+    constructor() {
+      super();
+      this.readyState = 1;
+      sockets.push(this);
+    }
+    send(_frame, cb) {
+      cb?.();
+    }
+    close() {
+      this.readyState = 3;
+    }
+    terminate() {
+      this.readyState = 3;
+    }
+  }
+
+  const module = { exports: {} };
+  runInNewContext(
+    readFileSync(join(__dirname, "../../src/extension.js"), "utf8") +
+      "\nmodule.exports.isServerShutdownClose = isServerShutdownClose;" +
+      "\nmodule.exports.isExpectedServerShutdownError = isExpectedServerShutdownError;" +
+      "\nmodule.exports.ensureRealtimeSocket = ensureRealtimeSocket;" +
+      "\nmodule.exports.heartbeat = heartbeat;" +
+      "\nmodule.exports.setActiveSession = (s) => { activeSession = s; };" +
+      "\nmodule.exports.setLogChannel = (c) => { logChannel = c; activeLogLevel = 'info'; };",
+    {
+      module,
+      URL,
+      Buffer,
+      AbortController,
+      AbortSignal,
+      process: { ...process, env: {} },
+      setTimeout: (fn, delay) => {
+        const handle = { fn, delay, cleared: false };
+        scheduledTimers.push(handle);
+        return handle;
+      },
+      clearTimeout: (handle) => {
+        if (handle) handle.cleared = true;
+      },
+      require(name) {
+        if (name === "ws") return FakeWebSocket;
+        if (name === "vscode") {
+          return {
+            workspace: { isTrusted: false, workspaceFolders: [] },
+            window: { showWarningMessage() {} },
+          };
+        }
+        if (name === "./capture/powerShellIntegration")
+          return require("../../src/capture/powerShellIntegration");
+        if (name === "./network/httpClient") {
+          return {
+            fetchEnvironment: () => ({}),
+            describeNetworkError: () => ({}),
+            requestJson: async () => {
+              if (heartbeatMode === "econnrefused") {
+                throw Object.assign(new Error("connect ECONNREFUSED"), {
+                  code: "ECONNREFUSED",
+                });
+              }
+              if (heartbeatMode === "server_closing") {
+                return {
+                  status: 503,
+                  ok: false,
+                  json: async () => ({
+                    error: "Server is shutting down",
+                    code: "SERVER_CLOSING",
+                  }),
+                };
+              }
+              return {
+                status: 200,
+                ok: true,
+                json: async () => ({ ok: true }),
+              };
+            },
+          };
+        }
+        if (name.startsWith("./network/") || name.startsWith("./logging/"))
+          return require("../../src/" + name.slice(2));
+        return require(name);
+      },
+    },
+  );
+
+  // Verify helper classification for 4001 / SERVER_SHUTDOWN / SERVER_CLOSING vs real errors
+  assert.equal(
+    module.exports.isServerShutdownClose(4001, Buffer.from("SERVER_SHUTDOWN")),
+    true,
+  );
+  assert.equal(
+    module.exports.isServerShutdownClose(1000, "SERVER_SHUTDOWN"),
+    true,
+  );
+  assert.equal(
+    module.exports.isExpectedServerShutdownError(
+      { serverShutdown: false },
+      Object.assign(new Error("Server is shutting down"), {
+        status: 503,
+        code: "SERVER_CLOSING",
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    module.exports.isExpectedServerShutdownError(
+      { serverShutdown: true },
+      Object.assign(new Error("Session revoked"), {
+        status: 403,
+        code: "SESSION_REVOKED",
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    module.exports.isExpectedServerShutdownError(
+      { serverShutdown: true },
+      Object.assign(new Error("cert expired"), { code: "CERT_HAS_EXPIRED" }),
+    ),
+    false,
+  );
+
+  module.exports.setLogChannel({
+    appendLine: (line) => channelLines.push(line),
+  });
+  const session = {
+    serverUrl: "http://127.0.0.1:3000",
+    seatId: "seat-1",
+    clientId: "client-1",
+    runId: "run-1",
+    sessionToken: "token-1",
+    extensionHostId: "host-1",
+    ready: true,
+    reconnecting: false,
+  };
+  module.exports.setActiveSession(session);
+  module.exports.ensureRealtimeSocket(session);
+  assert.equal(sockets.length, 1);
+
+  // Server shuts down gracefully with 4001 SERVER_SHUTDOWN
+  sockets[0].emit("close", 4001, Buffer.from("SERVER_SHUTDOWN"));
+  assert.equal(session.serverShutdown, true);
+  assert.equal(session.ready, false);
+  assert.equal(session.reconnecting, true);
+  assert.ok(
+    channelLines.some((line) => /  INFO   VS Code +서버 정상 종료 감지/.test(line)),
+  );
+  assert.equal(
+    channelLines.some((line) => /  (?:WARN|ERROR)  /.test(line)),
+    false,
+  );
+
+  // Reconnect heartbeat attempts while server is down must not emit WARN/ERROR or extra WS handshakes
+  heartbeatMode = "econnrefused";
+  await module.exports.heartbeat(session);
+  heartbeatMode = "server_closing";
+  await module.exports.heartbeat(session);
+  assert.equal(
+    sockets.length,
+    1,
+    "정상 종료 대기 중에는 불필요한 WebSocket 재연결을 시도하지 않는다",
+  );
+  assert.equal(
+    channelLines.filter((line) => /서버 정상 종료 감지/.test(line)).length,
+    1,
+    "정상 종료 안내는 중복 출력하지 않는다",
+  );
+  assert.equal(
+    channelLines.some((line) => /  (?:WARN|ERROR)  /.test(line)),
+    false,
+    "정상 종료 대기 중 WARN/ERROR 로그가 출력되지 않아야 한다",
+  );
+
+  // Server comes back: heartbeat restores connection and re-establishes WebSocket
+  heartbeatMode = "ok";
+  await module.exports.heartbeat(session);
+  assert.equal(session.ready, true);
+  assert.equal(session.reconnecting, false);
+  assert.equal(session.serverShutdown, false);
+  assert.equal(sockets.length, 2, "서버 복구 후 실시간 WebSocket을 다시 연결한다");
+  assert.ok(
+    channelLines.some((line) => /  INFO   VS Code +서버 연결 복구/.test(line)),
+  );
+
+  // Real error (non-shutdown ECONNREFUSED) still emits WARN logs
+  channelLines.length = 0;
+  heartbeatMode = "econnrefused";
+  await module.exports.heartbeat(session);
+  assert.ok(
+    channelLines.some((line) => /  WARN   VS Code +HTTP 요청 실패/.test(line)),
+    "실제 오류 상황에서는 WARN 로그가 출력되어야 한다",
+  );
+  assert.ok(
+    channelLines.some((line) => /  WARN   VS Code +하트비트 전송 실패/.test(line)),
+    "실제 오류 상황에서는 하트비트 실패 WARN 로그가 출력되어야 한다",
+  );
+});

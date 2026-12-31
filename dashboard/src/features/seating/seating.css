@@ -468,11 +468,6 @@
 .lct-editor-footer {
   margin: 10px 0 0;
 }
-@keyframes lct-ai-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .lct-seat.help:is(:not(.editable), .online-seat),
 .lct-seat.in_progress:is(:not(.editable), .online-seat) {
   position: relative;

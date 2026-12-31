@@ -1,6 +1,7 @@
 const {
   actions: realtimeActions,
   requestRealtime,
+  isServerShutdownClose,
 } = require("./network/realtimeRpc");
 const vscode = require("vscode");
 const { formatExtensionOutputLine } = require("./logging/extensionOutput.cjs");
@@ -319,7 +320,7 @@ const {
   realtimeRetryDelay,
 } = require("./network/realtimeTiming");
 const transientStatuses = new Set([
-  408, 425, 429, 500, 502, 503, 504, 522, 524,
+  408, 425, 429, 500, 502, 503, 504, 522, 524, 530,
 ]);
 const permanentNetworkCodes = new Set([
   "FETCH_UNAVAILABLE",
@@ -352,19 +353,29 @@ const sessionRejected = (error) =>
 // 연결 복원은 서버가 세션 종료를 확인할 때까지 반복한다. TLS 검증 정책은 변경하지 않는다.
 const isResumeRetryable = (error) => !sessionRejected(error);
 
-function isServerShutdownClose(code, reason) {
-  const text = typeof Buffer !== "undefined" && Buffer.isBuffer(reason)
-    ? reason.toString("utf8")
-    : String(reason ?? "");
-  return code === 1001 || /server shutting down/i.test(text);
+function isExplicitServerShutdownError(error) {
+  if (!error) return false;
+  return (
+    error.serverShutdown === true ||
+    error.code === "SERVER_SHUTDOWN" ||
+    error.code === "SERVER_CLOSING"
+  );
 }
 
 function isExpectedServerShutdownError(session, error) {
   if (!error) return false;
-  if (error.serverShutdown === true || error.code === "SERVER_SHUTDOWN")
-    return true;
+  if (isExplicitServerShutdownError(error)) return true;
   if (session?.serverShutdown !== true) return false;
   return !sessionRejected(error) && isTransient(error);
+}
+
+function markServerShutdown(session) {
+  if (!session) return;
+  session.serverShutdown = true;
+  if (!session.serverShutdownLogged) {
+    session.serverShutdownLogged = true;
+    log("info", "server_shutdown_detected");
+  }
 }
 
 function retryDelay(attempt, retryAfter) {
@@ -538,8 +549,10 @@ async function sendRequest(session, action, extra = {}, options = {}) {
         );
       return data;
     } catch (error) {
+      const expectedShutdown = isExpectedServerShutdownError(session, error);
+      if (isExplicitServerShutdownError(error)) markServerShutdown(session);
       log(
-        isExpectedServerShutdownError(session, error) ? "debug" : "warn",
+        expectedShutdown ? "debug" : "warn",
         error?.transport === "websocket"
           ? "realtime_request_failed"
           : "http_request_failed",
@@ -552,6 +565,7 @@ async function sendRequest(session, action, extra = {}, options = {}) {
       if (
         signal?.aborted ||
         attempt === attempts - 1 ||
+        expectedShutdown ||
         !isTransient(error) ||
         !session.ready
       )
@@ -634,11 +648,7 @@ function ensureRealtimeSocket(session) {
     session.realtimeRetryAt =
       Date.now() + realtimeRetryDelay(session.realtimeFailures);
     if (serverShutdown) {
-      session.serverShutdown = true;
-      if (!session.serverShutdownLogged) {
-        session.serverShutdownLogged = true;
-        log("info", "server_shutdown_detected");
-      }
+      markServerShutdown(session);
       session.ready = false;
       session.reconnecting = true;
       for (const operation of session.agentToolOperations?.values() ?? [])
@@ -713,7 +723,7 @@ function scheduleHeartbeat(session, delay) {
 async function heartbeat(session) {
   if (activeSession !== session) return;
   try {
-    ensureRealtimeSocket(session);
+    if (!session.serverShutdown) ensureRealtimeSocket(session);
     const heartbeatStartedAt = performance.now();
     const collector = session.workSnapshots;
     const workspaceReady =
@@ -742,8 +752,14 @@ async function heartbeat(session) {
       hasShareableWorkspace();
     if (session.workspaceAdvertised && !wasAdvertised)
       queueFlush(session, true);
+    const wasServerShutdown = session.serverShutdown === true;
     session.serverShutdown = false;
     session.serverShutdownLogged = false;
+    if (wasServerShutdown) {
+      session.realtimeFailures = 0;
+      session.realtimeRetryAt = 0;
+      ensureRealtimeSocket(session);
+    }
     if (!session.ready) {
       session.ready = true;
       session.reconnecting = false;
@@ -780,13 +796,10 @@ async function heartbeat(session) {
     if (activeSession !== session) return;
     session.heartbeatFailures = (session.heartbeatFailures ?? 0) + 1;
     const expectedShutdown = isExpectedServerShutdownError(session, error);
-    if (expectedShutdown && !session.serverShutdownLogged) {
-      session.serverShutdown = true;
-      session.serverShutdownLogged = true;
-      log("info", "server_shutdown_detected");
-    }
+    if (expectedShutdown) markServerShutdown(session);
     log(expectedShutdown ? "debug" : "warn", "heartbeat_failed", error);
     if (
+      !expectedShutdown &&
       session.ready &&
       session.heartbeatFailures < 3 &&
       error.status !== 404 &&
@@ -893,7 +906,11 @@ async function serveAgentTool(session, job) {
       });
   } catch (error) {
     if (!operation.controller.signal.aborted)
-      log("warn", "agent_tool_delivery_failed", error);
+      log(
+        isExpectedServerShutdownError(session, error) ? "debug" : "warn",
+        "agent_tool_delivery_failed",
+        error,
+      );
   } finally {
     session.agentToolOperations.delete(job.id);
   }
@@ -1405,7 +1422,11 @@ async function restoreEditorSession({
     }
     if (error.code !== "HOST_ALREADY_ACTIVE" && sessionRejected(error))
       await clearEditorSession({ expected: saved });
-    log("warn", "session_restore_failed", error);
+    log(
+      isExpectedServerShutdownError(null, error) ? "debug" : "warn",
+      "session_restore_failed",
+      error,
+    );
     updateStatus("Chrome 연결 대기");
   } finally {
     connecting = false;
@@ -1931,7 +1952,11 @@ async function closeEditorSession({
         { timeoutMs: 2500 },
       );
   } catch (error) {
-    log("warn", "disconnect_unconfirmed", error);
+    log(
+      isExpectedServerShutdownError(session, error) ? "debug" : "warn",
+      "disconnect_unconfirmed",
+      error,
+    );
     if (!silent)
       vscode.window.showWarningMessage(
         "편집기 연결 해제를 확인하지 못했습니다. Chrome에서 연결 상태를 확인하세요.",

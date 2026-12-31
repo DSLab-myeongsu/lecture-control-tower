@@ -503,6 +503,6 @@
 @media (prefers-reduced-motion: reduce) {
   .lct-ai-spinner,
   .lct-help-spinner {
-    animation: none;
+    animation-duration: 1.8s;
   }
 }

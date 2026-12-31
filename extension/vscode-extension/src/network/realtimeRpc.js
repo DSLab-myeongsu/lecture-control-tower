@@ -1,4 +1,6 @@
 const { randomUUID } = require("node:crypto");
+const SERVER_SHUTDOWN_CLOSE_CODE = 4001;
+const SERVER_SHUTDOWN_CLOSE_REASON = "SERVER_SHUTDOWN";
 const actions = new Set([
   "heartbeat",
   "agent:result",
@@ -8,6 +10,19 @@ const actions = new Set([
   "screen-share/signal",
 ]);
 const dispatchers = new WeakMap();
+
+function isServerShutdownClose(code, reason) {
+  const reasonText =
+    typeof Buffer !== "undefined" && Buffer.isBuffer(reason)
+      ? reason.toString("utf8")
+      : String(reason ?? "");
+  return (
+    code === SERVER_SHUTDOWN_CLOSE_CODE ||
+    reasonText === SERVER_SHUTDOWN_CLOSE_REASON ||
+    code === 1001 ||
+    /server shutting down/i.test(reasonText)
+  );
+}
 
 function getSocketPending(socket) {
   let state = dispatchers.get(socket);
@@ -32,11 +47,7 @@ function getSocketPending(socket) {
   };
   const onClose = (code, reason) => {
     detach();
-    const reasonText = typeof Buffer !== "undefined" && Buffer.isBuffer(reason)
-      ? reason.toString("utf8")
-      : String(reason ?? "");
-    const serverShutdown =
-      code === 1001 || /server shutting down/i.test(reasonText);
+    const serverShutdown = isServerShutdownClose(code, reason);
     for (const handler of [...pending.values()])
       handler(null, { serverShutdown });
     pending.clear();
@@ -113,4 +124,10 @@ function requestRealtime(socket, action, packet, timeoutMs, signal) {
     }
   });
 }
-module.exports = { actions, requestRealtime };
+module.exports = {
+  actions,
+  requestRealtime,
+  SERVER_SHUTDOWN_CLOSE_CODE,
+  SERVER_SHUTDOWN_CLOSE_REASON,
+  isServerShutdownClose,
+};
