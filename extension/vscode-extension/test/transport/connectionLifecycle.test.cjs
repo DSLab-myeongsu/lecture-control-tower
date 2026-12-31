@@ -1,7 +1,8 @@
-const { test } = require("node:test");
+const { test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
-const { resolve } = require("node:path");
+const { readFileSync, mkdtempSync, rmSync } = require("node:fs");
+const { resolve, join } = require("node:path");
+const { tmpdir } = require("node:os");
 const { createRequire } = require("node:module");
 const { runInNewContext } = require("node:vm");
 const { randomUUID } = require("node:crypto");
@@ -9,13 +10,31 @@ const { randomUUID } = require("node:crypto");
 const extensionPath = resolve(__dirname, "../../src/extension.js");
 const extensionRequire = createRequire(extensionPath);
 const extensionSource = readFileSync(extensionPath, "utf8");
-const { readProcessTable, processIdentity } = extensionRequire(
-  "./network/processIdentity",
-);
-const simulatedProcessTable = readProcessTable();
+const { processIdentity } = extensionRequire("./network/processIdentity");
+
+// 실제 OS 프로세스 조회 실패와 무관하게 창 등록 및 서버 터미널 제외를 검증한다.
+const simulatedTerminalPid = process.pid + 1;
+const simulatedProcessTable = new Map([
+  [
+    process.pid,
+    { pid: process.pid, ppid: 0, startedAt: "100", birth: "test:100" },
+  ],
+  [
+    simulatedTerminalPid,
+    { pid: simulatedTerminalPid, ppid: 0, startedAt: "200", birth: "test:200" },
+  ],
+]);
 const simulatedTerminal = processIdentity(
-  simulatedProcessTable.get(process.pid),
+  simulatedProcessTable.get(simulatedTerminalPid),
 );
+
+let isolatedHome;
+beforeEach(() => {
+  isolatedHome = mkdtempSync(join(tmpdir(), "lct-connection-lifecycle-"));
+});
+afterEach(() => {
+  rmSync(isolatedHome, { recursive: true, force: true });
+});
 const SERVER = "https://dslab-teaching-assistant.com";
 const TICKET = "A".repeat(43);
 const TOKEN = "B".repeat(43);
@@ -64,7 +83,7 @@ function createHarness({
           shellIntegration: { cwd: { scheme: "file", fsPath } },
         })),
         ...(serverTerminal
-          ? [{ processId: Promise.resolve(process.pid) }]
+          ? [{ processId: Promise.resolve(simulatedTerminalPid) }]
           : []),
       ],
       createStatusBarItem: () => statusBar,
@@ -151,13 +170,46 @@ function createHarness({
           ...extensionRequire(name),
           refreshProcessTable: async () => simulatedProcessTable,
         };
-      if (
-        name === "./network/developmentWorkspace" &&
-        (handoff || workspaceOverrides)
-      ) {
+      if (name === "./network/developmentWorkspace") {
         const actual = extensionRequire(name);
         return {
           ...actual,
+          // 실제 사용자 홈의 서버 마커 및 연동 티켓을 사용하지 않는다.
+          readLocalServerRuntime: (_home, options) =>
+            actual.readLocalServerRuntime(isolatedHome, options),
+          readLocalServerRuntimeMarker: () =>
+            actual.readLocalServerRuntimeMarker(isolatedHome),
+          readLocalServerProjectRoot: () =>
+            actual.readLocalServerProjectRoot(isolatedHome),
+          registerWindow: (hostId, folders, options) =>
+            actual.registerWindow(hostId, folders, {
+              ...options,
+              home: isolatedHome,
+            }),
+          unregisterWindow: (hostId) =>
+            actual.unregisterWindow(hostId, isolatedHome),
+          listEligibleWindows: (options) =>
+            actual.listEligibleWindows({ ...options, home: isolatedHome }),
+          writeDevelopmentLaunch: (root, identity) =>
+            actual.writeDevelopmentLaunch(root, identity, isolatedHome),
+          takeDevelopmentLaunch: (folders) =>
+            actual.takeDevelopmentLaunch(folders, isolatedHome),
+          writeTargetedLaunch: (hostId, identity, options) =>
+            actual.writeTargetedLaunch(hostId, identity, {
+              ...options,
+              home: isolatedHome,
+            }),
+          takeTargetedLaunch: (hostId) =>
+            actual.takeTargetedLaunch(hostId, isolatedHome),
+          writeWindowLaunch: (identity, options) =>
+            actual.writeWindowLaunch(identity, {
+              ...options,
+              home: isolatedHome,
+            }),
+          takeWindowLaunch: (folders, _home, now, root) =>
+            actual.takeWindowLaunch(folders, isolatedHome, now, root),
+          openNewVscodeWindow: async () =>
+            assert.fail("실제 VS Code 창을 실행하지 않아야 함"),
           ...(handoff ? { takeDevelopmentLaunch: () => handoff } : {}),
           ...(workspaceOverrides ?? {}),
         };
@@ -216,7 +268,7 @@ function createHarness({
     },
     setServerTerminal: (present) => {
       vscode.window.terminals = present
-        ? [{ processId: Promise.resolve(process.pid) }]
+        ? [{ processId: Promise.resolve(simulatedTerminalPid) }]
         : [];
     },
     setTrusted: (trusted) => {
