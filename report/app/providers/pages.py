@@ -89,6 +89,8 @@ def _is_safe_url(url: str) -> bool:
         )
     except OSError:
         return False
+    if not infos:
+        return False
     for info in infos:
         addr = info[4][0]
         try:

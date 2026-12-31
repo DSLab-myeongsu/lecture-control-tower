@@ -104,6 +104,10 @@ class PageReaderSecurityTests(unittest.TestCase):
 
         self.assertTrue(_is_safe_url("https://93.184.216.34/docs"))
 
+    def test_is_safe_url_blocks_empty_dns_result(self) -> None:
+        with patch("app.providers.pages.socket.getaddrinfo", return_value=[]):
+            self.assertFalse(_is_safe_url("https://empty-dns.example/docs"))
+
 
 if __name__ == "__main__":
     unittest.main()

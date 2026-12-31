@@ -210,5 +210,31 @@ class ReportEventsTest(unittest.TestCase):
         self.assertEqual(stderr_buf.getvalue(), "")
 
 
+    def test_lecture_upload_sanitizes_windows_path_and_control_chars_in_x_name(self) -> None:
+        events = ReportEvents()
+        captured: list[str] = []
+        with self._running_server(events=events) as (server, port):
+            server.desk.upload = lambda lecture_id, name, stream, size: (
+                stream.read(size),
+                captured.append(name),
+            )
+            for raw_header, expected in (
+                ("..%5C..%5Cevil%00.pdf", "evil.pdf"),
+                ("..%2F..", "강의 자료.pdf"),
+            ):
+                conn = HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request(
+                    "POST",
+                    "/lecture/upload?lecture=agent",
+                    body=b"%PDF-1.4",
+                    headers={"X-Name": raw_header},
+                )
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+                resp.read()
+                conn.close()
+        self.assertEqual(captured, ["evil.pdf", "강의 자료.pdf"])
+
+
 if __name__ == "__main__":
     unittest.main()

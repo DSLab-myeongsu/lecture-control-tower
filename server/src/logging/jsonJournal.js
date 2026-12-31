@@ -15,10 +15,39 @@ const idleWorkers = [];
 const idleCleanups = new WeakMap();
 const activeWorkers = new Set();
 const retiringWorkers = new WeakSet();
+const lastWorkerByFile = new Map();
 const waitingJobs = [];
 const MAX_WAITING_JOBS = 1000;
+const MAX_AFFINITY_ENTRIES = 512;
+const JOURNAL_WORKER_TIMEOUT_MS = 60_000;
 const maxWorkers = 4;
 let workerCount = 0;
+
+function rememberFileWorker(filePath, worker) {
+  lastWorkerByFile.delete(filePath);
+  lastWorkerByFile.set(filePath, worker);
+  while (lastWorkerByFile.size > MAX_AFFINITY_ENTRIES) {
+    lastWorkerByFile.delete(lastWorkerByFile.keys().next().value);
+  }
+}
+
+function forgetWorkerAffinity(worker) {
+  for (const [filePath, mapped] of lastWorkerByFile) {
+    if (mapped === worker) lastWorkerByFile.delete(filePath);
+  }
+}
+
+function acquireIdleWorker(filePath) {
+  const preferred = lastWorkerByFile.get(filePath);
+  if (preferred) {
+    const preferredIndex = idleWorkers.indexOf(preferred);
+    if (preferredIndex !== -1) {
+      idleWorkers.splice(preferredIndex, 1);
+      return preferred;
+    }
+  }
+  return idleWorkers.pop();
+}
 
 function parkIdleWorker(worker) {
   const onIdleFailure = () => {
@@ -26,6 +55,7 @@ function parkIdleWorker(worker) {
     if (index === -1) return;
     idleWorkers.splice(index, 1);
     detachIdleWorker(worker);
+    forgetWorkerAffinity(worker);
     workerCount = Math.max(0, workerCount - 1);
     void worker.terminate().catch(() => {});
     dispatchJobs();
@@ -54,7 +84,7 @@ function dispatchJobs() {
     (idleWorkers.length || workerCount < maxWorkers)
   ) {
     const job = waitingJobs.shift();
-    let worker = idleWorkers.pop();
+    let worker = acquireIdleWorker(job.data.filePath);
     if (worker) {
       detachIdleWorker(worker);
     } else {
@@ -68,9 +98,11 @@ function dispatchJobs() {
     }
     worker.ref();
     activeWorkers.add(worker);
+    rememberFileWorker(job.data.filePath, worker);
     let settled = false;
     const cleanup = () => {
       activeWorkers.delete(worker);
+      clearTimeout(timeout);
       removeResultListener();
       worker.off("error", onError);
       worker.off("exit", onExit);
@@ -81,6 +113,7 @@ function dispatchJobs() {
       cleanup();
       if (retiringWorkers.has(worker)) {
         retiringWorkers.delete(worker);
+        forgetWorkerAffinity(worker);
         workerCount = Math.max(0, workerCount - 1);
         void worker.terminate().catch(() => {});
       } else {
@@ -100,6 +133,7 @@ function dispatchJobs() {
       settled = true;
       cleanup();
       retiringWorkers.delete(worker);
+      forgetWorkerAffinity(worker);
       workerCount = Math.max(0, workerCount - 1);
       worker.terminate().catch(() => {});
       job.reject(error);
@@ -111,6 +145,16 @@ function dispatchJobs() {
           code: "JOURNAL_WRITE_FAILED",
         }),
       );
+    const timeout = setTimeout(
+      () =>
+        onError(
+          Object.assign(new Error("Journal worker timed out"), {
+            code: "JOURNAL_WRITE_TIMEOUT",
+          }),
+        ),
+      JOURNAL_WORKER_TIMEOUT_MS,
+    );
+    timeout.unref?.();
     const removeResultListener = onWorkerResult(worker, onMessage);
     worker.once("error", onError);
     worker.once("exit", onExit);
@@ -123,6 +167,7 @@ function dispatchJobs() {
 }
 
 export function closeJournalWorkers() {
+  lastWorkerByFile.clear();
   while (idleWorkers.length > 0) {
     const worker = idleWorkers.pop();
     detachIdleWorker(worker);

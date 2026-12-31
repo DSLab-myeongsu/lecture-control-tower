@@ -602,7 +602,10 @@ class Handler(BaseHTTPRequestHandler):
         size = int(raw_length)
         if path == "/lecture/upload":
             self.connection.settimeout(UPLOAD_SOCKET_TIMEOUT)
-            name = Path(unquote(self.headers.get("X-Name", ""))).name[:200] or "강의 자료.pdf"
+            raw_name = unquote(self.headers.get("X-Name", "")).replace("\\", "/")
+            cleaned_name = "".join(ch for ch in raw_name if ord(ch) >= 32 and ord(ch) != 127)
+            base_name = Path(cleaned_name).name[:200].strip()
+            name = base_name if base_name and base_name not in {".", ".."} else "강의 자료.pdf"
             self.server.desk.upload(query.get("lecture", ""), name, self.rfile, size)
             return self.json(asdict(Notice("")))
         if not 0 < size <= MAX_BODY:

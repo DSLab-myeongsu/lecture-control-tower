@@ -2,6 +2,7 @@ import { postWorkerResult } from "../workerMessages.js";
 import { parentPort } from "node:worker_threads";
 import {
   existsSync,
+  statSync,
   writeFileSync,
   renameSync,
   rmSync,
@@ -19,6 +20,18 @@ function addBoundedKey(index, key) {
   }
   index.add(key);
 }
+
+// 다른 워커나 외부 쓰기로 파일이 바뀐 경우 캐시된 중복 제거 인덱스를 무효화한다.
+function fileSignature(filePath) {
+  try {
+    const stats = statSync(filePath);
+    return `${stats.size}:${stats.mtimeMs}`;
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 const helpLinkIndexByFile = new Map();
 const workSnapshotIndexByFile = new Map();
 
@@ -27,24 +40,24 @@ function workSnapshotKey(record) {
 }
 
 function getWorkSnapshotIndex(filePath) {
-  let index = workSnapshotIndexByFile.get(filePath);
-  if (index) {
+  const signature = fileSignature(filePath);
+  let cached = workSnapshotIndexByFile.get(filePath);
+  if (cached && cached.signature === signature) {
     workSnapshotIndexByFile.delete(filePath);
-    workSnapshotIndexByFile.set(filePath, index);
-    return index;
+    workSnapshotIndexByFile.set(filePath, cached);
+    return cached;
   }
-  index = new Set();
+  const index = new Set();
   for (const record of readJsonRecords(filePath)) {
     if (record.type === "work_snapshot")
       addBoundedKey(index, workSnapshotKey(record));
   }
+  cached = { signature: fileSignature(filePath), index };
   if (workSnapshotIndexByFile.size >= MAX_INDEX_FILES) {
-    workSnapshotIndexByFile.delete(
-      workSnapshotIndexByFile.keys().next().value,
-    );
+    workSnapshotIndexByFile.delete(workSnapshotIndexByFile.keys().next().value);
   }
-  workSnapshotIndexByFile.set(filePath, index);
-  return index;
+  workSnapshotIndexByFile.set(filePath, cached);
+  return cached;
 }
 
 function helpLinkKey(record) {
@@ -54,22 +67,28 @@ function helpLinkKey(record) {
 }
 
 function getHelpLinkIndex(filePath) {
-  let index = helpLinkIndexByFile.get(filePath);
-  if (index) {
+  const signature = fileSignature(filePath);
+  let cached = helpLinkIndexByFile.get(filePath);
+  if (cached && cached.signature === signature) {
     helpLinkIndexByFile.delete(filePath);
-    helpLinkIndexByFile.set(filePath, index);
-    return index;
+    helpLinkIndexByFile.set(filePath, cached);
+    return cached;
   }
-  index = new Set();
+  const index = new Set();
   for (const record of readJsonRecords(filePath)) {
-    if (record.type === "help_link")
-      addBoundedKey(index, helpLinkKey(record));
+    if (record.type === "help_link") addBoundedKey(index, helpLinkKey(record));
   }
+  cached = { signature: fileSignature(filePath), index };
   if (helpLinkIndexByFile.size >= MAX_INDEX_FILES) {
     helpLinkIndexByFile.delete(helpLinkIndexByFile.keys().next().value);
   }
-  helpLinkIndexByFile.set(filePath, index);
-  return index;
+  helpLinkIndexByFile.set(filePath, cached);
+  return cached;
+}
+
+function refreshCachedSignature(cache, filePath) {
+  const cached = cache.get(filePath);
+  if (cached) cached.signature = fileSignature(filePath);
 }
 
 function writeJournal(workerData) {
@@ -79,14 +98,18 @@ function writeJournal(workerData) {
       const entry = workerData.entry;
       // 저널 기록과 응답 사이에 중단되어도 링크를 중복 기록하지 않는다.
       if (entry.type === "help_link") {
-        const index = getHelpLinkIndex(workerData.filePath);
+        const cached = getHelpLinkIndex(workerData.filePath);
         const key = helpLinkKey(entry);
-        if (!index.has(key)) {
+        if (!cached.index.has(key)) {
           appendLargeJsonRecord(workerData.filePath, entry, { flush: false });
-          addBoundedKey(index, key);
+          addBoundedKey(cached.index, key);
+          cached.signature = fileSignature(workerData.filePath);
+          refreshCachedSignature(workSnapshotIndexByFile, workerData.filePath);
         }
       } else {
         appendLargeJsonRecord(workerData.filePath, entry, { flush: false });
+        refreshCachedSignature(helpLinkIndexByFile, workerData.filePath);
+        refreshCachedSignature(workSnapshotIndexByFile, workerData.filePath);
       }
     } else {
       const alreadyStored = existsSync(options.snapshotPath);
@@ -109,15 +132,19 @@ function writeJournal(workerData) {
       // 본문을 먼저 저장하여 메타데이터 실패 시 중복 없이 참조를 복구한다.
 
       if (options.journal) {
-        const snapshotIndex = alreadyStored
+        const cached = alreadyStored
           ? getWorkSnapshotIndex(workerData.filePath)
           : workSnapshotIndexByFile.get(workerData.filePath);
         const snapshotKey = workSnapshotKey(workerData.entry);
-        if (!alreadyStored || !snapshotIndex.has(snapshotKey)) {
+        if (!alreadyStored || !cached.index.has(snapshotKey)) {
           appendLargeJsonRecord(workerData.filePath, workerData.entry, {
             flush: false,
           });
-          if (snapshotIndex) addBoundedKey(snapshotIndex, snapshotKey);
+          if (cached) {
+            addBoundedKey(cached.index, snapshotKey);
+            cached.signature = fileSignature(workerData.filePath);
+          }
+          refreshCachedSignature(helpLinkIndexByFile, workerData.filePath);
         }
       }
     }

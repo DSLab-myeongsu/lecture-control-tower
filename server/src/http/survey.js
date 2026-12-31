@@ -10,8 +10,8 @@ const defaultDatabase = fileURLToPath(
   new URL("../../data/survey/responses.jsonl", import.meta.url),
 );
 
-const MAX_IDLE_WORKERS = 6;
-const MAX_ACTIVE_REQUESTS = 6;
+const MAX_IDLE_WORKERS = 4;
+const MAX_ACTIVE_REQUESTS = 4;
 const MAX_QUEUED_REQUESTS = 512;
 const QUEUE_TIMEOUT_MS = 15_000;
 const WORKER_TIMEOUT_MS = 15000;
@@ -19,7 +19,8 @@ const WORKER_TIMEOUT_MS = 15000;
 // 설문 처리 지연이 메인 HTTP/WebSocket 통신에 영향을 주지 않도록 분리하고,
 // 워커를 풀링해 openSurveyStore() 캐시와 모듈 로드를 재사용한다.
 export function createSurveyWorkerPool({
-  createWorker = () => new Worker(new URL("../survey/worker.js", import.meta.url)),
+  createWorker = () =>
+    new Worker(new URL("../survey/worker.js", import.meta.url)),
 } = {}) {
   const idleWorkers = [];
   const idleCleanups = new WeakMap();

@@ -16,6 +16,8 @@ import { randomUUID } from "node:crypto";
 import {
   readJsonRecords,
   appendJsonRecord,
+  appendJsonRecordAsync,
+  closeJournalWorkers,
 } from "../../src/logging/jsonJournal.js";
 import { createActivityLogStore } from "../../src/logging/activityLogs.js";
 import { createHelpRequestStore } from "../../src/repositories/helpRequests.js";
@@ -162,4 +164,38 @@ test("appendJsonRecord recreates parent directory when removed externally while 
   rmSync(nestedDir, { recursive: true, force: true });
   appendJsonRecord(filePath, { seq: 2 });
   assert.deepEqual(readJsonRecords(filePath), [{ seq: 2 }]);
+});
+
+test("appendJsonRecordAsync refreshes deduplication index after external appends across workers", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "lct-journal-worker-dedup-"));
+  t.after(() => {
+    closeJournalWorkers();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const filePath = join(root, "seat-1.jsonl");
+  const firstLink = {
+    type: "help_link",
+    helpRequestId: "req-1",
+    snapshotId: "snap-1",
+    runId: "run-1",
+  };
+  const secondLink = {
+    type: "help_link",
+    helpRequestId: "req-2",
+    snapshotId: "snap-2",
+    runId: "run-1",
+  };
+
+  // 첫 기록으로 워커 인덱스를 워밍업한 뒤, 다른 워커/외부 경로가 두 번째 링크를 기록한 상황을 재현한다.
+  await appendJsonRecordAsync(filePath, firstLink);
+  appendJsonRecord(filePath, secondLink);
+
+  // 동일 링크 재전송 시 워커가 파일 크기/시각 변경을 감지해 중복 기록하지 않아야 한다.
+  await appendJsonRecordAsync(filePath, secondLink);
+  const records = readJsonRecords(filePath);
+  assert.equal(records.length, 2);
+  assert.deepEqual(
+    records.map((item) => item.helpRequestId),
+    ["req-1", "req-2"],
+  );
 });

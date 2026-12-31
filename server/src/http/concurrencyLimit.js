@@ -9,7 +9,7 @@ export function createRequestSlotLimiter({
   const waitQueue = [];
 
   function acquire(response) {
-    if (closed) return Promise.resolve(false);
+    if (closed || response?.destroyed) return Promise.resolve(false);
     if (active < maxActive) {
       active++;
       return Promise.resolve(true);
