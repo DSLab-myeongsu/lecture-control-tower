@@ -79,6 +79,7 @@ for (const seatId of ["online-1", "seat-1"]) {
       },
       tabs: {
         query: async () => [{ id: 2 }],
+        sendMessage: async () => true,
         captureVisibleTab: async () => image,
       },
       alarms: { get: async () => ({}), onAlarm: { addListener() {} } },

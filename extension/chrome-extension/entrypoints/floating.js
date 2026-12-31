@@ -13,6 +13,7 @@ const dispose = mountFloatingPanel(
       id,
       serverUrl,
     }),
+  chrome.runtime,
 );
 
 const disposeInstructor = mountInstructorSignals(document, window, (active) =>

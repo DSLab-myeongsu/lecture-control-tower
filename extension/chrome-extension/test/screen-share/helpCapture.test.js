@@ -76,6 +76,7 @@ test("help capture consent persists and captures only when accepted", async (t) 
     },
     tabs: {
       query: async () => [{ id: 2, url: "https://example.com/lab" }],
+      sendMessage: async () => true,
       captureVisibleTab: async () => {
         captures++;
         if (captureFails) throw Error("capture failed");

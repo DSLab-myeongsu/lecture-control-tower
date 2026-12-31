@@ -56,7 +56,30 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
     createElement: (tag) => new Element(tag),
   };
   let messageListener;
+  let captureListener;
+  const frames = [];
+  let onTimeout;
+  const runtime = {
+    id: "test",
+    onMessage: {
+      addListener(handler) {
+        captureListener = handler;
+      },
+      removeListener(handler) {
+        assert.equal(handler, captureListener);
+        captureListener = undefined;
+      },
+    },
+  };
   const window = {
+    requestAnimationFrame: (callback) => frames.push(callback),
+    setTimeout(callback) {
+      onTimeout = callback;
+      return 1;
+    },
+    clearTimeout() {
+      onTimeout = undefined;
+    },
     location: { origin: "https://example.com" },
     CSSStyleSheet: class {
       replaceSync() {}
@@ -71,8 +94,16 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
     window,
     "chrome-extension://test/popup.html",
     "assistant.webp",
+    undefined,
+    runtime,
   );
   const host = document.documentElement.children[0];
+  host.style.setProperty = (name, value) => {
+    host.style[name] = value;
+  };
+  host.style.removeProperty = (name) => {
+    delete host.style[name];
+  };
   const [panel, actions, backdrop] = host.shadow.children;
   const [quickHelp, launcher] = actions.children;
   assert.equal(quickHelp.hidden, true);
@@ -176,6 +207,31 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
   assert.equal(panel.classes.has("help-expanded"), true);
   assert.equal(backdrop.hidden, false);
   assert.deepEqual(sentMessages.at(-1).message, { focusHelp: true });
+  const responses = [];
+  const capture = (hidden) =>
+    captureListener(
+      { type: "capture-overlay", hidden },
+      { id: runtime.id },
+      (ready) => responses.push(ready),
+    );
+  assert.equal(capture(true), true);
+  assert.equal(host.style.opacity, "0");
+  frames.shift()();
+  assert.deepEqual(responses, []);
+  frames.shift()();
+  assert.deepEqual(responses, [true]);
+  capture(false);
+  assert.equal(host.style.opacity, undefined);
+  assert.equal(panel.hidden, false);
+  assert.equal(backdrop.hidden, false);
+  assert.equal(panel.children[1], frame);
+  capture(true);
+  onTimeout();
+  assert.equal(host.style.opacity, undefined);
+  assert.equal(responses.at(-1), false);
+  frames.shift()();
+  frames.shift()();
+  assert.equal(responses.at(-1), false);
   panel.children[0].children[1].listeners.click();
   assert.equal(panel.hidden, true);
   assert.equal(panel.classes.has("help-expanded"), false);
@@ -253,6 +309,7 @@ test("mascot opens and collapses an existing iframe without recreating it", () =
     },
   ]);
   dispose();
+  assert.equal(captureListener, undefined);
   assert.equal(frame.listeners.load, undefined);
   assert.equal(documentListeners.has("click"), false);
   assert.equal(host.removed, true);

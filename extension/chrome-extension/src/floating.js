@@ -6,12 +6,56 @@ import {
 
 const PANEL_ID = "lecture-control-floating";
 
+function listenForCapture(runtime, window, host) {
+  let restoreTimer;
+  let pendingResponse;
+  function restore() {
+    const wasHidden = restoreTimer !== undefined;
+    window.clearTimeout(restoreTimer);
+    restoreTimer = undefined;
+    host.style.removeProperty("opacity");
+    pendingResponse?.(false);
+    pendingResponse = undefined;
+    return wasHidden;
+  }
+  function onMessage(message, sender, respond) {
+    if (sender.id !== runtime.id || message?.type !== "capture-overlay") return;
+    if (!message.hidden) {
+      respond(restore());
+      return;
+    }
+    if (restoreTimer !== undefined) {
+      respond(false);
+      return;
+    }
+    // iframe과 배경막까지 한 번에 숨기되 입력 상태와 포커스를 유지한다.
+    host.style.setProperty("opacity", "0", "important");
+    // 서비스 워커가 중단되어도 화면에 패널이 다시 나타나야 한다.
+    pendingResponse = respond;
+    restoreTimer = window.setTimeout(restore, 3000);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (pendingResponse !== respond) return;
+        pendingResponse = undefined;
+        respond(true);
+      });
+    });
+    return true;
+  }
+  runtime.onMessage.addListener(onMessage);
+  return () => {
+    runtime.onMessage.removeListener(onMessage);
+    restore();
+  };
+}
+
 export function mountFloatingPanel(
   document,
   window,
   popupUrl,
   imageUrl,
   requestHelp,
+  runtime,
 ) {
   document.getElementById(PANEL_ID)?.remove();
   const host = document.createElement("div");
@@ -423,12 +467,14 @@ export function mountFloatingPanel(
   frame.addEventListener("load", handleFrameLoad);
   frame.src = floatingPopupUrl(popupUrl, window.location.origin);
   document.documentElement.append(host);
+  const stopCapture = runtime && listenForCapture(runtime, window, host);
   launcher.addEventListener("click", () => setExpanded(panel.hidden));
   closeButton.addEventListener("click", () => {
     setExpanded(false);
     launcher.focus();
   });
   function dispose() {
+    stopCapture?.();
     frameReady = false;
     frame.removeEventListener("load", handleFrameLoad);
     document.removeEventListener("click", handleOutsideClick, true);
