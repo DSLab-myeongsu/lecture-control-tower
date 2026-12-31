@@ -209,6 +209,18 @@ function resultSummary(model: SurveyResultModel) {
   )}</section>`;
 }
 
+function renderDonut(segments: ReturnType<typeof surveySegments>, total: number) {
+  const rings = donutCircles(segments).map(
+    (attributes) =>
+      `<circle cx="60" cy="60" r="44" pathLength="100" fill="none" stroke-width="18" transform="rotate(-90 60 60)" ${Object.entries(
+        attributes,
+      )
+        .map(([name, value]) => `${name}="${value}"`)
+        .join(" ")}/>`,
+  );
+  return `<svg class="result-donut" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="44" fill="none" stroke="${emptyColor}" stroke-width="18"/>${join(rings)}<text x="60" y="57" text-anchor="middle" class="donut-count">${total}</text><text x="60" y="72" text-anchor="middle" class="donut-caption">전체 응답</text></svg>`;
+}
+
 function renderResults(model: SurveyResultModel) {
   if (!model.count)
     return '<div class="empty-state">선택한 서버 실행에 제출된 응답이 없습니다.</div>';
@@ -218,20 +230,20 @@ function renderResults(model: SurveyResultModel) {
         ? ""
         : `<p class="average-score">평균 <strong>${question.average.toFixed(2)}</strong> / 5점</p>`;
     const segments = surveySegments(question.options, model.count);
-    const rings = donutCircles(segments).map(
-      (attributes) =>
-        `<circle cx="60" cy="60" r="44" pathLength="100" fill="none" stroke-width="18" transform="rotate(-90 60 60)" ${Object.entries(
-          attributes,
-        )
-          .map(([name, value]) => `${name}="${value}"`)
-          .join(" ")}/>`,
-    );
-    return `<section class="result-card"><h3>${esc(question.title)}</h3><div class="question-summary"><span>응답 ${question.answered} / ${model.count}건</span>${average}</div><div class="result-distribution"><svg class="result-donut" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="44" fill="none" stroke="${emptyColor}" stroke-width="18"/>${join(rings)}<text x="60" y="57" text-anchor="middle" class="donut-count">${model.count}</text><text x="60" y="72" text-anchor="middle" class="donut-caption">전체 응답</text></svg><ul class="result-legend">${join(
-      segments.map(
-        ({ label, count, percent, color }) =>
-          `<li class="${count ? "" : "zero-response"}"><div class="result-label"><svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="${color}"/></svg><span>${esc(label)}</span><strong>${count}건 · ${percent}%</strong></div></li>`,
-      ),
-    )}</ul></div></section>`;
+    const donut = question.key === "industry" || question.key === "job";
+    const items = segments.map(({ label, count, percent, color, fraction }) => {
+      const marker = donut
+        ? `<svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="${color}"/></svg>`
+        : "";
+      const bar = donut
+        ? ""
+        : `<svg class="result-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="8" fill="${emptyColor}"/><rect width="${fraction * 100}" height="8" fill="${color}"/></svg>`;
+      return `<li class="${count ? "" : "zero-response"}"><div class="result-label">${marker}<span>${esc(label)}</span><strong>${count}건 · ${percent}%</strong></div>${bar}</li>`;
+    });
+    const distribution = donut
+      ? `<div class="result-distribution">${renderDonut(segments, model.count)}<ul class="result-legend">${join(items)}</ul></div>`
+      : `<ul class="result-bars">${join(items)}</ul>`;
+    return `<section class="result-card"><h3>${esc(question.title)}</h3><div class="question-summary"><span>응답 ${question.answered} / ${model.count}건</span>${average}</div>${distribution}</section>`;
   });
   const comments = model.comments.map(
     (comment) =>

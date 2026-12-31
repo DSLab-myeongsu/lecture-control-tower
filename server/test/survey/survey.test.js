@@ -405,7 +405,12 @@ test("dashboard selects named courses and instructor results are live and curren
     assert.ok(adminHtml.includes(title));
   assert.match(adminHtml, /33\.3<small>%<\/small>/);
   assert.match(adminHtml, /참여 1 \/ 전체 3좌석/);
-  assert.match(adminHtml, /result-donut/);
+  assert.equal(adminHtml.match(/class="result-donut"/g)?.length, 2);
+  assert.equal(adminHtml.match(/class="result-bars"/g)?.length, 5);
+  const evaluationHtml = request(post, { admin: true }).body.toString();
+  assert.doesNotMatch(evaluationHtml, /class="result-donut"/);
+  assert.equal(evaluationHtml.match(/class="result-bars"/g)?.length, 5);
+  assert.match(evaluationHtml, /class="result-bar"[^>]*>.*?width="100"/);
   assert.doesNotMatch(
     adminHtml,
     /강사에게 보내기|보고서 보기|CSV 다운로드|<progress/,

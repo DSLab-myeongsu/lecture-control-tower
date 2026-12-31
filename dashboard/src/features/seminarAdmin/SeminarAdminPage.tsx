@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ShieldCheck } from "lucide-react";
 import { dashboardEvents } from "../../shared/dashboardEvents";
+import { dashboardReadSignal } from "../../shared/dashboardReadTimeout";
 import "./seminarAdmin.css";
 
 const adminUrl = "/survey-admin/admin";
@@ -10,26 +11,39 @@ export default function SeminarAdminPage() {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   useEffect(() => {
+    const frame = iframeRef.current;
+    if (!frame) return;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let needsResync = false;
     let request: AbortController | undefined;
+    let navigating = false;
+    let refreshAfterNavigation = false;
 
-    const refreshFrame = async () => {
-      const frameDocument = iframeRef.current?.contentDocument;
-      const frameWindow = iframeRef.current?.contentWindow;
+    const refreshFrame = async (destination?: string, pushHistory = false) => {
+      const frameDocument = frame.contentDocument;
+      const frameWindow = frame.contentWindow;
       if (!frameDocument || !frameWindow) return;
       const frameUrl = frameDocument.URL;
       if (!frameUrl.startsWith(window.location.origin + adminUrl)) return;
+      if (!destination && navigating) {
+        refreshAfterNavigation = true;
+        return;
+      }
 
       request?.abort();
       const controller = new AbortController();
       request = controller;
+      navigating = Boolean(destination);
       try {
-        const response = await fetch(frameUrl, {
+        const response = await fetch(destination ?? frameUrl, {
           cache: "no-store",
-          signal: controller.signal,
+          signal: dashboardReadSignal(controller.signal),
         });
-        if (!response.ok || response.redirected) return;
+        if (!response.ok || response.redirected) {
+          if (destination && !controller.signal.aborted)
+            frameWindow.location.assign(destination);
+          return;
+        }
         const nextDocument = new DOMParser().parseFromString(
           await response.text(),
           "text/html",
@@ -37,17 +51,36 @@ export default function SeminarAdminPage() {
         // 조회 중 탭이나 서버 실행을 변경하면 이전 문서의 응답을 적용하지 않는다.
         if (
           controller.signal.aborted ||
-          iframeRef.current?.contentDocument !== frameDocument ||
+          frame.contentDocument !== frameDocument ||
           frameDocument.URL !== frameUrl
         )
           return;
-        // 서버가 재시작되어 기본 조회 대상이 바뀐 경우에만 새 문서를 연다.
+        // 새 결과가 준비될 때까지 기존 화면과 스타일시트를 유지한다.
         const selection = '.admin-courses [aria-current="page"]';
         if (
+          destination ||
           frameDocument.querySelector(selection)?.getAttribute("href") !==
-          nextDocument.querySelector(selection)?.getAttribute("href")
+            nextDocument.querySelector(selection)?.getAttribute("href")
         ) {
-          frameWindow.location.reload();
+          const main = frameDocument.querySelector("main#content");
+          const nextMain = nextDocument.querySelector("main#content");
+          if (!main || !nextMain) return;
+          const focusedNav = frameDocument.activeElement?.closest(
+            ".admin-types, .admin-courses",
+          );
+          if (pushHistory && destination && destination !== frameUrl)
+            frameWindow.history.pushState(null, "", destination);
+          frameDocument.title = nextDocument.title;
+          main.replaceChildren(
+            ...frameDocument.importNode(nextMain, true).childNodes,
+          );
+          if (destination) frameWindow.scrollTo(0, 0);
+          if (focusedNav)
+            main
+              .querySelector<HTMLElement>(
+                `.${focusedNav.className} [aria-current="page"]`,
+              )
+              ?.focus({ preventScroll: true });
           return;
         }
         // 프레임 전체를 새로고침하지 않아 선택값, 포커스, 스크롤 위치를 유지한다.
@@ -72,9 +105,65 @@ export default function SeminarAdminPage() {
         update("#survey-result-content");
         update(".intake-controls");
       } catch {
-        // 연결 복구 또는 다음 설문 이벤트에서 다시 조회한다.
+        if (
+          destination &&
+          !controller.signal.aborted &&
+          frame.contentDocument === frameDocument
+        )
+          frameWindow.location.assign(destination);
+      } finally {
+        if (request === controller) {
+          navigating = false;
+          if (refreshAfterNavigation) {
+            refreshAfterNavigation = false;
+            scheduleRefresh();
+          }
+        }
       }
     };
+
+    const onNavigate = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      const link = (event.target as Element | null)?.closest<HTMLAnchorElement>(
+        ".admin-types a, .admin-courses a",
+      );
+      if (
+        !link ||
+        link.origin !== window.location.origin ||
+        !link.pathname.startsWith(adminUrl + "/")
+      )
+        return;
+      event.preventDefault();
+      void refreshFrame(link.href, true);
+    };
+    const onHistory = () => {
+      if (frame.contentDocument) void refreshFrame(frame.contentDocument.URL);
+    };
+    let detachFrame = () => {};
+    const bindFrame = () => {
+      detachFrame();
+      request?.abort();
+      navigating = false;
+      const doc = frame.contentDocument;
+      const view = frame.contentWindow;
+      if (!doc || !view) return;
+      doc.addEventListener("click", onNavigate);
+      view.addEventListener("popstate", onHistory);
+      detachFrame = () => {
+        doc.removeEventListener("click", onNavigate);
+        view.removeEventListener("popstate", onHistory);
+      };
+    };
+    frame.addEventListener("load", bindFrame);
+    bindFrame();
 
     const scheduleRefresh = () => {
       clearTimeout(refreshTimer);
@@ -100,6 +189,8 @@ export default function SeminarAdminPage() {
     dashboardEvents.on("disconnect", onDisconnect);
     dashboardEvents.on("connect", onConnect);
     return () => {
+      frame.removeEventListener("load", bindFrame);
+      detachFrame();
       clearTimeout(refreshTimer);
       request?.abort();
       dashboardEvents.off("survey:changed", onSurveyChanged);
