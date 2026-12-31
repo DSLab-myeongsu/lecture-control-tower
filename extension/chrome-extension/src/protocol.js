@@ -86,7 +86,10 @@ export async function post(
 // 브라우저 세션을 유지하고 동일 RPC 연결을 재사용한다.
 const HEARTBEAT_WATCHDOG_MS = 45_000;
 const CONNECTION_TIMEOUT_MS = 10_000;
+const HEALTH_CHECK_TIMEOUT_MS = 5_000;
 const RPC_TIMEOUT_MS = 10_000;
+export const SERVER_SHUTDOWN_CLOSE_CODE = 4001;
+export const SERVER_SHUTDOWN_CLOSE_REASON = "SERVER_SHUTDOWN";
 let socket;
 let socketKey;
 let opening;
@@ -105,9 +108,27 @@ let serverShutdown = false;
 
 function isServerShutdownClose(event) {
   return (
+    event?.code === SERVER_SHUTDOWN_CLOSE_CODE ||
+    event?.reason === SERVER_SHUTDOWN_CLOSE_REASON ||
     event?.code === 1001 ||
     /server shutting down/i.test(String(event?.reason ?? ""))
   );
+}
+
+export async function checkServerHealth(serverUrl, request = fetch) {
+  try {
+    const url = new URL("/api/health", normalizeServer(serverUrl));
+    const response = await request(url, {
+      method: "GET",
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS),
+    });
+    return response?.ok === true;
+  } catch {
+    return false;
+  }
 }
 
 export function isServerShutdown() {
@@ -180,7 +201,12 @@ function failRealtime(
   if (shutdown) serverShutdown = true;
   recordFailure(key);
   disposeRealtime(error);
-  scheduleReconnect();
+  if (shutdown) {
+    // 의도된 서버 종료(4001) 시 즉시 재연결을 시도하지 않고 오프라인/대기 상태로 전환한다.
+    clearReconnect();
+  } else {
+    scheduleReconnect();
+  }
   realtimeHandlers.onClose?.({ session, serverShutdown: shutdown });
 }
 export function closeRealtime() {
@@ -248,20 +274,20 @@ function rememberSession(session, key) {
   desiredKey = key;
 }
 
-export function ensureRealtime(session) {
+export function ensureRealtime(session, options = {}) {
   if (!session?.sessionToken) return;
   const key = realtimeKey(session);
   rememberSession(session, key);
-  void connectRealtime(session, key).catch(() => {});
+  void connectRealtime(session, key, options).catch(() => {});
 }
 
-async function connectRealtime(session, key) {
+async function connectRealtime(session, key, { bypassCooldown = false } = {}) {
   if (desiredKey !== key) throw Error("실시간 연결이 변경되었습니다.");
   if (socketKey === key && opening) return opening;
   if (socketKey === key && socket?.readyState === WebSocket.OPEN) return socket;
   // 최초 연결, 자동 재연결, 사용자 RPC가 모두 동일한 재시도 제한을 사용한다.
-  if (retryKey === key && Date.now() < retryAt) {
-    scheduleReconnect();
+  if (!bypassCooldown && retryKey === key && Date.now() < retryAt) {
+    if (!serverShutdown) scheduleReconnect();
     const error = Error("실시간 연결을 다시 시도하는 중입니다.");
     if (serverShutdown) {
       error.code = "SERVER_SHUTDOWN";
@@ -272,7 +298,51 @@ async function connectRealtime(session, key) {
   clearReconnect();
   disposeRealtime();
   socketKey = key;
+
+  let cancelled = false;
   let connection;
+  let timer;
+  let resolveOpening;
+  let rejectOpening;
+  const currentOpening = new Promise((resolve, reject) => {
+    resolveOpening = resolve;
+    rejectOpening = reject;
+  });
+  opening = currentOpening;
+  cancelOpening = (error) => {
+    cancelled = true;
+    clearTimeout(timer);
+    timer = undefined;
+    rejectOpening(error);
+  };
+
+  // WebSocket 핸드셰이크(502) 오류를 방지하기 위해 서버 헬스체크를 먼저 수행한다.
+  const healthy = await checkServerHealth(session.serverUrl);
+  if (cancelled || desiredKey !== key || socketKey !== key) {
+    return currentOpening;
+  }
+  if (!healthy) {
+    const shutdown = serverShutdown;
+    const error = Error(
+      shutdown
+        ? "서버가 종료되어 대기 중입니다."
+        : "서버 상태를 확인할 수 없습니다.",
+    );
+    if (shutdown) {
+      error.code = "SERVER_SHUTDOWN";
+      error.serverShutdown = true;
+    } else {
+      recordFailure(key);
+    }
+    disposeRealtime(error);
+    if (!shutdown) {
+      scheduleReconnect();
+      realtimeHandlers.onClose?.({ session, serverShutdown: false });
+    }
+    return currentOpening;
+  }
+
+  serverShutdown = false;
   try {
     const url = new URL(
       "/api/student/companion-socket",
@@ -289,80 +359,79 @@ async function connectRealtime(session, key) {
     socket = connection;
   } catch (error) {
     failRealtime(connection, key, session, error);
-    throw error;
+    return currentOpening;
   }
-  opening = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      failRealtime(connection, key, session, Error("실시간 연결 시간 초과"));
-    }, CONNECTION_TIMEOUT_MS);
-    cancelOpening = (error) => {
-      clearTimeout(timer);
-      reject(error);
-    };
-    connection.onopen = () => {
-      if (socket !== connection) return;
-      clearTimeout(timer);
-      cancelOpening = undefined;
-      opening = undefined;
-      serverShutdown = false;
-      const reconnected = lastOpenedKey === key;
-      lastOpenedKey = key;
-      armWatchdog(connection, key, session);
-      resolve(connection);
-      realtimeHandlers.onOpen?.({ session, reconnected });
-    };
-    // 정상 서버 종료(1001)와 실제 연결 오류를 구분하여 불필요한 오류 누적 및 즉시 폴백을 방지한다.
-    connection.onclose = (event) => {
-      const shutdown = isServerShutdownClose(event);
-      failRealtime(
-        connection,
-        key,
-        session,
-        Error(shutdown ? "서버가 종료되었습니다." : "실시간 연결 실패"),
-        { serverShutdown: shutdown },
-      );
-    };
-    // 브라우저는 Upgrade 실패의 HTTP 상태(예: 502)를 제공하지 않는다.
-    connection.onerror = () => {
-      failRealtime(connection, key, session, Error("실시간 연결 실패"));
-    };
-    connection.onmessage = ({ data }) => {
-      if (socket !== connection) return;
-      armWatchdog(connection, key, session);
-      try {
-        const message = JSON.parse(data);
-        if (message.event === "realtime:heartbeat") {
-          resetRetry(key);
-          return;
-        }
-        if (message.event !== "rpc:result") {
-          if (typeof message.event === "string")
-            realtimeHandlers.onEvent?.(message.event, message.payload, session);
-          return;
-        }
-        const entry = pending.get(message.requestId);
-        if (!entry) return;
-        pending.delete(message.requestId);
-        clearTimeout(entry.timer);
-        if (message.status >= 200 && message.status < 300) {
-          resetRetry(key);
-          entry.resolve(message.data);
-        } else
-          entry.reject(
-            Object.assign(
-              Error(message.data?.error ?? "요청에 실패했습니다."),
-              {
-                status: message.status,
-                code: message.data?.code,
-              },
-            ),
-          );
-      } catch {
-        /* 잘못된 메시지는 무시 */
+
+  timer = setTimeout(() => {
+    failRealtime(connection, key, session, Error("실시간 연결 시간 초과"));
+  }, CONNECTION_TIMEOUT_MS);
+  timer.unref?.();
+
+  connection.onopen = () => {
+    if (socket !== connection) return;
+    clearTimeout(timer);
+    timer = undefined;
+    cancelOpening = undefined;
+    opening = undefined;
+    serverShutdown = false;
+    resetRetry(key);
+    const reconnected = lastOpenedKey === key;
+    lastOpenedKey = key;
+    armWatchdog(connection, key, session);
+    resolveOpening(connection);
+    realtimeHandlers.onOpen?.({ session, reconnected });
+  };
+  // 의도된 서버 종료(4001)와 실제 연결 오류를 구분하여 즉시 재연결 및 502 오류를 방지한다.
+  connection.onclose = (event) => {
+    const shutdown = isServerShutdownClose(event);
+    failRealtime(
+      connection,
+      key,
+      session,
+      Error(shutdown ? "서버가 종료되었습니다." : "실시간 연결 실패"),
+      { serverShutdown: shutdown },
+    );
+  };
+  // 브라우저는 Upgrade 실패의 HTTP 상태(예: 502)를 제공하지 않는다.
+  connection.onerror = () => {
+    failRealtime(connection, key, session, Error("실시간 연결 실패"));
+  };
+  connection.onmessage = ({ data }) => {
+    if (socket !== connection) return;
+    armWatchdog(connection, key, session);
+    try {
+      const message = JSON.parse(data);
+      if (message.event === "realtime:heartbeat") {
+        resetRetry(key);
+        return;
       }
-    };
-  });
-  return opening;
+      if (message.event !== "rpc:result") {
+        if (typeof message.event === "string")
+          realtimeHandlers.onEvent?.(message.event, message.payload, session);
+        return;
+      }
+      const entry = pending.get(message.requestId);
+      if (!entry) return;
+      pending.delete(message.requestId);
+      clearTimeout(entry.timer);
+      if (message.status >= 200 && message.status < 300) {
+        resetRetry(key);
+        entry.resolve(message.data);
+      } else
+        entry.reject(
+          Object.assign(
+            Error(message.data?.error ?? "요청에 실패했습니다."),
+            {
+              status: message.status,
+              code: message.data?.code,
+            },
+          ),
+        );
+    } catch {
+      /* 잘못된 메시지는 무시 */
+    }
+  };
+  return currentOpening;
 }
 // 일반 조회·등록·수정·삭제, 파일 전송 및 세션 라이프사이클은 HTTP를 일관되게 사용한다.
 const HTTP_ONLY_ACTIONS = new Set([

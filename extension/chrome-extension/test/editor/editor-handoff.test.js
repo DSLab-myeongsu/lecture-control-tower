@@ -109,6 +109,7 @@ for (const [name, serverUrl, expectsLocalLaunch, launchStatus = 204] of [
       globalThis.WebSocket = previousWebSocket;
     });
     t.mock.method(globalThis, "fetch", async (url, options) => {
+      if (String(url).endsWith("/api/health")) return Response.json({ ok: true });
       if (String(url).endsWith("/dashboard/dev-editor")) {
         assert.equal(expectsLocalLaunch, true);
         assert.equal(String(url), serverUrl + "/dashboard/dev-editor");

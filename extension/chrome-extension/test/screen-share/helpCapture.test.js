@@ -19,6 +19,7 @@ test("help capture consent persists and captures only when accepted", async (t) 
   let captures = 0;
   let captureFails = false;
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/api/health")) return Response.json({ ok: true });
     if (url === session.serverUrl + "/api/student/questions/list") {
       return Response.json({ questions: [] });
     }

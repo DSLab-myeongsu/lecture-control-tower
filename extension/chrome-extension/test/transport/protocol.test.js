@@ -119,6 +119,7 @@ test("Chrome realtime RPC reuses a scoped socket and sends no credentials in the
   });
   const httpCalls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/api/health")) return Response.json({ ok: true });
     httpCalls.push({ url: String(url), body: JSON.parse(init.body) });
     return Response.json({ ok: true });
   });
@@ -233,6 +234,7 @@ test("Chrome state retries over HTTP after an established socket drops or times 
   });
   const requests = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/api/health")) return Response.json({ ok: true });
     requests.push({ url, packet: JSON.parse(init.body) });
     return Response.json({ seatNumber: 1 });
   });
@@ -322,6 +324,7 @@ test("transient RPC server errors fall back only for reads and respect cooldown"
     globalThis.WebSocket = original;
   });
   t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/api/health")) return Response.json({ ok: true });
     requests.push(JSON.parse(init.body));
     return Response.json({ ok: true });
   });
@@ -411,6 +414,10 @@ test("ensureRealtime uses wss on https, dispatches survey:completed, and tracks 
     closeRealtime();
     setRealtimeHandlers({});
     globalThis.WebSocket = original;
+  });
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (String(url).endsWith("/api/health")) return Response.json({ ok: true });
+    return Response.json({ ok: true });
   });
   const prodSession = {
     ...identity,
@@ -544,49 +551,52 @@ test("initial handshake failure and tunnel outage reconnect automatically withou
     Response.json({}, { status: httpStatus }),
   );
 
-  // 502 Upgrade 실패는 브라우저에서 일반 error/close 이벤트로 전달된다.
+  // 서버가 502를 반환하는 동안에는 헬스체크 단계에서 차단되어 WebSocket 502 핸드셰이크를 생성하지 않는다.
   const first = realtimePost(session, "chrome/state");
   const rejected = assert.rejects(first, { status: 502 });
-  const staleClose = sockets[0].onclose;
-  sockets[0].onerror();
-  staleClose();
   await rejected;
+  assert.equal(sockets.length, 0, "헬스체크 502 응답 시 WebSocket을 생성하지 않는다");
   assert.equal(outages.length, 1);
   ensureRealtime(session);
   await assert.rejects(
     realtimePost(session, "chrome/signal"),
     /다시 시도하는 중/,
   );
-  assert.equal(sockets.length, 1);
+  assert.equal(sockets.length, 0);
   t.mock.timers.tick(3_749);
-  assert.equal(sockets.length, 1);
+  await Promise.resolve();
+  assert.equal(sockets.length, 0);
   t.mock.timers.tick(1);
-  assert.equal(sockets.length, 2);
-  sockets[1].onerror();
-  t.mock.timers.tick(7_500);
-  assert.equal(sockets.length, 3);
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, 0, "서버가 여전히 502이면 WebSocket을 열지 않는다");
 
+  // 서버가 복구(200)되면 다음 재연결 주기에 헬스체크 통과 후 WebSocket을 생성한다.
   httpStatus = 200;
-  sockets[2].open();
+  t.mock.timers.tick(7_500);
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, 1);
+  sockets[0].open();
   assert.equal(isRealtimeConnected(session), true);
   assert.equal(opened.length, 1);
-  sockets[2].onmessage({
+  sockets[0].onmessage({
     data: JSON.stringify({ event: "realtime:heartbeat" }),
   });
-  // 서버 종료 또는 무응답 연결도 자동 재시도.
+  // 무응답 연결(하트비트 타임아웃)도 헬스체크 후 자동 재시도한다.
   t.mock.timers.tick(45_000);
   assert.equal(isRealtimeConnected(session), false);
   t.mock.timers.tick(3_750);
-  assert.equal(sockets.length, 4);
-  sockets[3].open();
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, 2);
+  sockets[1].open();
   assert.equal(opened.at(-1).reconnected, true);
 
-  sockets[3].onclose();
+  sockets[1].onclose();
   closeRealtime();
   t.mock.timers.tick(120_000);
+  await new Promise(setImmediate);
   assert.equal(
     sockets.length,
-    4,
+    2,
     "명시적으로 연결을 종료하면 재시도하지 않는다",
   );
 });
@@ -611,11 +621,14 @@ test("switching sessions while connecting cancels the old handshake and timer", 
     closeRealtime();
     globalThis.WebSocket = original;
   });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }));
   const session = { ...identity, sessionToken: identity.ticket };
   const first = realtimePost(session, "chrome/signal");
   const rejected = assert.rejects(first, /실시간 연결이 종료/);
+  await new Promise(setImmediate);
   ensureRealtime({ ...session, clientId: crypto.randomUUID() });
   await rejected;
+  await new Promise(setImmediate);
   assert.equal(sockets[0].readyState, 3);
   assert.equal(sockets.length, 2);
   closeRealtime();
@@ -623,10 +636,11 @@ test("switching sessions while connecting cancels the old handshake and timer", 
   assert.equal(sockets.length, 2);
 });
 
-test("normal server shutdown (1001) suppresses immediate HTTP fallback and resets on reconnect", async (t) => {
+test("server shutdown (4001 SERVER_SHUTDOWN) enters standby without immediate reconnect, gates WebSocket on healthcheck, and reconnects when server returns", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 50_000 });
   const sockets = [];
   const closeEvents = [];
+  const openEvents = [];
   class ShutdownSocket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -644,10 +658,19 @@ test("normal server shutdown (1001) suppresses immediate HTTP fallback and reset
   }
   const originalWs = globalThis.WebSocket;
   const originalFetch = globalThis.fetch;
-  let fetchCalls = 0;
+  let healthStatus = 200;
+  let healthCalls = 0;
+  let nonHealthFetchCalls = 0;
   globalThis.WebSocket = ShutdownSocket;
-  globalThis.fetch = async () => {
-    fetchCalls += 1;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/api/health")) {
+      healthCalls += 1;
+      return Response.json(
+        { ok: healthStatus === 200 },
+        { status: healthStatus },
+      );
+    }
+    nonHealthFetchCalls += 1;
     throw new Error("HTTP fallback should not run during server shutdown");
   };
   t.after(() => {
@@ -660,13 +683,19 @@ test("normal server shutdown (1001) suppresses immediate HTTP fallback and reset
   const session = { ...identity, sessionToken: identity.ticket };
   setRealtimeHandlers({
     onClose: (info) => closeEvents.push(info),
+    onOpen: (info) => openEvents.push(info),
   });
   ensureRealtime(session);
+  await new Promise(setImmediate);
+  assert.equal(healthCalls, 1);
+  assert.equal(sockets.length, 1);
   sockets[0].open();
   assert.equal(isServerShutdown(), false);
 
+  // 서버 종료(4001, SERVER_SHUTDOWN) 수신 시 즉시 재연결 타이머를 걸지 않고 오프라인/대기 상태로 전환한다.
+  healthStatus = 502;
   sockets[0].readyState = 3;
-  sockets[0].onclose({ code: 1001, reason: "Server shutting down" });
+  sockets[0].onclose({ code: 4001, reason: "SERVER_SHUTDOWN" });
   assert.equal(isServerShutdown(), true);
   assert.equal(closeEvents.length, 1);
   assert.equal(closeEvents[0].serverShutdown, true);
@@ -675,10 +704,28 @@ test("normal server shutdown (1001) suppresses immediate HTTP fallback and reset
     realtimePost(session, "chrome/state", { active: true }),
     (err) => err?.code === "SERVER_SHUTDOWN" && err?.serverShutdown === true,
   );
-  assert.equal(fetchCalls, 0);
+  assert.equal(nonHealthFetchCalls, 0);
 
-  t.mock.timers.tick(5_000);
-  assert.equal(sockets.length, 2, "자동 재연결은 계속 유지된다");
+  // 시간이 지나도 4001 종료 후 자동 즉시 재연결(502 유발)을 시도하지 않는다.
+  t.mock.timers.tick(60_000);
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, 1, "4001 종료 후에는 즉시 재연결을 시도하지 않는다");
+
+  // 서버가 아직 꺼진 상태(502)에서 수동/알람 재확인 시 헬스체크만 수행하고 WebSocket은 생성하지 않는다.
+  ensureRealtime(session, { bypassCooldown: true });
+  await new Promise(setImmediate);
+  assert.equal(healthCalls, 2);
+  assert.equal(sockets.length, 1, "헬스체크 실패 시 WebSocket 502 연결을 시도하지 않는다");
+  assert.equal(isServerShutdown(), true);
+
+  // 서버가 다시 켜지면(200 OK) 헬스체크 통과 후 정상적으로 WebSocket 재연결된다.
+  healthStatus = 200;
+  ensureRealtime(session, { bypassCooldown: true });
+  await new Promise(setImmediate);
+  assert.equal(healthCalls, 3);
+  assert.equal(sockets.length, 2);
   sockets[1].open();
   assert.equal(isServerShutdown(), false);
+  assert.equal(isRealtimeConnected(session), true);
+  assert.equal(openEvents.at(-1)?.reconnected, true);
 });

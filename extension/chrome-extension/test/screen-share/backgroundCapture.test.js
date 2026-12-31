@@ -17,6 +17,7 @@ for (const seatId of ["online-1", "seat-1"]) {
     const popupUrl = "chrome-extension://test/popup.html";
     const sender = { id: "test", url: popupUrl, tab: { id: 2, windowId: 1 } };
     t.mock.method(globalThis, "fetch", async (url, init) => {
+      if (String(url).endsWith("/api/health")) return Response.json({ ok: true });
       if (url === session.serverUrl + "/api/student/questions/list") {
         return Response.json({ questions: [] });
       }

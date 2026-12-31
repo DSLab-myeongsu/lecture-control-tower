@@ -1139,8 +1139,9 @@ export function createLectureServer({
       });
     }
   }
-  server.closeEventStreams = () => {
-    if (shuttingDown) return;
+  let closeStreamsPromise = null;
+  server.closeEventStreams = (options) => {
+    if (shuttingDown) return closeStreamsPromise ?? Promise.resolve();
     shuttingDown = true;
     clearTimeout(studentsBroadcastTimer);
     studentsBroadcastTimer = null;
@@ -1154,8 +1155,12 @@ export function createLectureServer({
     shutdownStep("requestHandler", () => requestHandler.close());
     for (const student of students.values())
       shutdownStep("agentTools", () => agentTools.cancel(student));
-    shutdownStep("realtimeSockets", () => realtimeSockets.close());
+    const socketsClosed = shutdownStep("realtimeSockets", () =>
+      realtimeSockets.close(options),
+    );
     shutdownStep("transport", () => transport.close());
+    closeStreamsPromise = Promise.resolve(socketsClosed);
+    return closeStreamsPromise;
   };
   const cleanupTimer = setInterval(() => {
     const now = Date.now();

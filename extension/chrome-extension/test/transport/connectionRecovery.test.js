@@ -316,6 +316,7 @@ test("multiple popup state requests share a worker snapshot including degraded s
   let questionReads = 0;
   let networkDown = false;
   const { dispatch, advance } = setup(t, async (url) => {
+    if (url.endsWith("/api/health")) return Response.json({ ok: true });
     if (url.endsWith("/connect")) return Response.json(sessionResponse);
     if (url.endsWith("/chrome/state")) {
       stateReads++;
@@ -919,4 +920,92 @@ test("proxy 502 and 503 preserve the seat until the server confirms a new run", 
   advance();
   assert.equal((await dispatch({ type: "state" })).disconnected, true);
   assert.equal(values.session, undefined);
+});
+
+test("background enters offline standby on 4001 SERVER_SHUTDOWN, avoids WebSocket 502 while server is down, and reconnects on alarm when server returns", async (t) => {
+  let serverOnline = true;
+  let healthChecks = 0;
+  const sockets = [];
+  const { dispatch, alarm, advance } = setup(t, async (url) => {
+    if (url.endsWith("/api/health")) {
+      healthChecks += 1;
+      return serverOnline
+        ? Response.json({ ok: true, service: "lecture-control-tower" })
+        : new Response("<html>Bad Gateway</html>", { status: 502 });
+    }
+    if (url.endsWith("/connect")) return Response.json(sessionResponse);
+    if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
+    if (url.endsWith("/questions/list")) return Response.json({ questions: [] });
+    return Response.json({ ok: true });
+  });
+
+  // 실제 WebSocket 연결이 성공하는 시나리오를 시뮬레이션한다.
+  globalThis.WebSocket = class ControllableSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    constructor() {
+      this.readyState = 0;
+      sockets.push(this);
+      queueMicrotask(() => {
+        if (this.readyState === 0) {
+          this.readyState = 1;
+          this.onopen?.();
+        }
+      });
+    }
+    send(text) {
+      const msg = JSON.parse(text);
+      queueMicrotask(() =>
+        this.onmessage?.({
+          data: JSON.stringify({
+            event: "rpc:result",
+            requestId: msg.requestId,
+            status: 200,
+            data: stateResponse,
+          }),
+        }),
+      );
+    }
+    close() {
+      this.readyState = 3;
+    }
+  };
+
+  const connected = await dispatch(registration);
+  assert.equal(connected.ok, true);
+  assert.equal(sockets.length, 1);
+  assert.equal(healthChecks, 1);
+
+  // 서버가 SIGINT/SIGTERM으로 종료되며 4001 SERVER_SHUTDOWN을 전송한다.
+  serverOnline = false;
+  sockets[0].readyState = 3;
+  sockets[0].onclose({ code: 4001, reason: "SERVER_SHUTDOWN" });
+
+  // 팝업 상태 조회 시 오프라인/대기 상태를 반환하며 추가 WebSocket 연결을 시도하지 않는다.
+  const offlineState = await dispatch({ type: "state" });
+  assert.equal(offlineState.ok, true);
+  assert.equal(offlineState.result.serverOffline, true);
+  assert.equal(offlineState.result.state, null);
+  assert.equal(sockets.length, 1);
+
+  // 서버가 꺼진 상태에서 알람이 울리면 헬스체크(502)만 수행하고 WebSocket은 생성하지 않는다.
+  alarm();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(healthChecks, 2);
+  assert.equal(sockets.length, 1, "서버 종료 중에는 WebSocket 502 연결을 시도하지 않는다");
+
+  // 서버를 다시 켠 뒤 알람이 울리면 헬스체크(200) 통과 후 정상 재연결된다.
+  serverOnline = true;
+  alarm();
+  for (let i = 0; i < 6; i++) await new Promise(setImmediate);
+  assert.equal(healthChecks, 3);
+  assert.equal(sockets.length, 2);
+  assert.equal(sockets[1].readyState, 1);
+
+  advance(5000);
+  const recovered = await dispatch({ type: "state" });
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.result.serverOffline, undefined);
+  assert.deepEqual(recovered.result.state, stateResponse);
 });

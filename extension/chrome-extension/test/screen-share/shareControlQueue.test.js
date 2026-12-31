@@ -73,7 +73,7 @@ function createHarness(t, fetchImpl, initialShareState = "active") {
     }
   }
 
-  t.mock.method(globalThis, "fetch", fetchImpl);
+  t.mock.method(globalThis, "fetch", (url, init) => String(url).endsWith("/api/health") ? Promise.resolve(Response.json({ ok: true })) : fetchImpl(url, init));
   const originalWebSocket = globalThis.WebSocket;
   globalThis.WebSocket = FakeSocket;
   t.after(() => {

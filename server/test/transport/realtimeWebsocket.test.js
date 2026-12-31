@@ -558,11 +558,32 @@ test("shutdown closes active WebSockets, rejects new work, and logs completion o
   const url = `http://127.0.0.1:${server.address().port}`;
   const { socket, events } = connect(t, url, "/api/dashboard/socket");
   await waitForEvent(events, "realtime:ready");
+  const client = makeClient(t, url);
+  const student = { seatId: "online-1", clientId: randomUUID() };
+  const registration = await client.post("student/connect", {
+    seatNumber: 1,
+    attendanceMode: "online",
+    chromeOwner: true,
+    clientId: student.clientId,
+  });
+  assert.equal(registration.status, 200);
+  const studentHeaders = authHeaders("heartbeat", student, registration.data.runId);
+  const studentSocket = connect(
+    t,
+    url,
+    "/api/student/companion-socket",
+    studentHeaders,
+  );
+  await waitForEvent(studentSocket.events, "wake");
   const socketClosed = once(socket, "close");
+  const studentClosed = once(studentSocket.socket, "close");
   server.closeEventStreams();
   server.closeEventStreams();
   const [code] = await socketClosed;
   assert.equal(code, 1001);
+  const [studentCode, studentReason] = await studentClosed;
+  assert.equal(studentCode, 4001);
+  assert.equal(studentReason.toString("utf8"), "SERVER_SHUTDOWN");
   const response = await fetch(url + "/api/health");
   assert.equal(response.status, 503);
   assert.equal((await response.json()).code, "SERVER_CLOSING");

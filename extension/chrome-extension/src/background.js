@@ -1146,11 +1146,12 @@ export function initializeBackground({
       }
       return result;
     }
-    if (type === "alarm" && isServerShutdown()) {
-      ensureRealtime(session);
+    if (isServerShutdown() && ["alarm", "state"].includes(type)) {
+      if (type === "alarm") ensureRealtime(session, { bypassCooldown: true });
       return {
         ...sessionView(session),
         state: null,
+        serverOffline: true,
         warning: "서버 응답을 기다리는 중입니다. 자동으로 다시 확인합니다.",
       };
     }
@@ -1402,6 +1403,7 @@ export function initializeBackground({
           cachedState = undefined;
           notifySurveyUpdated();
         }
+        if (reconnected) notifyStateUpdated();
       }).catch(() => {});
     },
     onEvent: (event, payload, eventSession) => {

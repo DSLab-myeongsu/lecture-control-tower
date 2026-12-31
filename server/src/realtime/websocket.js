@@ -13,6 +13,8 @@ const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = MAX_BUFFER_BYTES - 4096;
 const MAX_IN_FLIGHT = 8;
 const HEARTBEAT_FRAME = JSON.stringify({ event: "realtime:heartbeat" });
+export const STUDENT_SHUTDOWN_CODE = 4001;
+export const STUDENT_SHUTDOWN_REASON = "SERVER_SHUTDOWN";
 
 export function createRealtimeSockets({
   students,
@@ -383,6 +385,7 @@ export function createRealtimeSockets({
           }
         });
         if (student) {
+          connection.isStudent = true;
           const entry = {
             student,
             companion,
@@ -564,8 +567,13 @@ export function createRealtimeSockets({
         } else if (data !== null) sendDashboardEvent(socket, data);
       }
     },
-    close({ force = false } = {}) {
-      if (closed) return;
+    close({
+      force = false,
+      studentCloseCode = STUDENT_SHUTDOWN_CODE,
+      studentCloseReason = STUDENT_SHUTDOWN_REASON,
+      graceMs = 250,
+    } = {}) {
+      if (closed) return Promise.resolve();
       closed = true;
       clearInterval(timer);
       onDashboardCountChange(0);
@@ -573,7 +581,11 @@ export function createRealtimeSockets({
       for (const socket of hub.clients) {
         if (!force && socket.readyState === 1) {
           try {
-            socket.close(1001, "Server shutting down");
+            if (socket.isStudent) {
+              socket.close(studentCloseCode, studentCloseReason);
+            } else {
+              socket.close(1001, "Server shutting down");
+            }
             pendingSockets.push(socket);
           } catch {
             socket.terminate();
@@ -582,15 +594,36 @@ export function createRealtimeSockets({
           socket.terminate();
         }
       }
-      if (pendingSockets.length) {
+      hub.close();
+      if (!pendingSockets.length) return Promise.resolve();
+      return new Promise((resolve) => {
+        let remaining = pendingSockets.length;
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(forceTimer);
+          resolve();
+        };
+        const onSocketClose = () => {
+          remaining -= 1;
+          if (remaining <= 0) finish();
+        };
         const forceTimer = setTimeout(() => {
           for (const socket of pendingSockets) {
             if (socket.readyState !== 3) socket.terminate();
           }
-        }, 250);
+          finish();
+        }, graceMs);
         forceTimer.unref();
-      }
-      hub.close();
+        for (const socket of pendingSockets) {
+          if (socket.readyState === 3) {
+            onSocketClose();
+          } else {
+            socket.once("close", onSocketClose);
+          }
+        }
+      });
     },
   };
 }

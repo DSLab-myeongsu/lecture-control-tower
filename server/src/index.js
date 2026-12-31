@@ -49,16 +49,23 @@ if (
     consoleLog.info("서버 종료 중");
     releaseRuntime();
     if (process.env.LCT_SHUTDOWN_PIPE === "1") process.stdin.destroy();
-    // 신규 HTTP 요청을 먼저 차단하고 실시간 연결과 분석 작업을 종료한다.
-    server.close();
-    server.closeEventStreams();
-    server.closeIdleConnections?.();
     // 진행 중인 HTTP 응답에 유예 시간을 주고 남은 연결을 정리한다.
     forceCloseTimer = setTimeout(() => {
       consoleLog.warn("HTTP 연결 종료 유예 시간 초과 · 남은 연결 정리");
       server.closeAllConnections();
     }, 2000);
     forceCloseTimer.unref();
+    // 연결된 모든 학생 WebSocket에 커스텀 종료 코드(4001, SERVER_SHUTDOWN)를 전송하고
+    // 정상 종료(Graceful Shutdown) 처리 후 HTTP 서버를 닫는다.
+    Promise.resolve(
+      server.closeEventStreams({
+        studentCloseCode: 4001,
+        studentCloseReason: "SERVER_SHUTDOWN",
+      }),
+    ).finally(() => {
+      if (server.listening) server.close();
+      server.closeIdleConnections?.();
+    });
   }
   server.on("listening", () => {
     if (stopping) return;
