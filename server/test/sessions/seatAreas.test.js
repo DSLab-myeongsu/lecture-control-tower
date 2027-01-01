@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { createSeatLayoutStore } from "../../src/repositories/seatLayout.js";
+import {
+  parseOnlineCode,
+  seatNumberText,
+} from "../../../shared/seat-number.mjs";
 import { createSessionActions } from "../../src/services/sessionActions.js";
 
 test("default layout shares coordinates, leaves one aisle, and uses independent numbering", () => {
@@ -37,11 +41,15 @@ test("default layout shares coordinates, leaves one aisle, and uses independent 
   );
   assert.ok(layout.seatPositions.every((seat) => seat.column !== 10));
   assert.equal(store.seatIdFor(60), "seat-60");
-  assert.equal(store.seatIdFor(12, "online"), "online-12");
+  assert.equal(store.seatIdFor(12, "online"), undefined);
 });
 
 test("unified revision, aisle validation, collision validation and connection protection", () => {
   const store = createSeatLayoutStore();
+  assert.equal(
+    store.claimOnlineSeat(1, () => false),
+    "online-1",
+  );
   const original = store.snapshot();
   const connected = new Set(["seat-1", "online-1"]);
   assert.equal(
@@ -135,7 +143,9 @@ test("unified revision, aisle validation, collision validation and connection pr
     ).status,
     200,
   );
-  assert.equal(store.seatIdFor(13, "online"), "online-61");
+  // 온라인 좌석을 추가해도 입력된 번호는 유지하고 나머지만 빈 좌석 번호로 채운다.
+  assert.equal(store.seatIdFor(1, "online"), "online-1");
+  assert.equal(store.seatIdFor(10012, "online"), "online-61");
 });
 
 test("online seat count limit still applies across the unified grid", () => {
@@ -160,6 +170,13 @@ test("online seat count limit still applies across the unified grid", () => {
 
 test("connected high numbers survive deletion and reserve their numbers", () => {
   const store = createSeatLayoutStore();
+  const inUse = new Set(
+    Array.from({ length: 9 }, (_, index) => `online-${index + 1}`),
+  );
+  assert.equal(
+    store.claimOnlineSeat(1234, (id) => inUse.has(id)),
+    "online-10",
+  );
   const original = store.snapshot();
   const connected = new Set(["seat-60", "online-10"]);
   const remaining = original.seatPositions.filter(
@@ -178,9 +195,9 @@ test("connected high numbers survive deletion and reserve their numbers", () => 
   );
   assert.equal(result.status, 200);
   assert.equal(store.seatIdFor(60), "seat-60");
-  assert.equal(store.seatIdFor(10, "online"), "online-10");
+  assert.equal(store.seatIdFor(1234, "online"), "online-10");
   assert.equal(store.seatIdFor(1), "seat-2");
-  assert.equal(store.seatIdFor(2, "online"), "online-2");
+  assert.equal(store.seatIdFor(10002, "online"), "online-2");
   assert.equal(store.seatIdFor(2), undefined);
   assert.equal(store.numberFor("seat-60"), 60);
   assert.equal(store.update(store.snapshot(), connected).status, 200);
@@ -227,7 +244,7 @@ test("adding seats renumbers both areas left to right without relocating IDs", (
   };
   assert.equal(store.update(candidate).status, 200);
   assert.equal(store.seatIdFor(1), "seat-61");
-  assert.equal(store.seatIdFor(1, "online"), "online-62");
+  assert.equal(store.seatIdFor(10001, "online"), "online-62");
   assert.deepEqual(
     store.snapshot().seatPositions.find((seat) => seat.id === "seat-61"),
     { id: "seat-61", row: 0, column: 0, seatNumber: 1 },
@@ -336,6 +353,12 @@ test("online and onsite column expansions preserve protected coordinates and num
       original.seatPositions.find((seat) => seat.id === id),
     );
   }
+  const inUse = new Set(["online-1", "online-2"]);
+  assert.equal(
+    store.claimOnlineSeat(3, (id) => inUse.has(id)),
+    "online-3",
+  );
+  const beforeOnline = store.snapshot();
   const protectedOnline = new Set(["online-3"]);
   const onlineAdditions = Array.from({ length: 6 }, (_, row) => ({
     id: `online-${67 + row}`,
@@ -344,17 +367,17 @@ test("online and onsite column expansions preserve protected coordinates and num
   }));
   const onlineExpanded = store.update(
     {
-      ...expanded.layout,
+      ...beforeOnline,
       gridColumns: 16,
       nextSeatId: 73,
-      seatPositions: [...expanded.layout.seatPositions, ...onlineAdditions],
+      seatPositions: [...beforeOnline.seatPositions, ...onlineAdditions],
     },
     protectedOnline,
   );
   assert.equal(onlineExpanded.status, 200);
   assert.deepEqual(
     onlineExpanded.layout.seatPositions.find((seat) => seat.id === "online-3"),
-    expanded.layout.seatPositions.find((seat) => seat.id === "online-3"),
+    beforeOnline.seatPositions.find((seat) => seat.id === "online-3"),
   );
 });
 
@@ -474,4 +497,89 @@ test("onsite column 11 shifts the online block while preserving active and recov
     ).status,
     409,
   );
+});
+
+const notInUse = () => false;
+
+test("online learners receive a seat numbered with the four digits they typed", () => {
+  const store = createSeatLayoutStore();
+  const revision = store.snapshot().revision;
+  assert.equal(store.claimOnlineSeat(12, notInUse), "online-1");
+  assert.equal(store.claimOnlineSeat(10000, notInUse), "online-2");
+  // 같은 번호의 현장 좌석과 구분하며 다시 접속하면 같은 좌석을 사용한다.
+  assert.equal(store.seatIdFor(12), "seat-12");
+  assert.equal(store.claimOnlineSeat(12, notInUse), "online-1");
+  assert.equal(store.numberFor("online-2"), 10000);
+  assert.equal(store.snapshot().revision, revision);
+});
+
+test("online seats are added automatically and then reused from disconnected learners", () => {
+  const store = createSeatLayoutStore();
+  const inUse = new Set();
+  for (let number = 1; number <= 100; number++)
+    inUse.add(store.claimOnlineSeat(number, (id) => inUse.has(id)));
+  const { seatPositions, gridRows, gridColumns } = store.snapshot();
+  const online = seatPositions.filter((seat) => seat.id.startsWith("online-"));
+  assert.equal(inUse.size, 100);
+  assert.equal(online.length, 100);
+  assert.equal(
+    new Set(seatPositions.map((seat) => `${seat.row}:${seat.column}`)).size,
+    seatPositions.length,
+  );
+  assert.ok(
+    seatPositions.every(
+      (seat) => seat.row < gridRows - 1 && seat.column < gridColumns - 1,
+    ),
+  );
+  assert.equal(store.update(store.snapshot(), inUse).status, 200);
+  assert.equal(
+    store.claimOnlineSeat(5678, (id) => inUse.has(id)),
+    null,
+  );
+  const released = store.seatIdFor(50, "online");
+  inUse.delete(released);
+  assert.equal(
+    store.claimOnlineSeat(5678, (id) => inUse.has(id)),
+    released,
+  );
+  assert.equal(store.seatIdFor(50, "online"), undefined);
+});
+
+test("typed numbers survive a TA edit and are cleared when the server restarts", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "lct-online-code-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, "layout.json");
+  const store = createSeatLayoutStore(file);
+  const draft = store.snapshot();
+  store.claimOnlineSeat(1234, notInUse);
+  // 편집 중에 수강생이 접속해도 저장할 수 있고 입력한 번호를 유지한다.
+  assert.equal(store.update(draft, new Set(["online-1"])).status, 200);
+  assert.equal(store.seatIdFor(1234, "online"), "online-1");
+  const restarted = createSeatLayoutStore(file);
+  assert.equal(restarted.seatIdFor(1234, "online"), undefined);
+  assert.equal(restarted.numberFor("online-1"), 10001);
+});
+
+test("learners with the same digits keep their own ordered numbers", () => {
+  const store = createSeatLayoutStore();
+  assert.equal(store.claimOnlineSeat(1234, notInUse, "first"), "online-1");
+  assert.equal(store.claimOnlineSeat(1234, notInUse, "second"), "online-2");
+  assert.equal(store.claimOnlineSeat(1234, notInUse, "third"), "online-3");
+  assert.equal(
+    seatNumberText("online-2", store.numberFor("online-2")),
+    "1234-2",
+  );
+  // 접속을 해제한 뒤 다시 들어와도 기기마다 처음 배정된 좌석을 사용한다.
+  assert.equal(store.claimOnlineSeat(1234, notInUse, "second"), "online-2");
+  assert.equal(store.onlineSeatFor(1234, "first"), "online-1");
+  assert.equal(store.onlineSeatFor(1234, "other"), null);
+  assert.equal(store.update(store.snapshot()).status, 200);
+  assert.equal(store.numberFor("online-3"), 301234);
+});
+
+test("online numbers are read and displayed in the same form", () => {
+  for (const text of ["0012", "0000", "1234-2", "0000-100"])
+    assert.equal(seatNumberText("online-1", parseOnlineCode(text)), text);
+  for (const text of ["12", "12345", "1234-1", "1234-0", "1234-101", "1234-"])
+    assert.equal(parseOnlineCode(text), null);
 });

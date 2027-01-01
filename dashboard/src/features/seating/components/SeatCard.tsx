@@ -94,7 +94,8 @@ function SeatCard({
         </span>
       )}
       <SeatIcon size={22} aria-hidden="true" />
-      <strong>{seat.label}</strong>
+      {/* 온라인 여부는 아이콘으로 구분하므로 좁은 칸에는 번호만 표시한다. */}
+      <strong>{seat.label.replace(/^온라인 /, "")}</strong>
       <span className="lct-seat-indicators">
         {!statusKnown ? (
           <small>확인 불가</small>

@@ -1,3 +1,4 @@
+import { parseOnlineCode } from "../../../shared/seat-number.mjs";
 import { LEGACY_PACE, SEAT_LIMIT } from "./questions.js";
 
 export const TEXT_LIMIT = 600;
@@ -14,6 +15,10 @@ export const validSeat = (value) =>
   typeof value === "string" &&
   value.length <= SEAT_LIMIT &&
   /^[0-9]+$/.test(value);
+
+// 온라인 수강생의 좌석 번호는 전화번호 끝 4자리이며 같은 번호가 있으면 1234-2로 구분한다.
+export const validSeatIn = (value, area) =>
+  area === "online" ? parseOnlineCode(value) !== null : validSeat(value);
 
 export function ratingAverage(question, counts) {
   let answered = 0;

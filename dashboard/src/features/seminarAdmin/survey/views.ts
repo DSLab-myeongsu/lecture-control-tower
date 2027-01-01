@@ -3,6 +3,7 @@ import {
   donutCircles,
   emptyColor,
 } from "../../../../../shared/survey-chart.mjs";
+import { ONLINE_CODE_HINT } from "../../../../../shared/seat-number.mjs";
 import type { SurveyResultModel } from "../../../../../server/src/survey/summary.js";
 import type {
   Course,
@@ -33,6 +34,13 @@ const esc = (value: unknown) =>
   );
 
 const join = (values: string[]) => values.join("");
+
+// 추가 자료 주소를 제외한 화면 안의 주소를 설문 주소로 바꾼다.
+export const withPrefix = (html: string, prefix: string) =>
+  html.replace(
+    /((?:href|action)=")\/(?!\/|handouts")/g,
+    (_, attribute) => attribute + prefix + "/",
+  );
 const current = (selected: boolean) => (selected ? ' aria-current="page"' : "");
 const ratingLabels: Record<string, string> = {
   satisfaction: "전체 만족도",
@@ -40,7 +48,12 @@ const ratingLabels: Record<string, string> = {
   usefulness: "활용 가능성",
 };
 
-function page(title: string, content: string, admin = false) {
+function page(
+  title: string,
+  content: string,
+  admin = false,
+  footerBrand = true,
+) {
   const brand = admin ? "AI 세미나 관리자" : "AI 세미나";
   const footer = admin
     ? "강사용 응답 관리"
@@ -54,7 +67,7 @@ function page(title: string, content: string, admin = false) {
 <a class="skip" href="#content">본문 바로가기</a>
 ${admin ? `<header class="site-header"><div class="shell header-inner"><a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>${brand}</a></div></header>` : ""}
 <main id="content" class="shell">${content}</main>
-<footer class="site-footer"><div class="shell footer-inner"><span>${brand}</span><span>${footer}</span></div></footer>
+<footer class="site-footer"><div class="shell footer-inner"><span>${footerBrand ? brand : ""}</span><span>${footer}</span></div></footer>
 </body></html>`;
 }
 
@@ -74,12 +87,23 @@ function questionBlock(
   const extra = question.required
     ? ""
     : '<span class="optional">선택 응답</span>';
-  const hint = question.hint
-    ? `<p class="hint" id="${key}-hint">${esc(question.hint)}</p>`
+  const online = question.key === SEAT.key && seatArea === "online";
+  const hintText = online ? ONLINE_CODE_HINT : question.hint;
+  // 참여 유형을 아직 선택하지 않은 경우에는 온라인 입력 방법을 함께 안내한다.
+  const onlineNote =
+    question.key === SEAT.key && !seatArea
+      ? `<span class="online-seat-note">온라인 수강생은 좌석 번호 대신 ${ONLINE_CODE_HINT}</span>`
+      : online
+        ? '<span class="online-seat-note">1234-2처럼 배정된 번호가 있으면 그대로 입력해 주세요.</span>'
+        : "";
+  const hint = hintText
+    ? `<p class="hint" id="${key}-hint">${esc(hintText)}${onlineNote}</p>`
     : "";
   const errorText =
     question.key === SEAT.key
-      ? `좌석 번호를 ${SEAT_LIMIT}자리 이내의 숫자로 입력해 주세요.`
+      ? online
+        ? ONLINE_CODE_HINT
+        : `좌석 번호를 ${SEAT_LIMIT}자리 이내의 숫자로 입력해 주세요.`
       : question.otherLabel && selected === question.otherLabel
         ? `기타 항목을 1~${TEXT_LIMIT}자로 입력해 주세요.`
         : question.options.length
@@ -88,7 +112,7 @@ function questionBlock(
   const warning = error
     ? `<p class="field-error" id="${key}-error">${errorText}</p>`
     : "";
-  const descriptions = [question.hint && `${key}-hint`, error && `${key}-error`]
+  const descriptions = [hintText && `${key}-hint`, error && `${key}-error`]
     .filter(Boolean)
     .join(" ");
   const describedBy = descriptions ? ` aria-describedby="${descriptions}"` : "";
@@ -97,9 +121,10 @@ function questionBlock(
     position === null
       ? ""
       : `<span class="question-number">${String(position).padStart(2, "0")}</span>`;
-  const legend = `<legend>${number}${esc(question.title)} ${extra}</legend>`;
+  const title = online ? "온라인 좌석 번호" : question.title;
+  const legend = `<legend>${number}${esc(title)} ${extra}</legend>`;
   if (question.key === SEAT.key)
-    return `<fieldset class="question seat-question">${legend}${hint}${warning}<input type="text" name="${key}" inputmode="numeric" pattern="[0-9]+" maxlength="${SEAT_LIMIT}" value="${esc(selected)}" autocomplete="off" aria-label="${esc(question.title)}"${describedBy} required>${seatAreaField(seatArea)}</fieldset>`;
+    return `<fieldset class="question seat-question">${legend}${hint}${warning}<input type="text" name="${key}" inputmode="numeric" pattern="${seatArea === "onsite" ? "[0-9]+" : "[0-9]+(-[0-9]+)?"}" maxlength="${SEAT_LIMIT}" value="${esc(selected)}" autocomplete="off" aria-label="${esc(title)}"${describedBy} required>${seatAreaField(seatArea)}</fieldset>`;
   if (!question.options.length)
     return `<fieldset class="question text-question"${describedBy}>${legend}${hint}${warning}<textarea name="${key}" rows="4" maxlength="${TEXT_LIMIT}"${describedBy}${required} aria-label="${esc(question.title)}">${esc(selected)}</textarea><p class="text-limit">최대 ${TEXT_LIMIT}자</p></fieldset>`;
   if (question.otherLabel) {
@@ -133,10 +158,11 @@ export function evaluationEntry(
   submissionId = "",
   runId: string | null = null,
   seatArea = "",
+  surveyId = "",
 ) {
   return page(
     "강의 후 설문 시작",
-    `<section class="message-panel narrow-panel seat-panel"><p class="tag">${esc(course.title)}</p><h1>강의 후 설문 시작</h1><p>본인의 좌석 번호를 입력하면 평가 문항이 열립니다.</p><form action="/evaluation/start" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}"><input type="hidden" name="run_id" value="${esc(runId)}">${questionBlock(SEAT, null, seat, error, "", seatArea)}<button class="button primary" type="submit">평가 문항 열기</button></form></section>`,
+    `<section class="message-panel narrow-panel seat-panel"><p class="tag">${esc(course.title)}</p><h1>강의 후 설문 시작</h1><p>본인의 좌석 번호를 입력하면 평가 문항이 열립니다.</p><form action="/evaluation/start" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}"><input type="hidden" name="run_id" value="${esc(runId)}"><input type="hidden" name="survey_id" value="${esc(surveyId)}">${questionBlock(SEAT, null, seat, error, "", seatArea)}<button class="button primary" type="submit">평가 문항 열기</button></form></section>`,
   );
 }
 
@@ -149,7 +175,13 @@ export function surveyPage(
     evaluation = false,
     surveyRound = 1n,
     runId = null,
-  }: { evaluation?: boolean; surveyRound?: bigint; runId?: string | null } = {},
+    surveyId = "",
+  }: {
+    evaluation?: boolean;
+    surveyRound?: bigint;
+    runId?: string | null;
+    surveyId?: string;
+  } = {},
 ) {
   const questions = evaluation ? evaluationQuestions(course) : course.questions;
   const formName = evaluation ? "강의 후 설문" : "강의 전 설문";
@@ -157,10 +189,10 @@ export function surveyPage(
   const seat = esc(answers.seat);
   const seatArea = answers.seat_area ?? "";
   const seatNote = evaluation
-    ? `<p class="seat-note">${seatArea === "online" ? "온라인 " : seatArea === "onsite" ? "현장 " : ""}좌석 번호 <strong>${seat}</strong> <a href="/evaluation?submission_id=${encodeURIComponent(submissionId)}">좌석 다시 입력</a></p>`
+    ? `<p class="seat-note">${seatArea === "online" ? "온라인 " : seatArea === "onsite" ? "현장 " : ""}좌석 번호 <strong>${seat}</strong> <a href="/evaluation?${esc(new URLSearchParams({ submission_id: submissionId, seat_area: seatArea, survey_id: surveyId }))}">좌석 다시 입력</a></p>`
     : "";
   const hiddenField = evaluation
-    ? `<input type="hidden" name="seat" value="${seat}"><input type="hidden" name="seat_area" value="${esc(seatArea)}">`
+    ? `<input type="hidden" name="seat" value="${seat}"><input type="hidden" name="seat_area" value="${esc(seatArea)}"><input type="hidden" name="survey_id" value="${esc(surveyId)}">`
     : `<input type="hidden" name="survey_round" value="${esc(surveyRound)}">`;
   const purpose = evaluation
     ? "답변은 강의 개선과 설문 결과 분석에 활용합니다."
@@ -168,26 +200,54 @@ export function surveyPage(
   const privacy = evaluation
     ? "이름과 연락처 없이 응답합니다. 주관식에는 개인을 알아볼 수 있는 정보를 적지 말아주세요."
     : "이름과 연락처 없이 응답합니다. 연령대, 산업, 직무는 건너뛸 수 있습니다.";
+  // 온라인 수강생에게는 전화번호 일부를 받으므로 사용 목적을 함께 안내한다.
+  const phoneNotice =
+    seatArea === "onsite"
+      ? ""
+      : " 온라인 수강생의 전화번호 끝 4자리는 좌석 구분과 추가 자료 전달에만 사용합니다.";
   const errorMessage = errors.length
     ? '<p class="form-error" role="alert">표시된 문항의 응답을 확인해 주세요.</p>'
     : "";
   return page(
     `${course.title} ${formName}`,
-    `<div class="survey-layout"><section class="survey-intro"><span class="tag">${esc(course.tag)} · ${formName}</span><h1>${esc(course.title)}</h1><p>${esc(purpose)}</p>${seatNote}<div class="survey-details"><strong>${questions.length}문항 · 약 ${evaluation ? "2~3분" : "1~2분"}</strong><p>${esc(privacy)}</p></div></section>
+    `<div class="survey-layout"><section class="survey-intro"><span class="tag">${esc(course.tag)} · ${formName}</span><h1>${esc(course.title)}</h1><p>${esc(purpose)}</p>${seatNote}<div class="survey-details"><strong>${questions.length}문항 · 약 ${evaluation ? "2~3분" : "1~2분"}</strong><p>${esc(privacy + phoneNotice)}</p></div></section>
 <form class="survey-form" action="${formPath}" method="post"><input type="hidden" name="submission_id" value="${esc(submissionId)}"><input type="hidden" name="run_id" value="${esc(runId)}">${hiddenField}${errorMessage}${join(questions.map((question, index) => questionBlock(question, index + 1, answers[question.key], errors.includes(question.key), answers[question.key + "_other"], seatArea)))}<div class="form-actions"><button class="button primary" type="submit">${evaluation ? "평가 제출" : "응답 제출"}</button></div></form></div>`,
   );
 }
 
-export function thanks(course: Course, evaluation = false) {
+export function thanks(
+  course: Course,
+  evaluation = false,
+  {
+    evaluationId = "",
+    surveyId = "",
+    onlineSeat = "",
+    error = "",
+  }: {
+    evaluationId?: string;
+    surveyId?: string;
+    onlineSeat?: string;
+    error?: string;
+  } = {},
+) {
   const title = evaluation
     ? "강의 후 설문을 제출했습니다"
     : "응답을 제출했습니다";
   const details = evaluation
     ? "소중한 의견을 남겨주셔서 감사합니다. 강의 개선에 활용하겠습니다."
     : "참여해 주셔서 감사합니다. 보내주신 답변을 강의 준비에 반영하겠습니다.";
+  // 같은 번호가 있어 1234-2로 배정된 수강생도 본인의 번호를 확인할 수 있게 한다.
+  const seatNote = onlineSeat
+    ? `<p class="assigned-seat">내 온라인 좌석 번호 <strong>${esc(onlineSeat)}</strong></p>`
+    : "";
+  const handout = evaluationId
+    ? `<form class="handout-form" action="/handouts" method="post"><input type="hidden" name="course" value="${esc(course.slug)}"><input type="hidden" name="evaluation" value="${esc(evaluationId)}"><input type="hidden" name="submission" value="${esc(surveyId)}"><input type="hidden" name="seat" value="${esc(onlineSeat)}">${error ? `<p class="form-error" role="alert">${esc(error)}</p>` : ""}<button class="button primary" type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>강의 추가 자료 다운받기</button></form>`
+    : "";
   return page(
     title,
-    `<section class="message-panel"><span class="message-icon" aria-hidden="true">✓</span><p class="tag">${esc(course.title)}</p><h1>${title}</h1><p>${details}</p></section>`,
+    `<section class="message-panel done-panel"><span class="message-icon" aria-hidden="true">✓</span><p class="tag">${esc(course.title)}</p><h1>${title}</h1><p>${details}</p>${seatNote}${handout}</section>`,
+    false,
+    false,
   );
 }
 
@@ -231,7 +291,9 @@ function renderResults(model: SurveyResultModel) {
         : `<p class="average-score">평균 <strong>${question.average.toFixed(2)}</strong> / 5점</p>`;
     const segments = surveySegments(question.options, model.count);
     const donut = question.key === "industry" || question.key === "job";
-    const items = segments.map(({ label, count, percent, color, fraction }) => {
+    // 산업과 직무는 선택지가 많으므로 응답이 있는 항목만 표시한다.
+    const shown = donut ? segments.filter(({ count }) => count) : segments;
+    const items = shown.map(({ label, count, percent, color, fraction }) => {
       const marker = donut
         ? `<svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="${color}"/></svg>`
         : "";

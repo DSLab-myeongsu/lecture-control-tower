@@ -1481,7 +1481,7 @@ test("online students do not block unified layout saves", async (t) => {
 });
 
 test(
-  "online seat 100 is delivered through initial WebSocket, updates, reconnect and disconnect",
+  "online seat is delivered through initial WebSocket, updates, reconnect and disconnect",
   CONNECTION_TEST_OPTIONS,
   async (t) => {
     const dashboard = await setup(t);
@@ -1505,15 +1505,15 @@ test(
     assert.deepEqual(await dashboard.nextSnapshot(), []);
     const clientId = randomUUID();
     const registration = await dashboard.post("student/connect", {
-      seatNumber: 100,
+      seatNumber: 9876,
       attendanceMode: "online",
       clientId,
     });
     assert.equal(registration.status, 200);
-    assert.equal(registration.data.seatId, "online-148");
+    assert.equal(registration.data.seatId, "online-1");
     const connected = await dashboard.nextSnapshot();
-    assert.equal(connected[0].seatId, "online-148");
-    assert.equal(connected[0].seatNumber, 100);
+    assert.equal(connected[0].seatId, "online-1");
+    assert.equal(connected[0].seatNumber, 9876);
     assert.equal(connected[0].isConnected, true);
     const reloadedDashboard = await connectDashboard(
       t,
@@ -1522,12 +1522,12 @@ test(
     );
     assert.equal(
       (await reloadedDashboard.nextSnapshot())[0].seatId,
-      "online-148",
+      "online-1",
     );
     assert.equal(
       (
         await dashboard.post("student/disconnect", {
-          seatId: "online-148",
+          seatId: "online-1",
           clientId,
         })
       ).status,
@@ -1545,19 +1545,17 @@ test(
     const dashboard = await setup(t);
     const original = await dashboard.nextLayout();
     assert.deepEqual(await dashboard.nextSnapshot(), []);
-    const missingOnlineNumber =
-      original.seatPositions.filter((seat) => seat.id.startsWith("online-"))
-        .length + 1;
-    assert.equal(
-      (
-        await dashboard.post("student/connect", {
-          seatNumber: missingOnlineNumber,
-          attendanceMode: "online",
-          clientId: randomUUID(),
-        })
-      ).status,
-      400,
-    );
+    for (const seatNumber of [0, 10001])
+      assert.equal(
+        (
+          await dashboard.post("student/connect", {
+            seatNumber,
+            attendanceMode: "online",
+            clientId: randomUUID(),
+          })
+        ).status,
+        400,
+      );
     const clientId = randomUUID();
     assert.equal(
       (
@@ -1570,6 +1568,7 @@ test(
       200,
     );
     assert.equal((await dashboard.nextSnapshot())[0].seatId, "online-1");
+    await dashboard.nextLayout();
     const onlineDraft = original;
     assert.equal(
       (
@@ -1612,7 +1611,7 @@ test(
     assert.equal(
       updated.data.seatPositions.find((seat) => seat.id === "online-4")
         .seatNumber,
-      3,
+      10002,
     );
     const students = await dashboard.nextSnapshot();
     assert.equal(students[0].seatId, "online-1");
@@ -1634,8 +1633,38 @@ test(
           clientId: randomUUID(),
         })
       ).status,
-      409,
+      // 다른 기기에서 같은 번호를 입력하면 뒤에 순서를 붙인 좌석을 배정한다.
+      200,
     );
+  },
+);
+
+test(
+  "online learners connect with typed digits and a duplicate receives an ordered number",
+  CONNECTION_TEST_OPTIONS,
+  async (t) => {
+    const dashboard = await setup(t);
+    await dashboard.nextLayout();
+    const connect = (seatNumber, attendanceMode, clientId = randomUUID()) =>
+      dashboard.post("student/connect", {
+        seatNumber,
+        attendanceMode,
+        clientId,
+      });
+    const first = await connect(12, "online");
+    assert.equal(first.data.seatId, "online-1");
+    const layout = await dashboard.nextLayout();
+    assert.equal(
+      layout.seatPositions.find(({ id }) => id === "online-1").seatNumber,
+      12,
+    );
+    // 같은 번호의 현장 좌석은 별도로 접속한다.
+    assert.equal((await connect(12, "onsite")).data.seatId, "seat-12");
+    const duplicate = await connect(12, "online");
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.data.seatId, "online-2");
+    assert.equal(duplicate.data.seatNumber, 200012);
+    assert.equal((await connect(3456, "online")).data.seatId, "online-3");
   },
 );
 

@@ -101,15 +101,36 @@ class Downloads:
         if not is_registered(lecture_id):
             raise DownloadError("아직 준비된 추가 자료가 없습니다.")
         try:
-            found = self.report(submission_id, course, lecture_id)
+            row = find_row(self.responses, submission_id) or self.online_answer(evaluation)
+            found = self.report(row, course, lecture_id)
         except Exception as e:  # noqa: BLE001
             # 리포트에 문제가 있어도 요약본은 제공한다.
             self.say(f"리포트를 내보내지 못해 요약본을 제공합니다. {e or type(e).__name__}", "")
             found = None
         return found or (self.handouts.summary(lecture_id).read_bytes(), summary_name(lecture_id))
 
-    def report(self, submission_id: str, course: str, lecture_id: LectureId) -> tuple[bytes, str] | None:
-        row = find_row(self.responses, submission_id)
+    def online_answer(self, evaluation: dict) -> dict | None:
+        """제출 번호가 없는 온라인 수강생의 강의 전 설문을 전화번호 끝 4자리로 찾는다.
+
+        같은 번호의 응답이 여러 개이면 다른 수강생의 리포트일 수 있으므로 사용하지 않는다.
+        """
+        seat = evaluation.get("answers", {})
+        if seat.get("seat_area") != "online" or not evaluation.get("runId"):
+            return None
+        found = []
+        for submission_id in _file_index(self.responses) or {}:
+            row = find_row(self.responses, submission_id)
+            if (
+                row
+                and row.get("course") == evaluation["course"]
+                and row.get("runId") == evaluation["runId"]
+                and row["answers"].get("seat_area") == "online"
+                and row["answers"].get("seat") == seat.get("seat")
+            ):
+                found.append(row)
+        return found[0] if len(found) == 1 else None
+
+    def report(self, row: dict | None, course: str, lecture_id: LectureId) -> tuple[bytes, str] | None:
         if row is None or row.get("course") != course:
             return None
         persona = to_persona(row)

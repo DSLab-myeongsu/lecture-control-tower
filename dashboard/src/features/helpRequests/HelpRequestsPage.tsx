@@ -1,3 +1,4 @@
+import { seatNumberText } from "../../../../shared/seat-number.mjs";
 import {
   CaptureLabelSummary,
   StudentAttachment,
@@ -322,11 +323,14 @@ export default function HelpRequestsPage({
                 <div>
                   <h3>
                     {request.seatId.startsWith("online-") ? "온라인 " : ""}
-                    {!isArchive &&
-                    studentStatuses[request.seatId]?.activeHelpRequestId ===
-                      request.id
-                      ? studentStatuses[request.seatId].seatNumber
-                      : request.seatNumber}
+                    {seatNumberText(
+                      request.seatId,
+                      !isArchive &&
+                        studentStatuses[request.seatId]?.activeHelpRequestId ===
+                          request.id
+                        ? studentStatuses[request.seatId].seatNumber
+                        : request.seatNumber,
+                    )}
                     번 좌석
                   </h3>
                   <p>호출 시각: {formatTime(request.requestedAt)}</p>

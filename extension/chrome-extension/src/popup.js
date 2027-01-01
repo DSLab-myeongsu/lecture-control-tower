@@ -1,5 +1,9 @@
 import { createPopupParentChannel } from "./floatingMessages.js";
 import { requestEditorLaunch } from "./editorLaunch.js";
+import {
+  isOrderedOnlineNumber,
+  seatNumberText,
+} from "../../../shared/seat-number.mjs";
 import { mountInstructorPanel } from "./instructorFloating.js";
 import {
   setText,
@@ -303,6 +307,22 @@ function updateJoinMode() {
   element("seat-field").hidden = instructor;
   element("seat").disabled = instructor;
   element("seat").required = !instructor;
+  // 온라인 수강생은 좌석 번호 대신 전화번호 끝 4자리를 입력한다.
+  const onlineMode =
+    document.querySelector('input[name="mode"]:checked').value === "online";
+  setText(
+    document.querySelector('label[for="seat"]'),
+    onlineMode ? "전화번호 끝 4자리" : "좌석 번호",
+  );
+  element("seat-hint").hidden = !onlineMode;
+  const seatInput = element("seat");
+  if (onlineMode) {
+    setAttribute(seatInput, "pattern", "[0-9]{4}");
+    setAttribute(seatInput, "maxlength", "4");
+  } else {
+    setAttribute(seatInput, "pattern", "[0-9]{1,5}");
+    setAttribute(seatInput, "maxlength", "5");
+  }
   setText(
     document.querySelector('label[for="code"]'),
     instructor ? "강사 접속 코드" : "강의 접속 코드",
@@ -355,13 +375,6 @@ function renderView(data) {
     });
   }
   element("instructor").hidden = !instructor;
-  // 플로팅에서는 숨기되 Chrome 확장 자체 팝업에서는 동의 철회를 유지한다.
-  element("editor-revoke").hidden =
-    parentChannel.embedded ||
-    instructor ||
-    !data.connected ||
-    data.disconnectPending ||
-    data.editorConsent?.workSharingAllowed !== true;
   if (instructor) {
     sharePreparing = false;
     sendParentMessage({ unreadReplies: 0 });
@@ -476,9 +489,19 @@ function renderView(data) {
     : data.registrationPending
       ? "접속 확인 대기 중"
       : connected
-        ? `${data.online ? "온라인" : "현장"} ${data.seatNumber}번${statePending ? " · 확인 중" : ""}`
+        ? `${data.online ? "온라인" : "현장"} ${seatNumberText(data.online ? "online-" : "", data.seatNumber)}번${statePending ? " · 확인 중" : ""}`
         : "미접속";
   setText(element("connection"), connectionText);
+  // 끝 4자리가 같은 수강생이 있어 번호가 바뀐 경우에만 안내한다.
+  const reordered =
+    connected && data.online && isOrderedOnlineNumber(data.seatNumber);
+  element("seat-notice").hidden = !reordered;
+  setText(
+    element("seat-notice"),
+    reordered
+      ? `같은 번호를 쓰는 수강생이 있어 ${seatNumberText("online-", data.seatNumber)}번으로 배정되었습니다. 설문조사에도 이 번호가 자동으로 입력됩니다.`
+      : "",
+  );
   setAttribute(
     element("connection"),
     "data-connected",
@@ -715,13 +738,6 @@ element("editor-ticket").onclick = () => {
   if (busy) return;
   void runButtonAction(element("editor-ticket"), () =>
     run({ type: "editor-ticket" }),
-  );
-};
-element("editor-revoke").onclick = () => {
-  if (busy || parentChannel.embedded) return;
-  element("editor-consent").reset();
-  void runButtonAction(element("editor-revoke"), () =>
-    run({ type: "editor-revoke" }),
   );
 };
 element("editor-consent").addEventListener("change", () => {

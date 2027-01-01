@@ -7,6 +7,11 @@ import {
   evaluationQuestions,
 } from "../../server/src/survey/questions.js";
 
+import {
+  ZERO_ONLINE_NUMBER,
+  formatOnlineCode,
+} from "../../shared/seat-number.mjs";
+
 const course = COURSES.find(({ slug }) => slug === "ai-agents");
 const summary = (isError) => ({
   schemaVersion: 1,
@@ -123,6 +128,9 @@ export async function configureSeats(client, students) {
     // 표시 번호와 고유 ID를 구분하고, 신규 ID는 서버의 공용 발급 번호부터 사용한다.
     const id =
       existingIds.get(`${prefix}-${student.number}`) ??
+      (student.online
+        ? existingIds.get(`online-${ZERO_ONLINE_NUMBER + student.number}`)
+        : undefined) ??
       `${prefix}-${nextSeatId++}`;
     return {
       id,
@@ -140,10 +148,10 @@ export async function configureSeats(client, students) {
   // 서버가 확정한 표시 번호와 ID로 이후 접속 및 실시간 통신을 수행한다.
   const assignedIds = indexSeatIds(updatedLayout.seatPositions);
   for (const student of students) {
-    const prefix = student.online ? "online" : "seat";
-    const seatId = assignedIds.get(`${prefix}-${student.number}`);
-    if (!seatId)
-      throw Error(`가상 좌석 배정 실패 · ${prefix}-${student.number}`);
+    // 온라인 좌석은 수강생이 접속할 때 입력한 번호로 배정된다.
+    if (student.online) continue;
+    const seatId = assignedIds.get(`seat-${student.number}`);
+    if (!seatId) throw Error(`가상 좌석 배정 실패 · seat-${student.number}`);
     student.seatId = seatId;
   }
 }
@@ -151,7 +159,9 @@ export async function configureSeats(client, students) {
 async function survey(client, student, evaluation = false) {
   const path = "/surveys/" + course.slug;
   const fields = {
-    seat: String(student.number),
+    seat: student.online
+      ? formatOnlineCode(student.number)
+      : String(student.number),
     seat_area: student.online ? "online" : "onsite",
     run_id: client.runId,
   };
@@ -209,6 +219,7 @@ async function setupStudent(client, student) {
     seatNumber: student.number,
     attendanceMode: student.online ? "online" : "onsite",
   });
+  student.seatId = registration.seatId;
   student.chromeToken = registration.sessionToken;
   student.connected = true;
   student.chrome = await client.socket(

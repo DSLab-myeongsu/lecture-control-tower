@@ -35,7 +35,20 @@
           </fieldset>
           <div id="seat-field">
             <label for="seat">좌석 번호</label>
-            <input id="seat" type="number" min="1" max="10000" required />
+            <input
+              id="seat"
+              type="text"
+              inputmode="numeric"
+              pattern="[0-9]{1,5}"
+              maxlength="5"
+              autocomplete="off"
+              aria-describedby="seat-hint"
+              required
+            />
+            <p id="seat-hint" class="consent-note" hidden>
+              휴대전화 번호 끝 4자리가 온라인 좌석 번호가 됩니다. 설문조사에도
+              같은 번호를 사용합니다.
+            </p>
           </div>
           <label for="code">강의 접속 코드</label>
           <input id="code" type="password" required autocomplete="off" />
@@ -327,6 +340,7 @@
         <section id="survey-panel" class="feature-card" hidden>
           <h2>설문조사</h2>
           <p id="survey-status" class="survey-status" role="status"></p>
+          <p id="seat-notice" class="consent-note" role="status" hidden></p>
           <div class="survey-actions">
             <button id="pre-survey-open" type="button" class="secondary">
               강의 전 설문조사 참여
@@ -355,9 +369,6 @@
       <div id="connection-actions" class="actions" hidden>
         <button id="restore-permission" type="button" hidden>
           서버 접근 권한 허용
-        </button>
-        <button id="editor-revoke" class="secondary" type="button" hidden>
-          연동 동의 철회
         </button>
         <button id="disconnect" class="secondary">연결 해제</button>
       </div>

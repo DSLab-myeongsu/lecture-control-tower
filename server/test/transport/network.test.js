@@ -129,7 +129,7 @@ test(
     assert.equal(
       (
         await network.post("student/screen-share/start", {
-          seatId: "online-10",
+          seatId: "online-1",
           clientId: onlineStudent.clientId,
         })
       ).status,
@@ -138,7 +138,7 @@ test(
     assert.equal(
       (
         await local.post("dashboard/screen-share/request", {
-          seatId: "online-10",
+          seatId: "online-1",
         })
       ).status,
       409,

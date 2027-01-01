@@ -8,8 +8,10 @@ import "./reports.css";
 
 export default function ReportFeature({
   activeMenu,
+  visits,
 }: {
   activeMenu: NavigationId;
+  visits: Partial<Record<NavigationId, number>>;
 }) {
   const { costWarning } = useReportStatus();
   return (
@@ -21,13 +23,13 @@ export default function ReportFeature({
         </p>
       )}
       <Activity mode={activeMenu === "report-approval" ? "visible" : "hidden"}>
-        <ReportApprovalPage />
+        <ReportApprovalPage key={visits["report-approval"] ?? 0} />
       </Activity>
       {/* 고치던 초안이 메뉴를 옮겨도 남아 있도록 화면을 유지한다. */}
       <Activity
         mode={activeMenu === "lecture-materials" ? "visible" : "hidden"}
       >
-        <LectureMaterialsPage />
+        <LectureMaterialsPage key={visits["lecture-materials"] ?? 0} />
       </Activity>
     </>
   );

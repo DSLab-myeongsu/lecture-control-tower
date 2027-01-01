@@ -167,7 +167,7 @@ def source_view(evidence: Evidence, organization: str = "", sentence: str = "") 
     return {
         "organization": organization,
         "sentence": sentence,
-        "quote": evidence.quote,
+        "quote": evidence.passage,
         "name": evidence.publisher or evidence.title,
         "published": evidence.published or "작성일 모름",
         "url": evidence.url if evidence.url.startswith(("http://", "https://")) else "",

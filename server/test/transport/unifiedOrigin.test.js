@@ -177,7 +177,7 @@ test("one origin provides public course routes, protected survey administration 
   const signals = await request("/api/instructor/signals", {
     headers: authHeaders,
   });
-  assert.equal((await signals.json()).surveyRevision, 1);
+  assert.equal((await signals.json()).surveyRevision, 2);
   assert.equal(
     data.questions.some((question) => question.key === "seat"),
     false,
@@ -263,7 +263,7 @@ test("one origin provides public course routes, protected survey administration 
       };
       instructorSocket.on("message", onMessage);
     });
-  const changed = waitForRevision(2);
+  const changed = waitForRevision(3);
   assert.equal(
     (
       await request("/surveys/data-intelligence/survey", {
@@ -286,7 +286,7 @@ test("one origin provides public course routes, protected survey administration 
     unmatched: 0,
   });
   const layout = createSeatLayoutStore(null).snapshot();
-  const layoutChanged = waitForRevision(3);
+  const layoutChanged = waitForRevision(4);
   const localDashboard = makeClient(t, base);
   const layoutResult = await localDashboard.post("dashboard/seat-layout", {
     ...layout,

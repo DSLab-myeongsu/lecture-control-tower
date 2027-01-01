@@ -164,7 +164,7 @@ thead th {
 }
 td,
 tbody th {
-  padding: 1.75mm 2.6mm;
+  padding: 2mm 2.8mm;
   border-top: 0.2mm solid var(--line);
   text-align: left;
   vertical-align: middle;
@@ -296,25 +296,23 @@ small {
 
 .case {
   display: grid;
-  grid-template-columns: 27mm 1fr;
+  grid-template-columns: 35mm 1fr;
   border-top: 0.2mm solid var(--line);
 }
 .case:last-of-type {
   border-bottom: 0.2mm solid var(--line);
 }
+/* 회사 이름이 길어도 마지막 글자만 다음 줄로 넘어가지 않게 한다. */
 .case > b {
   display: grid;
   place-content: center;
+  padding: 2mm 1.5mm;
+  text-wrap: balance;
   text-align: center;
   background: var(--tint);
 }
 .case > p {
   padding: 2.4mm 4mm;
-}
-.case span {
-  display: block;
-  margin-top: 0.8mm;
-  color: var(--gray);
 }
 sup {
   font-size: 7pt;

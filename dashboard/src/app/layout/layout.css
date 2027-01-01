@@ -32,6 +32,22 @@
 .header-brand {
   flex: none;
 }
+.brand-heading {
+  margin: 0;
+  min-width: 0;
+}
+.brand-home {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+}
 .brand-logo {
   flex: none;
   display: block;

@@ -27,9 +27,9 @@ test("online numbering follows local coordinates and preserves stable IDs", () =
   );
   const numbered = numberSeats(move.updatedSeats);
   assert.equal(numbered[0].id, "online-2");
-  assert.equal(numbered[0].label, "온라인-1");
+  assert.equal(numbered[0].label, "온라인 빈 좌석 1");
   assert.equal(numbered[1].id, "online-1");
-  assert.equal(numbered[1].label, "온라인-2");
+  assert.equal(numbered[1].label, "온라인 빈 좌석 2");
 });
 
 test("online rows and columns use the same editor operations as onsite seats", () => {
@@ -43,7 +43,7 @@ test("online rows and columns use the same editor operations as onsite seats", (
   assert.equal(removed.gridColumns, 2);
   assert.deepEqual(
     numberSeats(removed.seatPositions).map((seat) => seat.label),
-    Array.from({ length: 5 }, (_, index) => `온라인-${index + 1}`),
+    Array.from({ length: 5 }, (_, index) => `온라인 빈 좌석 ${index + 1}`),
   );
   assert.equal(positions.length, 10);
 });
@@ -56,8 +56,8 @@ test("online labels are contiguous even after deletion and ID counter exceeds 10
   assert.deepEqual(
     seats.map(({ id, label }) => [id, label]),
     [
-      ["online-4", "온라인-1"],
-      ["online-105", "온라인-2"],
+      ["online-4", "온라인 빈 좌석 1"],
+      ["online-105", "온라인 빈 좌석 2"],
     ],
   );
   assert.deepEqual(numberSeats([]), []);
@@ -72,7 +72,7 @@ test("mixed seat types use independent numbering and share move coordinates", ()
   ];
   assert.deepEqual(
     numberSeats(seats).map((seat) => seat.label),
-    ["01번", "온라인-1", "02번", "온라인-2"],
+    ["01번", "온라인 빈 좌석 1", "02번", "온라인 빈 좌석 2"],
   );
   const moved = planSeatMove(
     seats,
@@ -86,8 +86,8 @@ test("mixed seat types use independent numbering and share move coordinates", ()
   assert.deepEqual(
     numberSeats(moved.updatedSeats).map((seat) => [seat.id, seat.label]),
     [
-      ["online-2", "온라인-1"],
-      ["online-1", "온라인-2"],
+      ["online-2", "온라인 빈 좌석 1"],
+      ["online-1", "온라인 빈 좌석 2"],
       ["seat-2", "01번"],
       ["seat-1", "02번"],
     ],
@@ -110,7 +110,7 @@ test("seat lookup lists onsite seats before online seats without changing map or
   );
   assert.deepEqual(
     groups.online.map((seat) => seat.label),
-    ["온라인-1", "온라인-2"],
+    ["온라인 빈 좌석 1", "온라인 빈 좌석 2"],
   );
   assert.deepEqual(
     numbered.map((seat) => seat.id),
@@ -166,7 +166,7 @@ test("connected numbers remain reserved in each area even after moving or deleti
   );
   assert.deepEqual(
     seats.map((seat) => seat.label),
-    ["60번", "02번", "01번", "온라인-10", "온라인-1"],
+    ["60번", "02번", "01번", "온라인 0010", "온라인 빈 좌석 1"],
   );
   assert.deepEqual(numberSavedSeats(seats), seats);
 });
@@ -406,8 +406,8 @@ test("adding an online seat on the left renumbers without shifting existing IDs"
     await import("../../src/features/seating/utils/seatLayout.ts");
   const seats = [
     { id: "seat-1", row: 0, column: 0 },
-    { id: "online-1", row: 0, column: 3, seatNumber: 1 },
-    { id: "online-2", row: 0, column: 4, seatNumber: 2 },
+    { id: "online-1", row: 0, column: 3, seatNumber: 10001 },
+    { id: "online-2", row: 0, column: 4, seatNumber: 1234 },
     { id: "online-61", row: 0, column: 2 },
   ];
   const numbered = renumberSeatsForEdit(seats, new Map());
@@ -419,9 +419,9 @@ test("adding an online seat on the left renumbers without shifting existing IDs"
     ]),
     [
       ["seat-1", 0, 1],
-      ["online-61", 2, 1],
-      ["online-1", 3, 2],
-      ["online-2", 4, 3],
+      ["online-61", 2, 10001],
+      ["online-1", 3, 10002],
+      ["online-2", 4, 1234],
     ],
   );
   const protectedNumbered = renumberSeatsForEdit(
@@ -435,9 +435,9 @@ test("adding an online seat on the left renumbers without shifting existing IDs"
     ]),
     [
       ["seat-1", 1],
-      ["online-61", 2],
+      ["online-61", 10001],
       ["online-1", 1],
-      ["online-2", 3],
+      ["online-2", 1234],
     ],
   );
 });
@@ -466,7 +466,9 @@ test("online column addition succeeds even when a later online seat retains its 
     12,
   );
   assert.ok(
-    onlineSeats.every((seat) => seat.seatNumber >= 1 && seat.seatNumber <= 100),
+    onlineSeats.every(
+      ({ id, seatNumber }) => protectedNumbers.has(id) || seatNumber > 10000,
+    ),
   );
 });
 

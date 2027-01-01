@@ -18,8 +18,8 @@ from pypdf import PdfReader
 from app.lecture.context import load_context, load_summary, page_label
 from app.questions import title
 from app.report.spec import EXERCISE_LEVEL
-from app.report.write import SCOPE_LABELS
-from app.schemas import LectureId, LectureSummary, PracticeCard, Slot, StoredReport
+from app.report.write import SCOPE_LABELS, id_pattern
+from app.schemas import LectureId, LectureSummary, PracticeCard, ReportContent, Slot, StoredReport
 from app.settings import where
 
 REPORT_NAME, SUMMARY_NAME = "실무 적용 리포트", "강의 요약"
@@ -93,6 +93,27 @@ def environment() -> Environment:
         return _cached_env
 
 
+# '강의'로 바꾼 뒤에 맞지 않는 조사
+PARTICLES = {"은": "는", "이": "가", "을": "를", "과": "와", "으로": "로"}
+
+
+def without_ids(value, ids: str):
+    """저장된 글에 남은 내부 번호를 수강생이 읽을 수 있게 '강의'로 바꾼다."""
+    if isinstance(value, dict):
+        return {k: v if k.endswith(("_id", "_ids")) else without_ids(v, ids) for k, v in value.items()}
+    if isinstance(value, list):
+        return [without_ids(v, ids) for v in value]
+    if not isinstance(value, str):
+        return value
+    several = rf"{ids}(?:\s*[,·]\s*{ids})*"
+    cleaned = re.sub(rf"\s*\({several}\)", "", value)
+    return re.sub(
+        rf"(?:개념\s*)?{several}(?:(은|이|을|과|으로)(?![가-힣]))?",
+        lambda m: "강의" + PARTICLES.get(m[1], ""),
+        cleaned,
+    )
+
+
 def to_html(report: StoredReport, zoom: float = 1.0, font: str = "") -> str:
     """font는 글꼴의 주소이며, 비어 있으면 로컬 파일을 사용한다."""
     lecture_id = report.persona.lecture_id
@@ -105,27 +126,28 @@ def to_html(report: StoredReport, zoom: float = 1.0, font: str = "") -> str:
         return page_label([practice.step_pages[step - 1]])
 
     evidence = {e.evidence_id: e for e in report.evidence}
+    ids = id_pattern([*items, *evidence])
+    content = ReportContent.model_validate(without_ids(report.content.model_dump(), ids))
     cases = []
-    for number, case in enumerate(report.content.scenario.cases, 1):
+    for number, case in enumerate(content.scenario.cases, 1):
         source = evidence[case.evidence_id]
         cases.append(
             {
                 "number": number,
                 "organization": case.organization,
                 "body": case.body,
-                "lesson": case.lesson,
                 "label": f"{SCOPE_LABELS[source.scope]} 사례" if source.scope != "same" else "",
                 "url": source.url if source.url.startswith(("http://", "https://")) else "",
                 "source": f"{source.publisher or source.title} {source.published}".strip(),
             }
         )
     return environment().get_template("report.html.j2").render(
-        c=report.content,
+        c=content,
         who=" / ".join([*report.persona.answered, f"{report.persona.level} 수준"]),
         doc_name=REPORT_NAME,
         lecture_title=context.title,
         parts=report_layout(report),
-        names=report.step_names,
+        names=without_ids(report.step_names, ids),
         prerequisites=practice.prerequisites,
         guide=EXERCISE_LEVEL[report.persona.level].guide,
         marks=MARKS,

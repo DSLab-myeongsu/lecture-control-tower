@@ -7,8 +7,9 @@ import Sidebar from "./Sidebar";
 
 interface DashboardLayoutProps {
   activeMenu: NavigationId;
-  lectureName?: string;
-  onMenuChange: (menuId: NavigationId) => void;
+  // 현재 메뉴의 첫 화면을 연 횟수
+  visit: number;
+  onMenuOpen: (menuId: NavigationId) => void;
   pendingHelpCount: number;
   professorCount: number;
   pendingQuestionCount: number;
@@ -18,8 +19,8 @@ interface DashboardLayoutProps {
 
 export default function DashboardLayout({
   activeMenu,
-  lectureName,
-  onMenuChange,
+  visit,
+  onMenuOpen,
   pendingHelpCount,
   professorCount,
   pendingQuestionCount,
@@ -29,14 +30,16 @@ export default function DashboardLayout({
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const contentRef = useRef<HTMLElement>(null);
 
-  const scrollPositions = useRef(new Map<NavigationId, number>());
+  const scrollPositions = useRef(new Map<string, number>());
+
+  const scrollKey = `${activeMenu}:${visit}`;
 
   useLayoutEffect(() => {
     contentRef.current?.scrollTo({
-      top: scrollPositions.current.get(activeMenu) ?? 0,
+      top: scrollPositions.current.get(scrollKey) ?? 0,
       left: 0,
     });
-  }, [activeMenu]);
+  }, [scrollKey]);
 
   const toggleSidebar = () => {
     setIsSidebarOpen((previousState) => !previousState);
@@ -48,16 +51,16 @@ export default function DashboardLayout({
     >
       <Header
         activeMenu={activeMenu}
-        lectureName={lectureName}
         connectionStatus={connectionStatus}
         isSidebarOpen={isSidebarOpen}
         onSidebarToggle={toggleSidebar}
+        onHome={() => onMenuOpen("dashboard")}
       />
 
       {isSidebarOpen && (
         <Sidebar
           activeMenu={activeMenu}
-          onMenuChange={onMenuChange}
+          onMenuOpen={onMenuOpen}
           pendingHelpCount={pendingHelpCount}
           professorCount={professorCount}
           pendingQuestionCount={pendingQuestionCount}
@@ -68,7 +71,7 @@ export default function DashboardLayout({
         ref={contentRef}
         className="dashboard-content"
         onScroll={(event) =>
-          scrollPositions.current.set(activeMenu, event.currentTarget.scrollTop)
+          scrollPositions.current.set(scrollKey, event.currentTarget.scrollTop)
         }
       >
         {children}

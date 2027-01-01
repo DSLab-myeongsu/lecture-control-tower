@@ -30,6 +30,13 @@ COPIED = 0.6
 OFFICIAL = re.compile(r"(\.go\.kr|\.ac\.kr|\.re\.kr|\.gov|\.edu|\.int|(^|\.)oecd\.org)$")
 PERSONAL = re.compile(r"(^|\.)(blog\.naver\.com|cafe\.naver\.com|tistory\.com|brunch\.co\.kr|velog\.io|medium\.com|reddit\.com|youtube\.com|namu\.wiki)$")
 
+# AI를 쓴 이야기인지 확인하는 낱말. 'said'처럼 다른 낱말의 일부인 ai는 제외한다.
+AI_WORD = re.compile(
+    r"(?<![a-z])(?:gen|open)?ai(?![a-z])|인공지능|챗봇|chatbot|gpt|llm|머신러닝|기계학습|딥러닝|machine learning"
+    r"|artificial intelligence|제미나이|gemini|클로드|claude|코파일럿|copilot",
+    re.IGNORECASE,
+)
+
 
 def site(url: str) -> str:
     return (urlsplit(url).hostname or "").removeprefix("www.")
@@ -42,6 +49,15 @@ def squeeze(text: str) -> str:
 def quote_is_real(quote: str, page: str) -> bool:
     """인용문이 원문에 그대로 있는지 확인한다. 띄어쓰기와 줄바꿈의 차이만 허용한다."""
     return len(squeeze(quote)) >= 15 and squeeze(quote) in squeeze(page)
+
+
+def mentions_ai(text: str) -> bool:
+    return AI_WORD.search(text) is not None
+
+
+def is_old_format(bank: list[Evidence]) -> bool:
+    """AI 활용 문장을 확인하지 않던 이전 버전의 조사인지 확인한다."""
+    return any(e.ai_use is None for e in bank)
 
 
 def reliability(url: str, kind: str, is_ad: bool) -> int:
@@ -114,12 +130,12 @@ def is_recent(evidence: Evidence) -> bool | None:
 
 
 def slots_of(evidence: Evidence, brief: ResearchBrief) -> set[Slot]:
-    """근거를 사용할 수 있는 칸. 오래된 자료는 제외하고, 날짜를 알 수 없는 자료는 사례로 사용하지 않는다."""
+    """근거를 사용할 수 있는 칸. 오래된 자료는 제외하고, 날짜나 AI를 쓴 방식을 알 수 없는 자료는 사례로 사용하지 않는다."""
     slots = {q.slot for q in brief.questions if q.question_id in evidence.question_ids}
     recent = is_recent(evidence)
-    if recent is None:
-        return slots - {"scenario"}
-    return slots if recent else set()
+    if recent is None or not evidence.ai_use:
+        slots -= {"scenario"}
+    return set() if recent is False else slots
 
 
 def scope_of(industry: str, brief: ResearchBrief) -> Scope:

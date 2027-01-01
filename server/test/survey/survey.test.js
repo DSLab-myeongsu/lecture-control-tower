@@ -382,10 +382,10 @@ test("dashboard selects named courses and instructor results are live and curren
     request("/evaluation", {
       form: answersFrom(
         request("/evaluation/start", {
-          form: { seat: "12", seat_area: "online", run_id: "run-one" },
+          form: { seat: "0012", seat_area: "online", run_id: "run-one" },
         }),
         evaluationQuestions(course),
-        { helpful: "한글 의견", seat_area: "online" },
+        { helpful: "한글 의견", seat: "0012", seat_area: "online" },
       ),
     }).status,
     303,
@@ -459,7 +459,7 @@ test("participation counts matched distinct seat IDs, not submissions or overlap
   const rows = [
     ["", { seat: "1", seat_area: "onsite" }],
     ["", { seat: "01", seat_area: "onsite" }],
-    ["", { seat: "1", seat_area: "online" }],
+    ["", { seat: "0001", seat_area: "online" }],
     ["", { seat: "1" }],
     ["", { seat: "99" }],
   ];
@@ -512,7 +512,10 @@ test("survey worker pool evicts idle workers on unexpected error or exit without
     };
     worker.postMessage = (packet) => {
       queueMicrotask(() => {
-        worker.emit("message", { type: "lct:worker-result", result: { ok: true, result: { echoed: packet.id } } });
+        worker.emit("message", {
+          type: "lct:worker-result",
+          result: { ok: true, result: { echoed: packet.id } },
+        });
       });
     };
     created.push(worker);
@@ -540,4 +543,50 @@ test("survey worker pool evicts idle workers on unexpected error or exit without
     pool.close();
   }
   assert.equal(created[2].terminated, true);
+});
+
+test("online learners answer with four phone digits and keep the pre survey for the handout", (context) => {
+  const { request, course } = fixture(context);
+  const open = request("/survey").body.toString();
+  assert.match(open, /온라인 수강생은 좌석 번호 대신 휴대전화 번호 끝 4자리/);
+  const online = request("/survey?seat_area=online&seat=0012");
+  assert.match(online.body.toString(), /name="seat"[^>]+value="0012"/);
+  const submit = (seat) =>
+    request("/survey", {
+      form: answersFrom(request("/survey?seat_area=online"), course.questions, {
+        seat,
+        seat_area: "online",
+      }),
+    }).status;
+  for (const seat of ["12", "12345", "12a4"]) assert.equal(submit(seat), 400);
+  assert.equal(submit("0000"), 303);
+  assert.equal(submit("1234-2"), 303);
+
+  const surveyId = "s".repeat(32);
+  const entry = request(
+    `/evaluation?seat_area=online&seat=0012&survey_id=${surveyId}`,
+  ).body.toString();
+  assert.match(entry, new RegExp(`name="survey_id" value="${surveyId}"`));
+  const page = request("/evaluation/start", {
+    form: {
+      seat: "0012",
+      seat_area: "online",
+      run_id: "run-one",
+      survey_id: surveyId,
+    },
+  });
+  const form = answersFrom(page, evaluationQuestions(course), {
+    seat: "0012",
+    seat_area: "online",
+    survey_id: surveyId,
+  });
+  const sent = request("/evaluation", { form });
+  assert.equal(sent.status, 303);
+  const location = sent.headers.Location;
+  assert.match(location, new RegExp(`submission_id=${form.submission_id}`));
+  assert.match(location, new RegExp(`survey_id=${surveyId}`));
+  assert.match(
+    request("/thanks?seat=1234-2").body.toString(),
+    /내 온라인 좌석 번호 <strong>1234-2<\/strong>/,
+  );
 });

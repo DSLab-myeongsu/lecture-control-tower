@@ -8,6 +8,11 @@ const { formatExtensionOutputLine } = require("./logging/extensionOutput.cjs");
 const {
   createPowerShellIntegration,
 } = require("./capture/powerShellIntegration");
+// 온라인 좌석은 전화번호 끝 4자리이다. 0000은 10000, 1234-2는 201234로 전달된다.
+const seatText = ({ attendanceMode, seatNumber }) =>
+  attendanceMode === "online"
+    ? `온라인 ${String(seatNumber % 10000).padStart(4, "0")}${seatNumber > 100000 ? `-${Math.floor(seatNumber / 100000)}` : ""}번`
+    : `${seatNumber}번`;
 let powerShellIntegration;
 const { randomUUID } = require("node:crypto");
 const { performance } = require("node:perf_hooks");
@@ -1615,9 +1620,7 @@ function applyStudentState(session, state) {
   session.seatNumber = state.seatNumber ?? session.seatNumber;
   if (typeof state.lectureName === "string")
     session.lectureName = state.lectureName;
-  updateStatus(
-    `연결됨 (${session.attendanceMode === "online" ? "온라인 " : ""}${session.seatNumber}번)`,
-  );
+  updateStatus(`연결됨 (${seatText(session)})`);
   if (state.pingId && state.pingId !== session.acknowledgedPing) {
     session.acknowledgedPing = state.pingId;
 
@@ -1976,9 +1979,7 @@ function completeConnection(session) {
   session.workspaceAdvertised = false;
   watchCompanionWorkspace(session);
   log("info", "session_connected");
-  updateStatus(
-    `연결됨 (${session.attendanceMode === "online" ? "온라인 " : ""}${session.seatNumber}번)`,
-  );
+  updateStatus(`연결됨 (${seatText(session)})`);
   scheduleHeartbeat(session, Math.random() * 1000);
 }
 

@@ -314,7 +314,7 @@ test("a valid Chrome ticket is exchanged for an editor token; disconnect only su
   const harness = createHarness();
   await harness.pair();
   assert.equal(harness.errors.length, 0);
-  assert.match(harness.statusBar.text, /온라인 3번/);
+  assert.match(harness.statusBar.text, /온라인 0003번/);
   assert.deepEqual(harness.confirmations, []);
   assert.deepEqual(harness.executedCommands, ["workbench.action.focusWindow"]);
   assert.equal(harness.requests[0].url, SERVER + "/api/student/editor/pair");
@@ -446,7 +446,7 @@ test("declining a change to another active seat sends no new ticket or workspace
   await harness.pair({ seatId: "online-4", ticket: "C".repeat(43) });
   assert.match(harness.confirmations[0], /좌석: online-4/);
   assert.equal(harness.requests.length, 1);
-  assert.match(harness.statusBar.text, /온라인 3번/);
+  assert.match(harness.statusBar.text, /온라인 0003번/);
   await harness.deactivate();
 });
 

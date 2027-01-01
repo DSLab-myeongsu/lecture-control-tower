@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createHandoutsHandler } from "../../src/http/handouts.js";
 import { createLectureServer } from "../../test-support/studentAuth.js";
 import { tunnelRequest } from "../../test-support/tunnelRequest.js";
@@ -33,9 +36,9 @@ async function setup(t, answer) {
   return { seen, port };
 }
 
-async function startService(t, port) {
+async function startService(t, port, options = {}) {
   process.env.REPORT_SCREEN_PORT = port;
-  const server = createLectureServer({});
+  const server = createLectureServer(options);
   delete process.env.REPORT_SCREEN_PORT;
   return `http://127.0.0.1:${await listen(t, server)}`;
 }
@@ -220,4 +223,63 @@ test("closing handout handler cancels pending PDF transfer without an error log"
   await cancelled.promise;
   assert.equal(errors.length, 0);
   assert.equal((await press(base, { evaluation: EVALUATION })).status, 503);
+});
+
+const pressForm = (base, fields) =>
+  fetch(`${base}/handouts`, {
+    method: "POST",
+    redirect: "manual",
+    body: new URLSearchParams(fields),
+  });
+
+test("the post survey completion page downloads the same handout", async (t) => {
+  const { seen, port } = await setup(t, pdf);
+  const folder = await mkdtemp(join(tmpdir(), "lct-handout-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const base = await startService(t, port, {
+    surveyEnabled: true,
+    surveyDatabase: join(folder, "responses.jsonl"),
+  });
+  const page = await (
+    await fetch(
+      `${base}/surveys/ai-agents/evaluation/thanks?submission_id=${EVALUATION}&survey_id=${SUBMISSION}`,
+    )
+  ).text();
+  assert.match(page, /action="\/handouts"/);
+  assert.match(page, /강의 추가 자료 다운받기/);
+  const fields = Object.fromEntries(
+    [...page.matchAll(/type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(
+      ([, name, value]) => [name, value],
+    ),
+  );
+  const answer = await pressForm(base, fields);
+  assert.equal(answer.status, 303);
+  assert.deepEqual(seen[0].body, {
+    submission: SUBMISSION,
+    evaluation: EVALUATION,
+  });
+  const file = await fetch(base + answer.headers.get("location"));
+  assert.equal(await file.text(), "%PDF");
+});
+
+test("the completion page explains a refused download and keeps the button", async (t) => {
+  const { port } = await setup(t, (response) => {
+    response.writeHead(403, { "Content-Type": "application/json" });
+    response.end('{"error":"기간이 <b>지났습니다."}');
+  });
+  const base = await startService(t, port);
+  const answer = await pressForm(base, {
+    course: "ai-agents",
+    evaluation: EVALUATION,
+  });
+  const page = await answer.text();
+  assert.equal(answer.status, 403);
+  assert.match(page, /기간이 &lt;b&gt;지났습니다\./);
+  assert.match(page, /강의 추가 자료 다운받기/);
+  assert.match(page, /href="\/surveys\/ai-agents\/styles\.css"/);
+  const unknown = await pressForm(base, {
+    course: "missing",
+    evaluation: EVALUATION,
+  });
+  assert.equal(unknown.status, 400);
 });

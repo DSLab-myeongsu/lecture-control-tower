@@ -24,6 +24,7 @@ from app.research.evaluate import (
     evidence_for,
     has_news,
     is_expired,
+    is_old_format,
     missing_slots,
     number_setting,
     one_source,
@@ -138,7 +139,11 @@ def is_settled(report: StoredReport, store: Store) -> bool:
 def is_outdated(
     report: StoredReport, brief: ResearchBrief, bank: list[Evidence]
 ) -> bool:
-    return is_expired(report.basis, brief, bank) or has_news(report.basis, brief, bank)
+    return (
+        is_old_format(report.evidence)
+        or is_expired(report.basis, brief, bank)
+        or has_news(report.basis, brief, bank)
+    )
 
 
 @contextmanager
@@ -174,7 +179,7 @@ def get_research(
                 saved.brief.practice_id,
                 *(i for s in saved.brief.steps for i in s.concept_ids),
             }
-            if not used <= context.items().keys():
+            if not used <= context.items().keys() or is_old_format(store.load_evidence(key)):
                 saved = None
         if saved is None:
             with tools.timed("업무 정리"):

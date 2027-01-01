@@ -10,6 +10,11 @@ import {
 import { createInstructorSession } from "./instructorSession.js";
 import { captureActiveTab } from "./capture.js";
 import { SERVER_URL } from "./server-config.js";
+import {
+  ONLINE_CODE_HINT,
+  parseOnlineCode,
+  seatNumberText,
+} from "../../../shared/seat-number.mjs";
 
 export function initializeBackground({
   clock = Date.now,
@@ -599,7 +604,15 @@ export function initializeBackground({
     }
     if (type === "connect") {
       if (session) throw Error("기존 연결을 먼저 해제하세요.");
-      const seatNumber = Number(message.seatNumber);
+      if (
+        message.mode === "online" &&
+        !/^\d{4}$/.test(String(message.seatNumber ?? "").trim())
+      )
+        throw Error(ONLINE_CODE_HINT);
+      const seatNumber =
+        message.mode === "online"
+          ? parseOnlineCode(message.seatNumber)
+          : Number(message.seatNumber);
       if (
         !Number.isSafeInteger(seatNumber) ||
         seatNumber < 1 ||
@@ -664,6 +677,7 @@ export function initializeBackground({
             "ACCESS_RATE_LIMIT",
             "SEAT_OCCUPIED",
             "SEAT_RESERVED",
+            "ONLINE_SEATS_FULL",
             "DEVICE_ALREADY_CONNECTED",
           ].includes(error.code)
         )
@@ -773,7 +787,10 @@ export function initializeBackground({
           throw Error("설문조사 주소가 올바르지 않습니다.");
         url.searchParams.set(
           "seat",
-          String(current.seatNumber ?? session.seatNumber),
+          seatNumberText(
+            session.seatId,
+            current.seatNumber ?? session.seatNumber,
+          ),
         );
         url.searchParams.set(
           "seat_area",
@@ -806,13 +823,19 @@ export function initializeBackground({
         )
       )
         throw Error("강의 후 설문조사 주소가 올바르지 않습니다.");
-      url.searchParams.set("seat", String(current.seatNumber));
+      url.searchParams.set(
+        "seat",
+        seatNumberText(session.seatId, current.seatNumber),
+      );
       url.searchParams.set(
         "seat_area",
         session.seatId.startsWith("online-") ? "online" : "onsite",
       );
       session.postSurveySubmissionId ??= newSurveySubmissionId();
       url.searchParams.set("submission_id", session.postSurveySubmissionId);
+      // 제출 완료 화면에서 바로 본인의 추가 자료를 받을 수 있도록 강의 전 설문 번호를 함께 전달한다.
+      if (session.surveySubmissionId)
+        url.searchParams.set("survey_id", session.surveySubmissionId);
       await saveSurveyRecord(session);
       await recoveryStorage.set({ session });
       await chrome.tabs.create({ url: url.href, active: true });

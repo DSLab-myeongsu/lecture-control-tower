@@ -3,16 +3,28 @@ import type {
   SeatArea,
   SeatPosition,
 } from "../../../shared/types/dashboard";
+import {
+  ZERO_ONLINE_NUMBER,
+  formatOnlineCode,
+  isEmptyOnlineNumber,
+} from "../../../../../shared/seat-number.mjs";
+
+const byPosition = (first: SeatPosition, second: SeatPosition) =>
+  first.row - second.row || first.column - second.column;
+
+// 온라인 좌석은 수강생이 입력한 4자리로 표시하고, 접속 전에는 빈 좌석으로 표시한다.
+const onlineLabel = (seatNumber: number) =>
+  isEmptyOnlineNumber(seatNumber)
+    ? `온라인 빈 좌석 ${seatNumber - ZERO_ONLINE_NUMBER}`
+    : `온라인 ${formatOnlineCode(seatNumber)}`;
 
 export function numberSeats(
   seatPositions: readonly SeatPosition[],
   reservedNumbers: ReadonlyMap<string, number> = new Map(),
 ): Seat[] {
-  const ordered = [...seatPositions].sort(
-    (first, second) => first.row - second.row || first.column - second.column,
-  );
+  const ordered = [...seatPositions].sort(byPosition);
   const usedNumbers = { onsite: new Set<number>(), online: new Set<number>() };
-  const nextNumbers = { onsite: 1, online: 1 };
+  const nextNumbers = { onsite: 1, online: ZERO_ONLINE_NUMBER + 1 };
   const areaFor = (id: string) =>
     id.startsWith("online-") ? "online" : "onsite";
   for (const seat of ordered) {
@@ -31,54 +43,64 @@ export function numberSeats(
       seatNumber,
       label:
         area === "online"
-          ? `온라인-${seatNumber}`
+          ? onlineLabel(seatNumber)
           : `${String(seatNumber).padStart(2, "0")}번`,
     };
   });
 }
 
-/** 가능한 경우 행 우선 번호순을 유지하고, 충돌하는 유형만 예약 번호를 건너뛰어 배정한다. */
+/**
+ * 현장 좌석은 가능한 경우 행 우선 번호순을 유지하고, 충돌하면 예약 번호를 건너뛰어 배정한다.
+ * 온라인 좌석은 수강생이 입력한 번호를 유지하고 나머지는 빈 좌석 번호로 채운다.
+ */
 export function renumberSeatsForEdit(
   seats: readonly SeatPosition[],
   protectedNumbers: ReadonlyMap<string, number>,
 ): SeatPosition[] {
   const assignedNumbers = new Map<string, number>();
-  for (const prefix of ["seat-", "online-"]) {
-    const orderedSeats = seats
-      .filter((seat) => seat.id.startsWith(prefix))
-      .sort(
-        (first, second) =>
-          first.row - second.row || first.column - second.column,
-      );
-    const maxNumber = prefix === "online-" ? 100 : 10000;
-    let nextNumber = 1;
-    let ascendingPossible = true;
-    for (const seat of orderedSeats) {
-      const seatNumber = protectedNumbers.get(seat.id) ?? nextNumber;
-      if (seatNumber < nextNumber || seatNumber > maxNumber) {
-        ascendingPossible = false;
-        break;
-      }
-      assignedNumbers.set(seat.id, seatNumber);
-      nextNumber = seatNumber + 1;
+  let emptyNumber = ZERO_ONLINE_NUMBER;
+  for (const seat of seats
+    .filter((seat) => seat.id.startsWith("online-"))
+    .sort(byPosition)) {
+    const code = protectedNumbers.get(seat.id) ?? seat.seatNumber;
+    assignedNumbers.set(
+      seat.id,
+      code === undefined || isEmptyOnlineNumber(code) ? ++emptyNumber : code,
+    );
+  }
+  const orderedSeats = seats
+    .filter((seat) => seat.id.startsWith("seat-"))
+    .sort(
+      (first, second) => first.row - second.row || first.column - second.column,
+    );
+  const maxNumber = 10000;
+  let nextNumber = 1;
+  let ascendingPossible = true;
+  for (const seat of orderedSeats) {
+    const seatNumber = protectedNumbers.get(seat.id) ?? nextNumber;
+    if (seatNumber < nextNumber || seatNumber > maxNumber) {
+      ascendingPossible = false;
+      break;
     }
-    if (!ascendingPossible) {
-      // 접속 좌석의 번호와 ID는 보존하고 나머지 좌석에 빈 번호를 순서대로 할당한다.
-      const reservedNumbers = new Set(
-        orderedSeats.flatMap((seat) => {
-          const number = protectedNumbers.get(seat.id);
-          return number === undefined ? [] : [number];
-        }),
-      );
-      nextNumber = 1;
-      for (const seat of orderedSeats) {
-        const reservedNumber = protectedNumbers.get(seat.id);
-        if (reservedNumber !== undefined)
-          assignedNumbers.set(seat.id, reservedNumber);
-        else {
-          while (reservedNumbers.has(nextNumber)) nextNumber++;
-          assignedNumbers.set(seat.id, nextNumber++);
-        }
+    assignedNumbers.set(seat.id, seatNumber);
+    nextNumber = seatNumber + 1;
+  }
+  if (!ascendingPossible) {
+    // 접속 좌석의 번호와 ID는 보존하고 나머지 좌석에 빈 번호를 순서대로 할당한다.
+    const reservedNumbers = new Set(
+      orderedSeats.flatMap((seat) => {
+        const number = protectedNumbers.get(seat.id);
+        return number === undefined ? [] : [number];
+      }),
+    );
+    nextNumber = 1;
+    for (const seat of orderedSeats) {
+      const reservedNumber = protectedNumbers.get(seat.id);
+      if (reservedNumber !== undefined)
+        assignedNumbers.set(seat.id, reservedNumber);
+      else {
+        while (reservedNumbers.has(nextNumber)) nextNumber++;
+        assignedNumbers.set(seat.id, nextNumber++);
       }
     }
   }

@@ -205,7 +205,7 @@ test("independent compiled Chrome workers connect to their fixed local and simul
       const connected = await worker.dispatch({
         type: "connect",
         mode,
-        seatNumber: 1,
+        seatNumber: mode === "online" ? "0001" : 1,
         code: "test-student-code",
       });
       assert.equal(connected.ok, true, connected.error);

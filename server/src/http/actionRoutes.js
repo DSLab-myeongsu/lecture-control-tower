@@ -640,10 +640,9 @@ export function createActionRoutes({
               (body.seatId && body.seatId !== existing.seatId) ||
               (!body.seatId &&
                 body.seatNumber !== undefined &&
-                seatLayout.seatIdFor(
-                  body.seatNumber,
-                  body.attendanceMode === "online" ? "online" : "onsite",
-                ) !== existing.seatId)
+                (body.attendanceMode === "online"
+                  ? seatLayout.onlineSeatFor(body.seatNumber, body.deviceId)
+                  : seatLayout.seatIdFor(body.seatNumber)) !== existing.seatId)
             ) {
               return fail(409, "Disconnect before changing seat");
             }

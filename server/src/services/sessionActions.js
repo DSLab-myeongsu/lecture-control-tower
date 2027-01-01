@@ -13,6 +13,9 @@ import {
 } from "./studentAuth.js";
 import { randomUUID } from "node:crypto";
 
+import { ZERO_ONLINE_NUMBER } from "../../../shared/seat-number.mjs";
+
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MAX_WORK_SYNC_EVENTS = 500;
 const MAX_SEEN_WORK_IDS = 2000;
 import { processUpload, RequestBodyError } from "../http/json.js";
@@ -731,14 +734,56 @@ export function createSessionActions({
             error: "서버가 재실행되었습니다. 접속 코드를 다시 입력하세요.",
             code: "SERVER_RUN_CHANGED",
           });
-        const seatId =
+        let seatId =
           previousSeatId ??
           (Number.isSafeInteger(seatNumber) && seatNumber > 0
-            ? seatLayout.seatIdFor(
-                seatNumber,
-                attendanceMode === "online" ? "online" : "onsite",
-              )
+            ? attendanceMode === "online"
+              ? seatLayout.onlineSeatFor(seatNumber, deviceId)
+              : seatLayout.seatIdFor(seatNumber)
             : null);
+        const isReserved = (entry) => entry?.expiresAt > Date.now();
+        const sessionOnDevice = () =>
+          [
+            ...students.values(),
+            ...[...recoverableStudents.values()]
+              .filter(isReserved)
+              .map((entry) => entry.student),
+          ].find(
+            (student) =>
+              student.deviceId === deviceId && student.seatId !== seatId,
+          );
+        const deviceAlreadyConnected = () =>
+          reply(409, {
+            error: "이 기기에 이미 등록된 좌석이 있습니다.",
+            code: "DEVICE_ALREADY_CONNECTED",
+          });
+        // 처음 접속한 온라인 수강생에게는 입력한 번호로 좌석을 배정한다.
+        if (
+          !seatId &&
+          attendanceMode === "online" &&
+          Number.isSafeInteger(seatNumber) &&
+          seatNumber > 0 &&
+          seatNumber <= ZERO_ONLINE_NUMBER &&
+          UUID.test(clientId) &&
+          UUID.test(deviceId)
+        ) {
+          if (sessionOnDevice()) return deviceAlreadyConnected();
+          const revision = seatLayout.snapshot().revision;
+          seatId = seatLayout.claimOnlineSeat(
+            seatNumber,
+            (id) => students.has(id) || isReserved(recoverableStudents.get(id)),
+            deviceId,
+          );
+          if (!seatId)
+            return reply(409, {
+              error:
+                "온라인 좌석이 모두 사용 중입니다. 조교에게 문의해 주세요.",
+              code: "ONLINE_SEATS_FULL",
+            });
+          notify("seat-layout", seatLayout.snapshot());
+          if (seatLayout.snapshot().revision !== revision)
+            log("info", "online_seat_added", { seatId });
+        }
         if (
           typeof seatId !== "string" ||
           !/^(?:seat-[1-9]\d{0,8}|online-[1-9]\d{0,8})$/.test(seatId) ||
@@ -763,20 +808,7 @@ export function createSessionActions({
           });
         }
         // 공식 확장 프로그램의 설치 식별자당 한 좌석만 유지한다.
-        const otherDeviceSession = [
-          ...students.values(),
-          ...[...recoverableStudents.values()]
-            .filter((entry) => entry.expiresAt > Date.now())
-            .map((entry) => entry.student),
-        ].find(
-          (student) =>
-            student.deviceId === deviceId && student.seatId !== seatId,
-        );
-        if (otherDeviceSession)
-          return reply(409, {
-            error: "이 기기에 이미 등록된 좌석이 있습니다.",
-            code: "DEVICE_ALREADY_CONNECTED",
-          });
+        if (sessionOnDevice()) return deviceAlreadyConnected();
         const existing = students.get(seatId);
         if (existing && existing.clientId !== clientId) {
           return reply(409, {

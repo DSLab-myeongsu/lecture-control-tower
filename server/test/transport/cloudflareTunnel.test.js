@@ -107,6 +107,7 @@ test(
       (
         await external.post("student/connect", {
           ...connectBody,
+          seatId: student.seatId,
           clientId: randomUUID(),
         })
       ).status,

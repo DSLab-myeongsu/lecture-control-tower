@@ -26,6 +26,12 @@ export default function App() {
       ? "dashboard"
       : menu;
   const live = useLiveDashboard();
+  // 메뉴별 첫 화면으로 돌아간 횟수. 값이 바뀌면 해당 메뉴의 화면을 새로 연다.
+  const [visits, setVisits] = useState<Partial<Record<NavigationId, number>>>(
+    {},
+  );
+  const visitKey = (menu: NavigationId) =>
+    `${live.serverRun?.id ?? "connecting"}:${visits[menu] ?? 0}`;
 
   useEffect(() => {
     function syncRoute() {
@@ -54,6 +60,13 @@ export default function App() {
 
   function changeMenu(menu: NavigationId) {
     navigate({ menu, historySeat: null });
+  }
+
+  // 왼쪽 메뉴와 로고는 이전에 보던 상세 화면 대신 메뉴의 첫 화면을 연다.
+  function openMenu(menu: NavigationId) {
+    if (menu === "dashboard") setFocusSeat(null);
+    setVisits((current) => ({ ...current, [menu]: (current[menu] ?? 0) + 1 }));
+    changeMenu(menu);
   }
 
   const [focusSeat, setFocusSeat] = useState<{
@@ -100,9 +113,9 @@ export default function App() {
 
   return (
     <DashboardLayout
-      lectureName={live.serverRun?.lectureName}
       activeMenu={activeMenu}
-      onMenuChange={changeMenu}
+      visit={visits[activeMenu] ?? 0}
+      onMenuOpen={openMenu}
       professorCount={professorCount}
       pendingQuestionCount={pendingQuestionCount}
       pendingHelpCount={live.pendingHelpRequests.length}
@@ -115,11 +128,11 @@ export default function App() {
         acceptedNotices={live.acceptedNotices}
         connectionStatus={live.connectionStatus}
       />
-      <ReportFeature activeMenu={activeMenu} />
+      <ReportFeature activeMenu={activeMenu} visits={visits} />
       <div hidden={activeMenu !== "dashboard"}>
         <DashboardPage
           focusSeat={focusSeat}
-          key={live.serverRun?.id ?? "connecting"}
+          key={visitKey("dashboard")}
           {...live}
           onOpenHelpRequests={openSeatHistory}
           viewingEnabled={activeMenu === "dashboard"}
@@ -128,7 +141,7 @@ export default function App() {
       <Activity mode={activeMenu === "help-requests" ? "visible" : "hidden"}>
         <HelpRequestsPage
           onShowWork={showWork}
-          key={`${live.serverRun?.id ?? "connecting"}:${historySeat?.id ?? "all"}`}
+          key={`${visitKey("help-requests")}:${historySeat?.id ?? "all"}`}
           {...live}
           historySeat={historySeat}
           onShowAll={() => changeMenu("help-requests")}
@@ -141,7 +154,7 @@ export default function App() {
           mode={activeMenu === questionMenu ? "visible" : "hidden"}
         >
           <OnlineQuestionsPage
-            key={live.serverRun?.id ?? "connecting"}
+            key={visitKey(questionMenu)}
             professor={questionMenu === "professor"}
             availableTags={live.questionTags}
             questions={
@@ -155,12 +168,14 @@ export default function App() {
       ))}
       <Activity mode={activeMenu === "activity-logs" ? "visible" : "hidden"}>
         <ActivityLogsPage
-          key={live.serverRun?.id ?? "connecting"}
+          key={visitKey("activity-logs")}
           {...live}
           active={activeMenu === "activity-logs"}
         />
       </Activity>
-      {activeMenu === "seminar-admin" && <SeminarAdminPage />}
+      {activeMenu === "seminar-admin" && (
+        <SeminarAdminPage key={visitKey("seminar-admin")} />
+      )}
     </DashboardLayout>
   );
 }

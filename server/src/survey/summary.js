@@ -1,5 +1,6 @@
 import { COURSES, evaluationQuestions } from "./questions.js";
 import { ratingAverage, surveyResultQuestions } from "./results.js";
+import { parseOnlineCode } from "../../../shared/seat-number.mjs";
 import { resolveSurveyCourse } from "../repositories/surveyCourses.js";
 
 const formatRunTime = new Intl.DateTimeFormat("ko-KR", {
@@ -133,7 +134,11 @@ export function summarizeParticipation(rows, seatRoster) {
   let unmatched = 0;
   for (const [, answers] of rows) {
     const candidates = [
-      ...(seatsByNumber.get(Number(answers.seat)) ?? []),
+      ...(seatsByNumber.get(
+        answers.seat_area === "online"
+          ? (parseOnlineCode(answers.seat) ?? Number(answers.seat))
+          : Number(answers.seat),
+      ) ?? []),
     ].filter(
       (seatId) =>
         !answers.seat_area ||

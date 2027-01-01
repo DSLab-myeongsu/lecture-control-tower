@@ -1,3 +1,4 @@
+import { seatNumberText } from "../../../../shared/seat-number.mjs";
 import { CalendarDays } from "lucide-react";
 import { LayoutDashboard, WifiOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -130,7 +131,7 @@ export default function DashboardPage({
           {unplacedStudents
             .map(
               (seatId) =>
-                `${seatId.startsWith("online-") ? "온라인-" : ""}${studentStatuses[seatId].seatNumber}번 (기존 좌석)`,
+                `${seatId.startsWith("online-") ? "온라인 " : ""}${seatNumberText(seatId, studentStatuses[seatId].seatNumber)}번 (기존 좌석)`,
             )
             .join(", ")}
         </section>

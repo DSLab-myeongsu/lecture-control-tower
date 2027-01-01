@@ -20,6 +20,7 @@ from app.research.evaluate import (
     empty_slots,
     is_copy,
     is_recent,
+    mentions_ai,
     missing_slots,
     number_setting,
     origin_of,
@@ -86,6 +87,7 @@ class Selection(StrictModel):
 class Finding(StrictModel):
     question_ids: list[str] = Field(min_length=1)
     quote: str
+    ai_use: str
     summary: str
     relevance: Literal[0, 1, 2]
     industry: str
@@ -202,6 +204,10 @@ def extract(hit: Hit, brief: ResearchBrief, llm: LLM, reader: PageReader) -> tup
         # 알 수 없는 산업은 가장 먼 범위로 처리한다.
         return name if name in choices else COMMON
 
+    def ai_use(text: str) -> str:
+        # 원문에 없거나 AI가 나오지 않는 문장은 AI 활용의 근거로 인정하지 않는다.
+        return text if quote_is_real(text, page) and mentions_ai(text) else ""
+
     allowed = {scope for scope, _ in stages(brief)}
 
     return page, [
@@ -214,6 +220,7 @@ def extract(hit: Hit, brief: ResearchBrief, llm: LLM, reader: PageReader) -> tup
             published=published,
             summary=f.summary,
             quote=f.quote,
+            ai_use=ai_use(f.ai_use),
             relevance=f.relevance,
             reliability=score,
             kind=result.kind,
@@ -243,7 +250,10 @@ def borrow(
     shelf = [
         e
         for e in store.load_job_evidence(brief.job_key, since)
-        if scope_of(e.industry, brief) == scope and e.key not in have and is_recent(e) is not False
+        if scope_of(e.industry, brief) == scope
+        and e.key not in have
+        and e.ai_use is not None
+        and is_recent(e) is not False
     ][:MAX_BORROW]
     if not shelf:
         return []

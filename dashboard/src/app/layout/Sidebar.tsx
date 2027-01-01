@@ -12,12 +12,12 @@ interface SidebarProps {
   pendingHelpCount: number;
   professorCount: number;
   pendingQuestionCount: number;
-  onMenuChange: (menuId: NavigationId) => void;
+  onMenuOpen: (menuId: NavigationId) => void;
 }
 
 export default function Sidebar({
   activeMenu,
-  onMenuChange,
+  onMenuOpen,
   pendingHelpCount,
   professorCount,
   pendingQuestionCount,
@@ -59,7 +59,7 @@ export default function Sidebar({
                 className={`sidebar-menu ${isActive ? "active" : ""} ${isHelpMenu || menuItem.id === "online-questions" || menuItem.id === "professor" ? "sidebar-help-menu" : ""} ${hasPending ? "has-pending" : ""}`}
                 aria-pressed={isActive}
                 aria-current={isActive ? "page" : undefined}
-                onClick={() => onMenuChange(menuItem.id)}
+                onClick={() => onMenuOpen(menuItem.id)}
               >
                 <span className="sidebar-menu-icon">
                   <MenuIcon size={18} strokeWidth={1.8} aria-hidden="true" />

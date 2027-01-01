@@ -301,6 +301,8 @@ class Evidence(StrictModel):
     summary: str
     # 작성과 검증에 사용하는 원문의 문장
     quote: str
+    # AI를 어떤 업무에 어떻게 썼는지 나온 원문의 문장. 나오지 않으면 빈 문자열, 이 항목이 없던 이전 자료는 None이다.
+    ai_use: str | None = None
     relevance: int = Field(ge=0, le=2)
     reliability: int = Field(ge=0, le=2)
     # public, academic, company, press, other
@@ -318,6 +320,13 @@ class Evidence(StrictModel):
     def key(self) -> str:
         """산업이나 번호가 달라도 같은 자료이면 값이 동일하다."""
         return f"{self.url}|{self.quote}"
+
+    @property
+    def passage(self) -> str:
+        """작성, 검증, 승인에 함께 사용하는 원문. AI 활용 문장이 인용문에 없으면 앞에 붙인다."""
+        if not self.ai_use or self.ai_use in self.quote:
+            return self.quote
+        return f"{self.ai_use} … {self.quote}"
 
 
 # 콘텐츠 명세
@@ -349,9 +358,14 @@ class ScenarioStep(StrictModel):
 
 class Case(StrictModel):
     organization: text(15, "회사나 기관 이름")
-    body: text(84, "어떤 일에 AI를 썼고 무엇이 달라졌는지. 근거에 적힌 내용만 1~2문장. 회사 발표면 '~했다고 발표했습니다'로 쓴다")
-    lesson: text(50, "이 사례가 강의의 어느 내용과 이어지는지. 예: '~하는 방식은 2교시의 ~와 이어집니다'")
+    body: text(84, "어떤 업무에 AI를 어떤 방식으로 썼는지, 근거에 결과가 있으면 결과까지. 근거에 적힌 내용만 1~2문장. 회사 발표면 '~했다고 발표했습니다'로 쓴다")
     evidence_id: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_lesson(cls, data):
+        """이전에 저장한 리포트의 '강의와 이어 보기' 문장은 사용하지 않는다."""
+        return {k: v for k, v in data.items() if k != "lesson"} if isinstance(data, dict) else data
 
 
 class ScenarioSection(StrictModel):

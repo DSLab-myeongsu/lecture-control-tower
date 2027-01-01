@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { authenticationSource } from "../services/authRateLimit.js";
 import { createRequestSlotLimiter } from "./concurrencyLimit.js";
-import { readJson, RequestBodyError, sendJson } from "./json.js";
+import { readBinary, readJson, RequestBodyError, sendJson } from "./json.js";
+import { COURSE_BY_SLUG } from "../survey/questions.js";
+import { validSeatIn } from "../survey/results.js";
+import {
+  thanks,
+  withPrefix,
+} from "../../../dashboard/src/features/seminarAdmin/survey/views.ts";
 import { reportPort } from "./reports.js";
 
 export const HANDOUTS_PATH = "/handouts";
@@ -30,6 +36,45 @@ const MAX_RATE_KEYS = 1024;
 const SUBMISSION_ID = /^[A-Za-z0-9_-]{32}$/;
 const UNAVAILABLE =
   "지금은 추가 자료를 받을 수 없습니다. 잠시 후 다시 시도해 주세요.";
+
+// 강의 후 설문의 제출 완료 화면에서 누른 버튼. 스크립트 없이 폼으로 요청한다.
+const isForm = (request) =>
+  /^application\/x-www-form-urlencoded\b/i.test(
+    request.headers["content-type"] ?? "",
+  );
+
+// 성공하면 임시 주소로 이동해 내려받고, 실패하면 같은 화면에 안내와 버튼을 다시 표시한다.
+function answerForm(response, course, fields) {
+  return (status, { path, error }) => {
+    if (path) {
+      response.writeHead(303, { Location: path, "Cache-Control": "no-store" });
+      return response.end();
+    }
+    response.writeHead(status, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "same-origin",
+      "Content-Security-Policy":
+        "default-src 'self'; script-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    });
+    return response.end(
+      withPrefix(
+        thanks(course, true, {
+          evaluationId: SUBMISSION_ID.test(fields.evaluation)
+            ? fields.evaluation
+            : "",
+          surveyId: SUBMISSION_ID.test(fields.submission)
+            ? fields.submission
+            : "",
+          onlineSeat: fields.seat,
+          error,
+        }),
+        `/surveys/${course.slug}`,
+      ),
+    );
+  };
+}
 
 // 강의 후 설문을 제출한 수강생에게 리포트나 요약본 PDF를 전달한다.
 export function createHandoutsHandler({
@@ -117,11 +162,16 @@ export function createHandoutsHandler({
     links.delete(key);
   }
 
-  async function prepare(request, response, tunnel = false) {
-    const { submission, evaluation } = await readJson(request, 1000);
+  async function prepare(
+    request,
+    response,
+    { submission, evaluation },
+    tunnel,
+    answerWith,
+  ) {
     if (response.destroyed) return;
     if (shutdown.signal.aborted)
-      return sendJson(response, 503, {
+      return answerWith(503, {
         error: UNAVAILABLE,
         code: "SERVER_CLOSING",
       });
@@ -129,21 +179,21 @@ export function createHandoutsHandler({
       const invalidLimit = checkRateLimit(request, tunnel, null);
       if (!invalidLimit.allowed) {
         response.setHeader("Retry-After", String(invalidLimit.retryAfter));
-        return sendJson(response, 429, { error: UNAVAILABLE });
+        return answerWith(429, { error: UNAVAILABLE });
       }
-      return sendJson(response, 403, {
+      return answerWith(403, {
         error: "강의 후 설문조사에 먼저 참여해 주세요.",
       });
     }
     const limit = checkRateLimit(request, tunnel, evaluation);
     if (!limit.allowed) {
       response.setHeader("Retry-After", String(limit.retryAfter));
-      return sendJson(response, 429, { error: UNAVAILABLE });
+      return answerWith(429, { error: UNAVAILABLE });
     }
     if (!(await prepareSlots.acquire(response))) {
       if (!response.destroyed && !response.headersSent) {
         response.setHeader("Retry-After", "2");
-        return sendJson(response, 503, { error: UNAVAILABLE });
+        return answerWith(503, { error: UNAVAILABLE });
       }
       return;
     }
@@ -175,7 +225,7 @@ export function createHandoutsHandler({
         } catch {
           // 비JSON 403 응답에서도 503으로 전환하지 않고 403을 유지한다.
         }
-        return sendJson(response, 403, { error: message });
+        return answerWith(403, { error: message });
       }
       if (!answer.ok) {
         await answer.body?.cancel();
@@ -204,13 +254,13 @@ export function createHandoutsHandler({
       signal.throwIfAborted();
       const pdf = Buffer.concat(chunks, receivedBytes);
       const disposition = answer.headers.get("content-disposition");
-      return sendJson(response, 200, {
+      return answerWith(200, {
         path: keep(evaluation, pdf, disposition),
       });
     } catch (error) {
       if (response.destroyed || clientCancellation.signal.aborted) return;
       if (shutdown.signal.aborted)
-        return sendJson(response, 503, {
+        return answerWith(503, {
           error: UNAVAILABLE,
           code: "SERVER_CLOSING",
         });
@@ -219,7 +269,7 @@ export function createHandoutsHandler({
       } catch {
         /* 로깅 오류가 응답 반환을 방해하지 않게 한다. */
       }
-      return sendJson(response, 503, { error: UNAVAILABLE });
+      return answerWith(503, { error: UNAVAILABLE });
     } finally {
       response.off("close", cancel);
       prepareSlots.release();
@@ -253,7 +303,34 @@ export function createHandoutsHandler({
     if (request.method !== "POST" || path !== HANDOUTS_PATH)
       return sendJson(response, 405, { error: "Method not allowed" });
     try {
-      return await prepare(request, response, mode === "tunnel");
+      const tunnel = mode === "tunnel";
+      if (!isForm(request))
+        return await prepare(
+          request,
+          response,
+          await readJson(request, 1000),
+          tunnel,
+          (status, body) => sendJson(response, status, body),
+        );
+      const form = new URLSearchParams(
+        (await readBinary(request, 1000)).toString("utf8"),
+      );
+      const course = COURSE_BY_SLUG.get(form.get("course"));
+      if (!course) return sendJson(response, 400, { error: "Invalid course" });
+      const fields = {
+        submission: form.get("submission") ?? "",
+        evaluation: form.get("evaluation") ?? "",
+        seat: validSeatIn(form.get("seat") ?? "", "online")
+          ? form.get("seat")
+          : "",
+      };
+      return await prepare(
+        request,
+        response,
+        fields,
+        tunnel,
+        answerForm(response, course, fields),
+      );
     } catch (error) {
       if (!(error instanceof RequestBodyError)) throw error;
       return sendJson(response, error.status, { error: error.message });

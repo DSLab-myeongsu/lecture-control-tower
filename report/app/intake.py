@@ -107,7 +107,8 @@ def read_intake(database: Path, days: int = 1, now: datetime | None = None) -> I
                 continue
             if str(row.get("surveyRound", 1)) != str(rounds.get(course, 1)) or number in seen:
                 continue
-            answer = Answer(to_persona(row), f"좌석 {row['answers']['seat']}")
+            area = "온라인" if row["answers"].get("seat_area") == "online" else "좌석"
+            answer = Answer(to_persona(row), f"{area} {row['answers']['seat']}")
         except (ValueError, KeyError, TypeError, AttributeError):
             found.unread += 1
             continue

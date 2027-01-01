@@ -1,3 +1,4 @@
+import { seatNumberText } from "../../../../../shared/seat-number.mjs";
 import {
   BellRing,
   CheckCircle2,
@@ -34,8 +35,8 @@ export default function HelpRequestNotifications({
   function seatNumberFor(request: HelpRequest) {
     const student = studentStatuses[request.seatId];
     return student?.activeHelpRequestId === request.id
-      ? student.seatNumber
-      : request.seatNumber;
+      ? seatNumberText(request.seatId, student.seatNumber)
+      : seatNumberText(request.seatId, request.seatNumber);
   }
   const [isExpanded, setIsExpanded] = useState(true);
   const isDisconnected = connectionStatus !== "connected";

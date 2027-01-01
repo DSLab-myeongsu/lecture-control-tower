@@ -1,11 +1,13 @@
 """칸마다 지정된 강의 항목과 근거만 사용하여 리포트를 작성한다."""
 
 import re
+from collections.abc import Iterable
 
 from app import prompts
 from app.lecture.context import details, lecture_words, practice_words, words
 from app.providers.llm import LLM, AnswerRefused
 from app.report.spec import BLANK_LEVEL
+from app.research.evaluate import mentions_ai
 from app.schemas import (
     ContentSpec,
     Evidence,
@@ -81,6 +83,20 @@ def strings(value) -> list[str]:
     return []
 
 
+def sentences(value) -> list[str]:
+    """번호를 적는 칸을 제외하고 수강생이 읽는 글만 모은다."""
+    if isinstance(value, dict):
+        return [s for key, child in value.items() if not key.endswith(("_id", "_ids")) for s in sentences(child)]
+    if isinstance(value, list):
+        return [s for child in value for s in sentences(child)]
+    return [value] if isinstance(value, str) else []
+
+
+def id_pattern(ids: Iterable[str]) -> str:
+    """강의 항목과 근거를 구분하는 내부 번호. 'C250'이나 'AC25'의 일부는 제외한다."""
+    return rf"(?<![A-Za-z0-9])(?:{'|'.join(map(re.escape, sorted(ids)))})(?![A-Za-z0-9])"
+
+
 class Writer:
     def __init__(
         self,
@@ -107,7 +123,7 @@ class Writer:
         )
         quotes = "\n".join(
             f"{e.evidence_id} {e.publisher} {e.published} 「{e.title}」"
-            f"{f' ({SCOPE_LABELS[e.scope]}, {e.industry})' if e.scope != 'same' else ''}: {e.quote}"
+            f"{f' ({SCOPE_LABELS[e.scope]}, {e.industry})' if e.scope != 'same' else ''}: {e.passage}"
             for e in (self.bank[i] for i in section.evidence_ids)
         )
         return "\n\n".join(
@@ -160,7 +176,13 @@ class Writer:
             for s in strings(section.model_dump(exclude=pasted))
             if WRONG_TONE.search(s)
         ]
-        return tone + getattr(self, f"_problems_{slot}")(section)
+        ids = re.compile(id_pattern([*self.context.items(), *self.bank]))
+        numbered = [
+            f"내부 번호가 문장에 있습니다. 번호를 빼고 내용을 쉬운 말로 쓰세요: {s}"
+            for s in sentences(section.model_dump())
+            if ids.search(s)
+        ]
+        return tone + numbered + getattr(self, f"_problems_{slot}")(section)
 
     def _outside(self, texts: list[str], known: set[str]) -> list[str]:
         """강의에 나오지 않은 도구를 찾는다."""
@@ -172,7 +194,7 @@ class Writer:
 
     def _effects(self, slot: Slot, texts: list[str]) -> list[str]:
         """근거에 없는 효과 수치를 찾는다."""
-        quotes = " ".join(self.bank[i].quote for i in self.spec.sections[slot].evidence_ids)
+        quotes = " ".join(self.bank[i].passage for i in self.spec.sections[slot].evidence_ids)
         known = set(NUMBER.findall(quotes))
         return [
             f"근거에 없는 효과 수치입니다. 수치를 빼고 쓰세요: {text}"
@@ -192,21 +214,26 @@ class Writer:
         return found
 
     def _problems_scenario(self, section: ScenarioSection) -> list[str]:
-        found = self._outside([*(s.apply for s in section.steps), *(c.lesson for c in section.cases)], self.lecture_words)
-        found += self._effects("scenario", strings(section.model_dump(exclude={"cases"})) + [c.lesson for c in section.cases])
+        found = self._outside([s.apply for s in section.steps], self.lecture_words)
+        found += self._effects("scenario", strings(section.model_dump(exclude={"cases"})))
         cases = [(c, self.bank[c.evidence_id]) for c in section.cases if c.evidence_id in self.bank]
         for case, evidence in cases:
             # 언론사는 기사를 작성한 곳이므로 사례의 회사로 인정하지 않는다.
-            places = [evidence.quote, evidence.title]
+            places = [evidence.passage, evidence.title]
             places += [evidence.publisher] if evidence.kind != "press" else []
             if plain(case.organization) not in plain(" ".join(places)):
                 found.append(
                     f"근거 {case.evidence_id}의 원문과 제목에 없는 회사입니다: {case.organization}. "
                     "적힌 이름을 그대로 쓰세요."
                 )
-            known = set(NUMBER.findall(evidence.quote))
+            known = set(NUMBER.findall(evidence.passage))
             if invented := [n for n in NUMBER.findall(case.body) if n not in known]:
                 found.append(f"근거 {case.evidence_id}의 원문에 없는 수치입니다: {invented}")
+            if not mentions_ai(case.body):
+                found.append(
+                    f"근거 {case.evidence_id}의 사례에 AI가 나오지 않습니다. "
+                    "어떤 업무에 AI를 어떻게 썼는지 원문에 적힌 대로 쓰세요."
+                )
         if len({c.evidence_id for c, _ in cases}) < len(cases) or len(
             {plain(c.organization) for c, _ in cases}
         ) < len(cases):

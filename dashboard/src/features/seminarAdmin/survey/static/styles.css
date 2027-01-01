@@ -350,6 +350,12 @@ body:not(:has(.site-header)) .message-panel {
   border: 0;
   box-shadow: none;
 }
+.online-seat-note {
+  display: block;
+  margin-top: 3px;
+  color: var(--accent);
+  font-size: 0.78rem;
+}
 .seat-panel .hint {
   margin-top: 0;
 }
@@ -461,6 +467,71 @@ body:not(:has(.site-header)) .message-panel h1 {
   background: #e4f5e9;
   color: #246242;
   font-size: 1.5rem;
+}
+/* 제출 완료 화면은 카드와 아래 문장을 가운데에 배치한다. */
+body:has(.done-panel) main {
+  display: grid;
+  align-items: center;
+}
+body:has(.done-panel) .site-footer {
+  margin-top: 0;
+  border-top: 0;
+}
+body:has(.done-panel) .footer-inner {
+  justify-content: center;
+}
+body:has(.done-panel) .footer-inner span:empty {
+  display: none;
+}
+body:not(:has(.site-header)) .done-panel {
+  width: 100%;
+  max-width: 600px;
+  margin-block: 40px;
+  padding: 44px clamp(24px, 5vw, 40px) 40px;
+  word-break: keep-all;
+}
+.done-panel h1,
+.done-panel p {
+  text-wrap: balance;
+}
+.done-panel .message-icon {
+  margin-bottom: 20px;
+  border-radius: 50%;
+}
+.done-panel .assigned-seat {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  font-size: 0.9rem;
+}
+.assigned-seat strong {
+  color: var(--accent);
+  font-size: 1rem;
+}
+.handout-form {
+  margin-top: 24px;
+}
+.handout-form .button {
+  min-height: 48px;
+  margin-top: 0;
+  padding: 10px 26px;
+  gap: 8px;
+  border-radius: 12px;
+  font-size: 0.95rem;
+  box-shadow: 0 4px 12px #5940a42e;
+}
+.handout-form svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .narrow-panel {
   max-width: 465px;

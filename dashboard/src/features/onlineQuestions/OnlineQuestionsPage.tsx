@@ -1,3 +1,4 @@
+import { seatNumberText } from "../../../../shared/seat-number.mjs";
 import { useState } from "react";
 import { Presentation, MessageSquare, Eye, EyeOff } from "lucide-react";
 import { dashboardMutation } from "../../shared/dashboardEvents";
@@ -65,7 +66,7 @@ function QuestionCard({
           {question.anonymous
             ? "익명"
             : (question.seatId.startsWith("online-") ? "온라인 " : "현장 ") +
-              question.seatNumber +
+              seatNumberText(question.seatId, question.seatNumber) +
               "번"}
         </strong>
         <time dateTime={question.askedAt}>

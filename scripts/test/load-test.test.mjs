@@ -65,6 +65,14 @@ test("가상 좌석은 중복되지 않으며 신규 ID 발급 정책을 준수�
     const previousIds = new Set(previous.seatPositions.map(({ id }) => id));
     const students = createStudents(count);
     await configureSeats(client, students);
+    // 온라인 좌석은 접속할 때 입력한 번호로 배정된다.
+    const onlineIds = new Set();
+    for (const student of students.filter(({ online }) => online)) {
+      student.seatId = store.claimOnlineSeat(student.number, (id) =>
+        onlineIds.has(id),
+      );
+      onlineIds.add(student.seatId);
+    }
 
     const updated = store.snapshot();
     assert.equal(updated.seatPositions.length, count);

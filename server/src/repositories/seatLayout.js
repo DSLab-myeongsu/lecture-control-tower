@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { copyFileSync, readFileSync } from "node:fs";
 import { writeAtomicJson } from "../storage/atomicFile.js";
+import {
+  ZERO_ONLINE_NUMBER,
+  isEmptyOnlineNumber,
+  onlineNumberInOrder,
+} from "../../../shared/seat-number.mjs";
 
 const MAX_ONLINE_SEATS = 100;
 const DEFAULT_ROWS = 6;
@@ -42,45 +47,56 @@ const DEFAULT_LAYOUT = {
   ],
 };
 
-/** 가능한 경우 행 우선 번호순을 유지하고, 충돌하는 유형만 예약 번호를 건너뛰어 배정한다. */
+const byPosition = (first, second) =>
+  first.row - second.row || first.column - second.column;
+
+/**
+ * 현장 좌석은 가능한 경우 행 우선 번호순을 유지하고, 충돌하면 예약 번호를 건너뛰어 배정한다.
+ * 온라인 좌석은 수강생이 입력한 번호를 유지하고 나머지는 빈 좌석 번호로 채운다.
+ */
 function assignSeatNumbers(seats, protectedNumbers = new Map()) {
   const assignedNumbers = new Map();
-  for (const prefix of ["seat-", "online-"]) {
-    const orderedSeats = seats
-      .filter((seat) => seat.id.startsWith(prefix))
-      .sort(
-        (first, second) =>
-          first.row - second.row || first.column - second.column,
-      );
-    const maxNumber = prefix === "online-" ? MAX_ONLINE_SEATS : 10000;
-    let nextNumber = 1;
-    let ascendingPossible = true;
-    for (const seat of orderedSeats) {
-      const seatNumber = protectedNumbers.get(seat.id) ?? nextNumber;
-      if (seatNumber < nextNumber || seatNumber > maxNumber) {
-        ascendingPossible = false;
-        break;
-      }
-      assignedNumbers.set(seat.id, seatNumber);
-      nextNumber = seatNumber + 1;
+  let emptyNumber = ZERO_ONLINE_NUMBER;
+  for (const seat of seats
+    .filter((seat) => seat.id.startsWith("online-"))
+    .sort(byPosition)) {
+    const code = protectedNumbers.get(seat.id);
+    assignedNumbers.set(
+      seat.id,
+      code === undefined || isEmptyOnlineNumber(code) ? ++emptyNumber : code,
+    );
+  }
+  const orderedSeats = seats
+    .filter((seat) => seat.id.startsWith("seat-"))
+    .sort(byPosition);
+  const maxNumber = 10000;
+  let nextNumber = 1;
+  let ascendingPossible = true;
+  for (const seat of orderedSeats) {
+    const seatNumber = protectedNumbers.get(seat.id) ?? nextNumber;
+    if (seatNumber < nextNumber || seatNumber > maxNumber) {
+      ascendingPossible = false;
+      break;
     }
-    if (!ascendingPossible) {
-      // 접속 좌석의 번호와 ID는 보존하고 나머지 좌석에 빈 번호를 순서대로 할당한다.
-      const reservedNumbers = new Set(
-        orderedSeats.flatMap((seat) => {
-          const number = protectedNumbers.get(seat.id);
-          return number === undefined ? [] : [number];
-        }),
-      );
-      nextNumber = 1;
-      for (const seat of orderedSeats) {
-        const reservedNumber = protectedNumbers.get(seat.id);
-        if (reservedNumber !== undefined)
-          assignedNumbers.set(seat.id, reservedNumber);
-        else {
-          while (reservedNumbers.has(nextNumber)) nextNumber++;
-          assignedNumbers.set(seat.id, nextNumber++);
-        }
+    assignedNumbers.set(seat.id, seatNumber);
+    nextNumber = seatNumber + 1;
+  }
+  if (!ascendingPossible) {
+    // 접속 좌석의 번호와 ID는 보존하고 나머지 좌석에 빈 번호를 순서대로 할당한다.
+    const reservedNumbers = new Set(
+      orderedSeats.flatMap((seat) => {
+        const number = protectedNumbers.get(seat.id);
+        return number === undefined ? [] : [number];
+      }),
+    );
+    nextNumber = 1;
+    for (const seat of orderedSeats) {
+      const reservedNumber = protectedNumbers.get(seat.id);
+      if (reservedNumber !== undefined)
+        assignedNumbers.set(seat.id, reservedNumber);
+      else {
+        while (reservedNumbers.has(nextNumber)) nextNumber++;
+        assignedNumbers.set(seat.id, nextNumber++);
       }
     }
   }
@@ -202,7 +218,7 @@ function savedNumbers(layout) {
     if (
       !Number.isSafeInteger(seat.seatNumber) ||
       seat.seatNumber < 1 ||
-      seat.seatNumber > (area === "online" ? MAX_ONLINE_SEATS : 10000) ||
+      (area === "onsite" && seat.seatNumber > 10000) ||
       used[area].has(seat.seatNumber)
     )
       return null;
@@ -246,13 +262,14 @@ export function createSeatLayoutStore(
         gridRows: saved.gridRows,
         gridColumns: saved.gridColumns,
         nextSeatId: saved.nextSeatId,
-        seatPositions: saved.seatPositions.map(
-          ({ id, row, column, seatNumber }) => ({
-            id,
-            row,
-            column,
-            seatNumber,
-          }),
+        // 수강생은 서버를 다시 실행하면 새로 접속하므로 이전 실행의 온라인 번호는 비운다.
+        seatPositions: assignSeatNumbers(
+          saved.seatPositions,
+          new Map(
+            saved.seatPositions
+              .filter((seat) => seat.id.startsWith("seat-"))
+              .map((seat) => [seat.id, seat.seatNumber]),
+          ),
         ),
       };
     } catch (error) {
@@ -304,6 +321,10 @@ export function createSeatLayoutStore(
       }
       protectedNumbers.set(seatId, original.seatNumber);
     }
+    // 접속을 해제한 온라인 수강생도 같은 좌석으로 돌아올 수 있도록 번호를 유지한다.
+    for (const seat of layout.seatPositions)
+      if (seat.id.startsWith("online-"))
+        protectedNumbers.set(seat.id, seat.seatNumber);
     if (
       seatPositions.some(
         (seat) =>
@@ -346,9 +367,96 @@ export function createSeatLayoutStore(
   }
   rebuildSeatIndex();
 
+  /** 빈 좌석이 없을 때 온라인 영역의 첫 빈칸에 추가할 좌석을 정한다. */
+  function nextOnlineSeat() {
+    const online = layout.seatPositions.filter((seat) =>
+      seat.id.startsWith("online-"),
+    );
+    if (online.length >= MAX_ONLINE_SEATS) return null;
+    const lastOnsiteColumn = layout.seatPositions.reduce(
+      (last, seat) =>
+        seat.id.startsWith("seat-") ? Math.max(last, seat.column) : last,
+      -2,
+    );
+    const columns = online.map((seat) => seat.column);
+    const first = columns.length ? Math.min(...columns) : lastOnsiteColumn + 2;
+    const last = Math.max(first + 1, ...columns);
+    const taken = new Set(online.map((seat) => `${seat.row}:${seat.column}`));
+    for (let row = 0; ; row++)
+      for (let column = first; column <= last; column++)
+        if (!taken.has(`${row}:${column}`))
+          return { id: `online-${layout.nextSeatId}`, row, column };
+  }
+
+  // 온라인 좌석을 배정받은 기기. 끝 4자리가 같은 수강생을 구분한다.
+  const onlineDevices = new Map();
+
+  /** 같은 기기에서 같은 번호로 다시 접속한 수강생의 좌석 ID를 반환한다. */
+  function onlineSeatFor(seatNumber, deviceId) {
+    for (let order = 1; order <= MAX_ONLINE_SEATS; order++) {
+      const seatId = onlineIdByNumber.get(
+        onlineNumberInOrder(seatNumber, order),
+      );
+      if (seatId && onlineDevices.get(seatId) === deviceId) return seatId;
+    }
+    return null;
+  }
+
+  /**
+   * 온라인 수강생이 입력한 번호에 좌석을 배정하고 좌석 ID를 반환한다.
+   * 다른 수강생이 같은 번호를 사용하면 뒤에 순서를 붙인다.
+   * 빈 좌석, 새 좌석, 접속을 해제한 수강생의 좌석 순서로 사용한다.
+   */
+  function claimOnlineSeat(typedNumber, isInUse, deviceId) {
+    const assigned = onlineSeatFor(typedNumber, deviceId);
+    if (assigned) return assigned;
+    let order = 1;
+    while (onlineIdByNumber.has(onlineNumberInOrder(typedNumber, order)))
+      order++;
+    const seatNumber = onlineNumberInOrder(typedNumber, order);
+    const free = layout.seatPositions.filter(
+      (seat) => seat.id.startsWith("online-") && !isInUse(seat.id),
+    );
+    let seat = free
+      .filter((seat) => isEmptyOnlineNumber(seat.seatNumber))
+      .sort(byPosition)[0];
+    let { revision, nextSeatId, gridRows, gridColumns, seatPositions } = layout;
+    if (!seat) {
+      const added = nextOnlineSeat();
+      const rows = Math.max(gridRows, (added?.row ?? 0) + 2);
+      const columns = Math.max(gridColumns, (added?.column ?? 0) + 2);
+      if (added && rows * columns <= 10000) {
+        seat = added;
+        seatPositions = [...seatPositions, added];
+        // 배치가 바뀐 경우에만 revision을 올려 편집 중인 조교의 저장을 막지 않는다.
+        revision++;
+        nextSeatId++;
+        gridRows = rows;
+        gridColumns = columns;
+      } else seat = free[0];
+    }
+    if (!seat) return null;
+    layout = {
+      ...layout,
+      revision,
+      nextSeatId,
+      gridRows,
+      gridColumns,
+      seatPositions: seatPositions.map((entry) =>
+        entry.id === seat.id ? { ...entry, seatNumber } : entry,
+      ),
+    };
+    persist(layout);
+    rebuildSeatIndex();
+    onlineDevices.set(seat.id, deviceId);
+    return seat.id;
+  }
+
   return {
     snapshot: () => layout,
     update,
+    claimOnlineSeat,
+    onlineSeatFor,
     seatIdFor: (seatNumber, area = "onsite") =>
       (area === "online" ? onlineIdByNumber : onsiteIdByNumber).get(seatNumber),
     numberFor: (seatId) => seatNumberById.get(seatId) ?? null,

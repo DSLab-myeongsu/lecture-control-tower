@@ -37,7 +37,7 @@
 {{ heading(2, "실무 적용 시나리오") }}
 <h3>AI 활용 예시</h3>
 {% for case in cases %}
-<div class="case"><b>{{ case.organization }}{% if case.label %}<small>{{ case.label }}</small>{% endif %}</b><p>{{ case.body }}<sup>{{ case.number }})</sup><span>강의와 이어 보기 — {{ case.lesson }}</span></p></div>
+<div class="case"><b>{{ case.organization }}{% if case.label %}<small>{{ case.label }}</small>{% endif %}</b><p>{{ case.body }}<sup>{{ case.number }})</sup></p></div>
 {% endfor %}
 <h3>업무에 이렇게 적용해 보세요</h3>
 <table>
@@ -96,7 +96,7 @@
 <div class="note"><b>업무에 활용하기</b> — {{ c.exercise.next_step }}</div>
 </section>
 
-<p class="source">강의 쪽은 강의 자료 PDF 기준입니다. 사례의 수치는 출처에 실린 값입니다.{% if method_label %} 활용 방법은 {{ method_label }} 자료를 참고했습니다.{% endif %}{% for case in cases %} {{ case.number }}) <a href="{{ case.url }}">{{ case.source }}</a>{% endfor %}</p>
+<p class="source">{% if method_label %} 활용 방법은 {{ method_label }} 자료를 참고했습니다.{% endif %}{% for case in cases %} {{ case.number }}) <a href="{{ case.url }}">{{ case.source }}</a>{% endfor %}</p>
 {{ foot(parts | length + 2) }}
 </div>
 </body>

@@ -12,7 +12,7 @@ import {
   csvCell,
   encodeCsv,
   surveyResultQuestions,
-  validSeat,
+  validSeatIn,
 } from "./results.js";
 import { surveyResults } from "./summary.js";
 import { resolveSurveyCourse } from "../repositories/surveyCourses.js";
@@ -122,11 +122,7 @@ export function handleSurvey({
   const params = url.searchParams;
   const form = parseForm(body, headers["content-type"]);
   const send = (body, status = 200, contentType = HTML, extraHeaders = {}) => {
-    if (contentType === HTML)
-      body = body.replace(
-        /((?:href|action)=")\/(?!\/)/g,
-        (_, attribute) => attribute + prefix + "/",
-      );
+    if (contentType === HTML) body = views.withPrefix(body, prefix);
     return {
       status,
       body: Buffer.isBuffer(body) ? body : Buffer.from(body),
@@ -175,6 +171,8 @@ export function handleSurvey({
       "Content-Disposition": `attachment; filename="${filename}"`,
     });
 
+  const validSubmissionId = (value) => /^[A-Za-z0-9_-]{32}$/.test(value ?? "");
+
   function saveSurvey(evaluation) {
     if (!matchesRun()) return staleRun();
     const submissionId = form.submission_id ?? "";
@@ -202,12 +200,13 @@ export function handleSurvey({
     }
     const errors = [];
     const answers = {};
+    const surveyId = validSubmissionId(form.survey_id) ? form.survey_id : "";
     const seat = (form.seat ?? "").trim();
     const seatArea = ["onsite", "online"].includes(form.seat_area)
       ? form.seat_area
       : "";
     if (seatArea) answers.seat_area = seatArea;
-    if (validSeat(seat)) answers.seat = seat;
+    if (validSeatIn(seat, seatArea)) answers.seat = seat;
     else if (evaluation)
       return send(
         views.evaluationEntry(
@@ -217,6 +216,7 @@ export function handleSurvey({
           submissionId,
           activeRunId,
           seatArea,
+          surveyId,
         ),
         400,
       );
@@ -257,11 +257,23 @@ export function handleSurvey({
           evaluation,
           surveyRound,
           runId: activeRunId,
+          surveyId,
         }),
         400,
       );
     const table = evaluation ? "evaluations" : "responses";
-    const thanksPath = evaluation ? "/evaluation/thanks" : "/thanks";
+    const onlineSeat = seatArea === "online" ? { seat } : {};
+    // 제출 완료 화면에서 좌석 번호를 확인하고 추가 자료를 받을 수 있도록 전달한다.
+    const thanksPath = evaluation
+      ? "/evaluation/thanks?" +
+        new URLSearchParams({
+          submission_id: submissionId,
+          ...(surveyId ? { survey_id: surveyId } : {}),
+          ...onlineSeat,
+        })
+      : seatArea === "online"
+        ? "/thanks?" + new URLSearchParams(onlineSeat)
+        : "/thanks";
     const kind = evaluation ? "evaluation" : "survey";
     return store.withLock(() => {
       if (store.hasSubmission(table, course.slug, submissionId, activeRunId))
@@ -305,8 +317,6 @@ export function handleSurvey({
   }
 
   function publicRoute() {
-    const validSubmissionId = (value) =>
-      /^[A-Za-z0-9_-]{32}$/.test(value ?? "");
     const requestedId = params.get("submission_id");
     if (
       method !== "POST" &&
@@ -331,7 +341,10 @@ export function handleSurvey({
           ? form.seat_area
           : "";
         if (!store.evaluationIsOpen(course.slug)) return closedEvaluation();
-        if (!validSeat(seat))
+        const surveyId = validSubmissionId(form.survey_id)
+          ? form.survey_id
+          : "";
+        if (!validSeatIn(seat, seatArea))
           return send(
             views.evaluationEntry(
               course,
@@ -340,6 +353,7 @@ export function handleSurvey({
               validSubmissionId(form.submission_id) ? form.submission_id : "",
               activeRunId,
               seatArea,
+              surveyId,
             ),
             400,
           );
@@ -354,6 +368,7 @@ export function handleSurvey({
             {
               evaluation: true,
               runId: activeRunId,
+              surveyId,
             },
           ),
         );
@@ -372,7 +387,10 @@ export function handleSurvey({
         views.surveyPage(
           course,
           validSubmissionId(requestedId) ? requestedId : newSubmissionId(),
-          { ...(validSeat(seat) ? { seat } : {}), seat_area: seatArea },
+          {
+            ...(validSeatIn(seat, seatArea) ? { seat } : {}),
+            seat_area: seatArea,
+          },
           [],
           {
             surveyRound: store.currentSurveyRound(course.slug),
@@ -381,23 +399,41 @@ export function handleSurvey({
         ),
       );
     }
-    if (route === "evaluation")
+    const surveyId = validSubmissionId(params.get("survey_id"))
+      ? params.get("survey_id")
+      : "";
+    if (route === "evaluation") {
+      const seat = params.get("seat") ?? "";
+      const seatArea = ["onsite", "online"].includes(params.get("seat_area"))
+        ? params.get("seat_area")
+        : "";
       return store.evaluationIsOpen(course.slug)
         ? send(
             views.evaluationEntry(
               course,
-              validSeat(params.get("seat") ?? "") ? params.get("seat") : "",
+              validSeatIn(seat, seatArea) ? seat : "",
               false,
               validSubmissionId(requestedId) ? requestedId : newSubmissionId(),
               activeRunId,
-              ["onsite", "online"].includes(params.get("seat_area"))
-                ? params.get("seat_area")
-                : "",
+              seatArea,
+              surveyId,
             ),
           )
         : closedEvaluation();
-    if (route === "thanks" || route === "evaluation/thanks")
-      return send(views.thanks(course, route === "evaluation/thanks"));
+    }
+    const onlineSeat = validSeatIn(params.get("seat") ?? "", "online")
+      ? params.get("seat")
+      : "";
+    if (route === "evaluation/thanks")
+      return send(
+        views.thanks(course, true, {
+          evaluationId: validSubmissionId(requestedId) ? requestedId : "",
+          surveyId,
+          onlineSeat,
+        }),
+      );
+    if (route === "thanks")
+      return send(views.thanks(course, false, { onlineSeat }));
     return notFound();
   }
 

@@ -11,6 +11,7 @@ import {
   resolveLogLevel,
   useColor,
 } from "../../../shared/console-logger.mjs";
+import { seatNumberText } from "../../../shared/seat-number.mjs";
 
 const UUID_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MAX_STRING_LENGTH = 300;
@@ -177,7 +178,9 @@ function consoleMessage(entry, verbose) {
   }
   return [
     MESSAGES[entry.event] ?? entry.event.replaceAll("_", " "),
-    entry.seatNumber != null ? `좌석 ${entry.seatNumber}` : entry.seatId,
+    entry.seatNumber != null
+      ? `좌석 ${seatNumberText(entry.seatId, entry.seatNumber)}`
+      : entry.seatId,
     entry.dashboards != null ? `연결 ${entry.dashboards}개` : "",
     entry.seats != null ? `좌석 ${entry.seats}개` : "",
     entry.count != null ? `${entry.count}개` : "",

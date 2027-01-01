@@ -1,4 +1,8 @@
 import {
+  parseOnlineCode,
+  seatNumberText,
+} from "../../../../shared/seat-number.mjs";
+import {
   ClipboardList,
   Download,
   RefreshCw,
@@ -40,6 +44,11 @@ const EMPTY_SUMMARY = {
 };
 
 const DEFAULT_FILTERS = { type: "all", seat: "" };
+// 온라인 좌석 0000과 1234-2는 저장된 번호로 바꾼다.
+const seatFilterNumber = (seat: string) =>
+  seat === "0000" || seat.includes("-")
+    ? (parseOnlineCode(seat) ?? 0)
+    : Number(seat);
 
 type Props = Pick<
   ReturnType<typeof useLiveDashboard>,
@@ -50,7 +59,7 @@ function createFilterParams(filters: typeof DEFAULT_FILTERS) {
   const params = new URLSearchParams({
     type: filters.type,
   });
-  if (filters.seat) params.set("seat", String(Number(filters.seat)));
+  if (filters.seat) params.set("seat", String(seatFilterNumber(filters.seat)));
   return params;
 }
 
@@ -281,7 +290,7 @@ export default function ActivityLogsPage({
   }, []);
   const validFilters =
     !filters.seat ||
-    (/^\d{1,9}$/.test(filters.seat) && Number(filters.seat) > 0);
+    (/^[\d-]{1,9}$/.test(filters.seat) && seatFilterNumber(filters.seat) > 0);
   const isFiltered =
     filters.type !== DEFAULT_FILTERS.type ||
     filters.seat !== DEFAULT_FILTERS.seat ||
@@ -547,7 +556,7 @@ export default function ActivityLogsPage({
               <input
                 className="lct-log-seat-input"
                 inputMode="numeric"
-                placeholder="예: 12"
+                placeholder="예: 12, 1234-2"
                 maxLength={9}
                 value={filters.seat}
                 aria-invalid={!validFilters}
@@ -615,7 +624,7 @@ export default function ActivityLogsPage({
                   </td>
                   <td>
                     {log.seatId.startsWith("online-") ? "온라인 " : ""}
-                    {log.seatNumber}번
+                    {seatNumberText(log.seatId, log.seatNumber)}번
                   </td>
                   <td className="lct-log-detail">
                     {renderLogDetail(log, {

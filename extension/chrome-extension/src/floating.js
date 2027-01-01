@@ -332,14 +332,14 @@ export function mountFloatingPanel(
     const status = event.data?.connectionStatus;
     if (
       typeof status === "string" &&
-      /^(미접속|접속 확인 대기 중|연결 해제 대기 중|(현장|온라인) \d+번(?: · 확인 중)?)$/.test(
+      /^(미접속|접속 확인 대기 중|연결 해제 대기 중|(현장|온라인) \d+(?:-\d+)?번(?: · 확인 중)?)$/.test(
         status,
       )
     ) {
       connection.textContent = status;
       connection.setAttribute(
         "data-connected",
-        String(/^(현장|온라인) \d+번$/.test(status)),
+        String(/^(현장|온라인) \d+(?:-\d+)?번$/.test(status)),
       );
     }
   }

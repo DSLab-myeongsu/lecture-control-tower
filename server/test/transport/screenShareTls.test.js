@@ -81,10 +81,10 @@ test(
       extraHeaders: { Host: "remote.example" },
     });
     const local = makeClient(t, localUrl, { ca, rejectUnauthorized: true });
-    const student = { seatId: "online-10", clientId: randomUUID() };
+    const student = { seatId: "online-1", clientId: randomUUID() };
     assert.equal((await studentRequest("health")).status, 200);
     assert.equal(
-      (await studentRequest("dashboard/screen-share?seatId=online-10")).status,
+      (await studentRequest("dashboard/screen-share?seatId=online-1")).status,
       403,
     );
     await assert.rejects(external.dashboard());

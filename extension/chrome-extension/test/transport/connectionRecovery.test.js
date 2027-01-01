@@ -97,7 +97,7 @@ function setup(t, request) {
 
 const registration = {
   type: "connect",
-  seatNumber: 1,
+  seatNumber: "0001",
   mode: "online",
   code: "test-code",
 };
@@ -139,6 +139,27 @@ test("student and instructor actions reject messages from untrusted sender pages
   }
   assert.equal(values.session, undefined);
   assert.equal(transient.instructorSession, undefined);
+});
+
+test("online registration sends the typed four digits and rejects other input", async (t) => {
+  const sent = [];
+  const { dispatch } = setup(t, async (url, { body } = {}) => {
+    if (url.endsWith("/connect")) {
+      sent.push(Number(/"seatNumber":(\d+)/.exec(body)[1]));
+      return Response.json(sessionResponse);
+    }
+    return Response.json(stateResponse);
+  });
+  for (const seatNumber of ["", "12", "12345", "12a4", "1234-2"]) {
+    const answer = await dispatch({ ...registration, seatNumber });
+    assert.equal(answer.ok, false);
+    assert.match(answer.error, /끝 4자리/);
+  }
+  assert.equal(
+    (await dispatch({ ...registration, seatNumber: "0012" })).ok,
+    true,
+  );
+  assert.deepEqual(sent, [12]);
 });
 
 test("successful seat registration is retained despite failed state and question reads", async (t) => {
@@ -250,7 +271,7 @@ test("changing seat retires the unresolved registration before creating a new id
   });
   assert.equal((await dispatch(registration)).ok, false);
   assert.ok(values.pendingRegistration);
-  const next = await dispatch({ ...registration, seatNumber: 2 });
+  const next = await dispatch({ ...registration, seatNumber: "0002" });
   assert.equal(next.ok, true);
   assert.equal(next.result.seatNumber, 2);
   assert.deepEqual(
@@ -271,7 +292,10 @@ test("failed cancellation preserves the original pending registration", async (t
   });
   await dispatch(registration);
   const original = values.pendingRegistration;
-  assert.equal((await dispatch({ ...registration, seatNumber: 2 })).ok, false);
+  assert.equal(
+    (await dispatch({ ...registration, seatNumber: "0002" })).ok,
+    false,
+  );
   assert.deepEqual(values.pendingRegistration, original);
   assert.equal(calls, 2);
 });
@@ -673,7 +697,11 @@ test("instructor login is blocked while a student session or pending registratio
   assert.equal((await dispatch(instructor)).ok, false);
 });
 
-const onsiteRegistration = { ...registration, mode: "onsite" };
+const onsiteRegistration = {
+  ...registration,
+  seatNumber: 1,
+  mode: "onsite",
+};
 const onsiteSessionResponse = { ...sessionResponse, seatId: "seat-1" };
 
 for (const surveyAction of ["survey-open", "survey-skip"]) {
@@ -935,7 +963,8 @@ test("background enters offline standby on 4001 SERVER_SHUTDOWN, avoids WebSocke
     }
     if (url.endsWith("/connect")) return Response.json(sessionResponse);
     if (url.endsWith("/chrome/state")) return Response.json(stateResponse);
-    if (url.endsWith("/questions/list")) return Response.json({ questions: [] });
+    if (url.endsWith("/questions/list"))
+      return Response.json({ questions: [] });
     return Response.json({ ok: true });
   });
 
@@ -993,7 +1022,11 @@ test("background enters offline standby on 4001 SERVER_SHUTDOWN, avoids WebSocke
   await new Promise(setImmediate);
   await new Promise(setImmediate);
   assert.equal(healthChecks, 2);
-  assert.equal(sockets.length, 1, "서버 종료 중에는 WebSocket 502 연결을 시도하지 않는다");
+  assert.equal(
+    sockets.length,
+    1,
+    "서버 종료 중에는 WebSocket 502 연결을 시도하지 않는다",
+  );
 
   // 서버를 다시 켠 뒤 알람이 울리면 헬스체크(200) 통과 후 정상 재연결된다.
   serverOnline = true;
