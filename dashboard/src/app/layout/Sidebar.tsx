@@ -1,8 +1,10 @@
 import { Fragment } from "react";
-import illustration from "./sidebar-robot.webp";
 import ReportCount from "../../features/reports/ReportCount";
+import type { ConnectionStatus } from "../../shared/hooks/useLiveDashboard";
+import ServerConnection from "./ServerConnection";
 import {
   isSeminarAdminAvailable,
+  NAVIGATION_GROUPS,
   NAVIGATION_ITEMS,
   type NavigationId,
 } from "../navigation";
@@ -12,6 +14,7 @@ interface SidebarProps {
   pendingHelpCount: number;
   professorCount: number;
   pendingQuestionCount: number;
+  connectionStatus: ConnectionStatus;
   onMenuOpen: (menuId: NavigationId) => void;
 }
 
@@ -21,11 +24,10 @@ export default function Sidebar({
   pendingHelpCount,
   professorCount,
   pendingQuestionCount,
+  connectionStatus,
 }: SidebarProps) {
   return (
     <aside className="sidebar">
-      <div className="sidebar-title">수업 운영</div>
-
       <nav className="sidebar-navigation" aria-label="주 메뉴">
         {NAVIGATION_ITEMS.map((menuItem) => {
           if (
@@ -34,6 +36,9 @@ export default function Sidebar({
           )
             return null;
 
+          const group = NAVIGATION_GROUPS.find(
+            ({ first }) => first === menuItem.id,
+          );
           const MenuIcon = menuItem.icon;
           const isActive = activeMenu === menuItem.id;
           const isHelpMenu = menuItem.id === "help-requests";
@@ -48,12 +53,7 @@ export default function Sidebar({
 
           return (
             <Fragment key={menuItem.id}>
-              {menuItem.id === "activity-logs" && (
-                <div className="sidebar-title">기록과 분석</div>
-              )}
-              {menuItem.id === "report-approval" && (
-                <div className="sidebar-title">수강생 리포트</div>
-              )}
+              {group && <div className="sidebar-title">{group.label}</div>}
               <button
                 type="button"
                 className={`sidebar-menu ${isActive ? "active" : ""} ${isHelpMenu || menuItem.id === "online-questions" || menuItem.id === "professor" ? "sidebar-help-menu" : ""} ${hasPending ? "has-pending" : ""}`}
@@ -82,8 +82,7 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar-footer">
-        <img src={illustration} alt="" width="132" height="132" />
-        <span className="sidebar-brand-name">Application Name</span>
+        <ServerConnection status={connectionStatus} />
       </div>
     </aside>
   );

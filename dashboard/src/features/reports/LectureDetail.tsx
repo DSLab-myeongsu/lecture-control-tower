@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowLeft, BookOpen, TriangleAlert } from "lucide-react";
+import { ArrowLeft, TriangleAlert } from "lucide-react";
 import LectureDraftForm from "./LectureDraftForm";
 import { PageHeading, StatusLabel } from "./ReportParts";
 import { LECTURE_STATES } from "./lectureView";
@@ -55,7 +55,6 @@ export default function LectureDetail({
   return (
     <>
       <PageHeading
-        icon={BookOpen}
         title={lecture?.title ?? "강의 자료"}
         description={
           lecture

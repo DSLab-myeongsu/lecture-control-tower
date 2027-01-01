@@ -1,6 +1,5 @@
 import { seatNumberText } from "../../../../shared/seat-number.mjs";
-import { CalendarDays } from "lucide-react";
-import { LayoutDashboard, WifiOff } from "lucide-react";
+import { WifiOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import DashboardSummary from "./components/DashboardSummary";
 import SeatLayout from "./components/SeatLayout";
@@ -92,23 +91,7 @@ export default function DashboardPage({
   return (
     <div className="lct-dashboard-page">
       <header className="lct-page-heading">
-        <div className="lct-page-title">
-          <span className="lct-page-icon">
-            <LayoutDashboard size={23} aria-hidden="true" />
-          </span>
-          <div>
-            <h2>실습 현황</h2>
-            <p>수강생의 실습 상황과 도움이 필요한 좌석을 확인해요.</p>
-          </div>
-        </div>
-        <div className="class-date">
-          <CalendarDays size={16} aria-hidden />
-          {new Date().toLocaleDateString("ko-KR", {
-            month: "long",
-            day: "numeric",
-            weekday: "long",
-          })}
-        </div>
+        <h2>실습 현황</h2>
       </header>
       <DashboardSummary
         seats={committedSeats}
@@ -142,27 +125,6 @@ export default function DashboardPage({
         className="lct-card lct-seat-layout-group"
         aria-label="수강생 좌석 배치도"
       >
-        <div className="lct-seat-group-heading">
-          <div>
-            <h3>좌석 배치도</h3>
-          </div>
-          <div className="lct-legend" aria-label="좌석 상태 범례">
-            {[
-              ["normal", "접속 중"],
-              ["help", "조교 호출"],
-              ["in_progress", "지원 중"],
-              ["error", "오류 발생"],
-              ["recovering", "재접속 대기"],
-              ["offline", "미접속"],
-              ["unknown", "확인 불가"],
-            ].map(([tone, label]) => (
-              <span key={tone}>
-                <i className={tone} aria-hidden="true" />
-                {label}
-              </span>
-            ))}
-          </div>
-        </div>
         <SeatLayout
           statusKnown={connectionStatus === "connected"}
           layout={layout}

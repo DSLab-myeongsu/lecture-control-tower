@@ -148,8 +148,11 @@ test("optional industry and job dropdowns support custom answers only before cla
   assert.equal(request("/survey", { form: skipped }).status, 303);
   const base = "/admin/" + course.slug;
   const summary = request(base, { admin: true }).body.toString();
-  assert.match(summary, /기타\(직접 입력\)<\/span><strong>1건 · 50%/);
-  assert.match(summary, /미응답<\/span><strong>1건 · 50%/);
+  assert.match(
+    summary,
+    /기타\(직접 입력\)<\/span><p><strong>1건<\/strong> · 50%/,
+  );
+  assert.match(summary, /미응답<\/span><p><strong>1건<\/strong> · 50%/);
   assert.match(summary, /연구 &lt;센터&gt;/);
   for (const path of [base]) {
     const csv = request(path + "/csv", { admin: true }).body.toString();
@@ -410,7 +413,7 @@ test("dashboard selects named courses and instructor results are live and curren
   const evaluationHtml = request(post, { admin: true }).body.toString();
   assert.doesNotMatch(evaluationHtml, /class="result-donut"/);
   assert.equal(evaluationHtml.match(/class="result-bars"/g)?.length, 5);
-  assert.match(evaluationHtml, /class="result-bar"[^>]*>.*?width="100"/);
+  assert.match(evaluationHtml, /class="result-bar"[^>]*>.*?width="100%"/);
   assert.doesNotMatch(
     adminHtml,
     /강사에게 보내기|보고서 보기|CSV 다운로드|<progress/,

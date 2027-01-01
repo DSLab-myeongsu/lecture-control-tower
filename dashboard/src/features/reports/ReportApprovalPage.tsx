@@ -1,21 +1,8 @@
 import { useState } from "react";
-import {
-  CircleCheck,
-  CircleX,
-  Clock3,
-  Download,
-  FileCheck,
-  FileText,
-  TriangleAlert,
-} from "lucide-react";
+import { Download, FileText, TriangleAlert } from "lucide-react";
 import ReportDetail from "./ReportDetail";
-import {
-  EmptyList,
-  NoticeMessage,
-  PageHeading,
-  Stat,
-  StatusLabel,
-} from "./ReportParts";
+import { EmptyState } from "../../shared/components/EmptyState";
+import { NoticeMessage, PageHeading, StatusLabel } from "./ReportParts";
 import { formatTime, receivers, reportState } from "./reportView";
 import {
   refreshReportStatus,
@@ -28,9 +15,21 @@ import {
 } from "./reportsApi";
 
 const VIEWS = {
-  waiting: { label: "승인 대기", empty: "승인을 기다리는 리포트가 없습니다." },
-  done: { label: "승인 완료", empty: "아직 승인한 리포트가 없습니다." },
-  blocked: { label: "만들지 못함", empty: "만들지 못한 리포트가 없습니다." },
+  waiting: {
+    label: "승인 대기",
+    title: "읽고 승인할 리포트",
+    empty: "승인을 기다리는 리포트가 없습니다.",
+  },
+  done: {
+    label: "승인 완료",
+    title: "승인한 리포트",
+    empty: "아직 승인한 리포트가 없습니다.",
+  },
+  blocked: {
+    label: "만들지 못함",
+    title: "만들지 못한 리포트",
+    empty: "만들지 못한 리포트가 없습니다.",
+  },
 };
 type View = keyof typeof VIEWS;
 
@@ -81,6 +80,7 @@ export default function ReportApprovalPage() {
   const done = reports.filter((report) => !report.held);
   const blocked = data?.blocked ?? [];
   const clean = waiting.filter((report) => report.clean);
+  const withIssues = waiting.filter((report) => report.issues).length;
   const counts = {
     waiting: waiting.length,
     done: done.length,
@@ -90,11 +90,7 @@ export default function ReportApprovalPage() {
 
   return (
     <div className="lct-dashboard-page lct-reports">
-      <PageHeading
-        icon={FileCheck}
-        title="리포트 승인"
-        description="수강생에게 나갈 리포트를 읽고 승인합니다."
-      />
+      <PageHeading title="리포트 승인" />
       <NoticeMessage notice={notice} onClose={() => setNotice(null)} />
       {error && (
         <p className="lct-connection-notice" role="status">
@@ -104,36 +100,6 @@ export default function ReportApprovalPage() {
       )}
       {data && (
         <>
-          <section className="lct-summary" aria-label="리포트 상태 요약">
-            <Stat
-              tone="in_progress"
-              label="승인 대기"
-              count={waiting.length}
-              unit="종"
-              icon={Clock3}
-            />
-            <Stat
-              tone="pending"
-              label="고칠 점 있음"
-              count={waiting.filter((report) => report.issues).length}
-              unit="종"
-              icon={TriangleAlert}
-            />
-            <Stat
-              tone="completed"
-              label="승인 완료"
-              count={done.length}
-              unit="종"
-              icon={CircleCheck}
-            />
-            <Stat
-              tone="cancelled"
-              label="만들지 못함"
-              count={blocked.length}
-              unit="종"
-              icon={CircleX}
-            />
-          </section>
           <MakingProgress progress={data.progress} />
           <nav className="lct-status-filters" aria-label="리포트 상태">
             {(Object.keys(VIEWS) as View[]).map((name) => (
@@ -147,83 +113,90 @@ export default function ReportApprovalPage() {
               </button>
             ))}
           </nav>
-          <section className="lct-card lct-help-list">
-            <div className="lct-section-heading">
-              <h3>
-                {VIEWS[view].label} ({counts[view]}종)
-              </h3>
-              {view === "waiting" && clean.length > 0 && (
-                <div className="lct-actions">
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={sending}
-                    onClick={() =>
-                      send("/approve-all", {
-                        reports: clean.map(({ group, createdAt }) => [
-                          group,
-                          createdAt,
-                        ]),
-                      })
-                    }
-                  >
-                    {sending
-                      ? "PDF를 만드는 중"
-                      : `문제없는 리포트 ${clean.length}종 한 번에 승인하기`}
-                  </button>
+          {!counts[view] ? (
+            <EmptyState title={VIEWS[view].empty}>
+              {view === "waiting" && "새 리포트를 만들면 여기에 표시됩니다."}
+            </EmptyState>
+          ) : (
+            <section className={`lct-card lct-report-table ${view}`}>
+              <div className="lct-section-heading">
+                <div>
+                  <h3>
+                    {VIEWS[view].title}
+                    {view === "waiting" && withIssues > 0 && (
+                      <StatusLabel
+                        tone="pending"
+                        text={`고칠 점 있음 ${withIssues}종`}
+                      />
+                    )}
+                  </h3>
+                  {view === "waiting" && clean.length > 0 && (
+                    <p>
+                      검증에서 걸린 문제가 있거나 출처가 1곳뿐인 리포트는 한
+                      번에 승인되지 않습니다. 하나씩 읽고 승인해 주세요.
+                    </p>
+                  )}
                 </div>
-              )}
-            </div>
-            {view === "waiting" && clean.length > 0 && (
-              <p className="lct-report-hint">
-                검증에서 걸린 문제가 있거나 출처가 1곳뿐인 리포트는 한 번에
-                승인되지 않습니다. 하나씩 읽고 승인해 주세요.
-              </p>
-            )}
-            {!counts[view] && (
-              <EmptyList
-                title={VIEWS[view].empty}
-                text={
-                  view === "waiting"
-                    ? "새 리포트를 만들면 여기에 표시됩니다."
-                    : undefined
-                }
-              />
-            )}
-            {view === "blocked"
-              ? blocked.map((item) => (
-                  <article
-                    key={item.group}
-                    className="lct-help-record cancelled"
-                  >
-                    <div className="lct-section-heading">
+                {view === "waiting" && clean.length > 0 && (
+                  <div className="lct-actions">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={sending}
+                      onClick={() =>
+                        send("/approve-all", {
+                          reports: clean.map(({ group, createdAt }) => [
+                            group,
+                            createdAt,
+                          ]),
+                        })
+                      }
+                    >
+                      {sending
+                        ? "PDF를 만드는 중"
+                        : `문제없는 리포트 ${clean.length}종 한 번에 승인하기`}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="lct-report-row heading" aria-hidden="true">
+                <span>리포트</span>
+                <span>받는 수강생</span>
+                {view === "blocked" ? (
+                  <span>이유</span>
+                ) : (
+                  <>
+                    <span>사례</span>
+                    <span>{view === "done" ? "승인한 시각" : "만든 시각"}</span>
+                  </>
+                )}
+                <span>상태</span>
+              </div>
+              {view === "blocked"
+                ? blocked.map((item) => (
+                    <article key={item.group} className="lct-report-row">
                       <div>
-                        <h3>{item.answered.join(" · ")}</h3>
-                        <p>
-                          {item.level} 수준 · {receivers(item.learners)}
-                        </p>
+                        <h3>{[...item.answered, item.level].join(" · ")}</h3>
                       </div>
-                      <StatusLabel tone="cancelled" text="근거 부족" />
-                    </div>
-                    <dl className="lct-help-details">
-                      <div>
-                        <dt>이유</dt>
-                        <dd>{item.reason}</dd>
-                      </div>
-                    </dl>
-                  </article>
-                ))
-              : rows.map((report) => (
-                  <ReportRecord
-                    key={report.group}
-                    report={report}
-                    onOpen={() => {
-                      setNotice(null);
-                      setGroup(report.group);
-                    }}
-                  />
-                ))}
-          </section>
+                      <span>{receivers(item.learners)}</span>
+                      <span>{item.reason}</span>
+                      <span>
+                        <StatusLabel tone="cancelled" text="근거 부족" />
+                      </span>
+                    </article>
+                  ))
+                : rows.map((report) => (
+                    <ReportRecord
+                      key={report.group}
+                      report={report}
+                      onOpen={() => {
+                        setNotice(null);
+                        setGroup(report.group);
+                      }}
+                    />
+                  ))}
+            </section>
+          )}
         </>
       )}
     </div>
@@ -232,22 +205,23 @@ export default function ReportApprovalPage() {
 
 function MakingProgress({ progress }: Pick<ReportList, "progress">) {
   return (
-    <section className="lct-card" aria-label="만드는 중인 리포트">
-      <div className="lct-section-heading">
-        <h3>지금 만드는 중 ({progress.making.length}종)</h3>
-        {progress.waiting > 0 && (
-          <StatusLabel
-            tone="in_progress"
-            text={`차례 기다림 ${progress.waiting}종`}
-          />
-        )}
-      </div>
-      <p className="lct-report-hint">
+    <section
+      className="lct-card lct-report-progress"
+      aria-label="만드는 중인 리포트"
+    >
+      <h3>지금 만드는 중 ({progress.making.length}종)</h3>
+      <span>
         {progress.making.join(", ") ||
           "강의 전 설문이 들어오면 바로 만들기 시작합니다."}
-      </p>
+      </span>
+      {progress.waiting > 0 && (
+        <StatusLabel
+          tone="in_progress"
+          text={`차례 기다림 ${progress.waiting}종`}
+        />
+      )}
       {progress.summaryOnly > 0 && (
-        <p className="lct-report-hint">
+        <p>
           산업과 직무를 답하지 않아 요약본만 받는 수강생이{" "}
           {progress.summaryOnly}명 있습니다.
         </p>
@@ -271,37 +245,27 @@ function ReportRecord({
   const [tone, text] = reportState(report);
   const canApprove = report.held && report.current;
   return (
-    <article className={`lct-help-record ${tone}`}>
-      <div className="lct-section-heading">
-        <div>
-          <h3>{[...report.answered, report.level].join(" · ")}</h3>
-          <p>{report.steps.join(" → ")}</p>
-        </div>
-        <div className="lct-actions">
-          {report.oneSource && report.current && (
-            <StatusLabel tone="pending" text="출처 1곳" />
-          )}
-          <StatusLabel tone={tone} text={text} />
-        </div>
+    <article className="lct-report-row">
+      <div>
+        <h3>{[...report.answered, report.level].join(" · ")}</h3>
+        <p>{report.steps.join(" → ")}</p>
       </div>
-      <dl className="lct-help-details">
-        <div>
-          <dt>받는 수강생</dt>
-          <dd>{receivers(report.learners)}</dd>
-        </div>
-        <div>
-          <dt>사례</dt>
-          <dd>{report.cases}개</dd>
-        </div>
-        <div>
-          <dt>{report.approvedAt ? "승인한 시각" : "만든 시각"}</dt>
-          <dd>{formatTime(report.approvedAt ?? report.createdAt)}</dd>
-        </div>
-      </dl>
+      <span>{receivers(report.learners)}</span>
+      <span>{report.cases}개</span>
+      <span>{formatTime(report.approvedAt ?? report.createdAt)}</span>
+      <span className="lct-report-states">
+        {report.oneSource && report.current && (
+          <StatusLabel tone="pending" text="출처 1곳" />
+        )}
+        {/* 출처 1곳은 승인 대기를 함께 뜻하므로 하나만 표시한다. */}
+        {(!report.oneSource || tone !== "in_progress") && (
+          <StatusLabel tone={tone} text={text} />
+        )}
+      </span>
       <div className="lct-actions">
         <button
           type="button"
-          className={canApprove ? "primary" : ""}
+          className={canApprove ? "soft" : ""}
           onClick={onOpen}
         >
           <FileText size={16} aria-hidden="true" />

@@ -1,3 +1,4 @@
+import { seatNumberText } from "../../../../../shared/seat-number.mjs";
 import type {
   HelpRequest,
   StudentStatus,
@@ -32,4 +33,17 @@ export function sortHelpRequests(requests: readonly HelpRequest[]) {
       first.id.localeCompare(second.id)
     );
   });
+}
+// 수강생이 현재 호출 중이면 배정된 번호를, 아니면 호출 당시의 번호를 표시한다.
+export function helpSeatLabel(request: HelpRequest, student?: StudentStatus) {
+  const seatNumber =
+    student?.activeHelpRequestId === request.id
+      ? student.seatNumber
+      : request.seatNumber;
+  return `${request.seatId.startsWith("online-") ? "온라인 " : ""}${seatNumberText(request.seatId, seatNumber)}번 좌석`;
+}
+
+export function helpWaitingText(request: HelpRequest, now: number) {
+  const minutes = Math.floor((now - Date.parse(request.requestedAt)) / 60_000);
+  return minutes > 0 ? `${minutes}분째 대기` : "방금 호출";
 }

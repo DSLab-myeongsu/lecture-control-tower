@@ -1,512 +1,226 @@
-.lct-help-stat,
-.lct-request-status,
-.lct-help-record {
-  --help-ink: #475569;
-  --help-tint: #f1f5f9;
-  --help-line: #cbd5e1;
+.lct-help-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
-.lct-help-stat.pending,
-.lct-request-status.pending,
-.lct-help-record.pending {
-  --help-ink: #92400e;
-  --help-tint: #fffbeb;
-  --help-line: #f59e0b;
+.lct-help-toolbar label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
 }
-.lct-help-stat.in_progress,
-.lct-request-status.in_progress,
-.lct-help-record.in_progress {
-  --help-ink: var(--support-text);
-  --help-tint: var(--support-background);
-  --help-line: var(--support-border);
+.lct-help-toolbar select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-control);
+  background: var(--color-surface);
+  font-size: 14px;
 }
-.lct-help-stat.completed,
-.lct-request-status.completed,
-.lct-help-record.completed {
-  --help-ink: #166534;
-  --help-tint: #f0fdf4;
-  --help-line: #86efac;
+.lct-help-archive-note,
+.lct-help-page > .lct-help-error {
+  margin: 0;
+  font-size: 13px;
 }
-.lct-help-record-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
-  background: var(--help-tint);
-  color: var(--help-ink);
-  border-color: var(--color-border);
-}
-.lct-help-heading-icon {
-  gap: 8px;
-}
-.lct-help-heading-icon svg {
+.lct-help-archive-note {
   color: var(--color-text-secondary);
 }
+.lct-help-loading {
+  margin: 0;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+/* 호출마다 한 줄로 표시하고 펼친 줄 아래에 상세 기록과 입력란을 표시한다. */
 .lct-help-list {
+  overflow: hidden;
+  padding: 0;
+}
+.lct-help-list-heading,
+.lct-help-record {
   display: grid;
-  gap: 14px;
+  grid-template-columns: 130px 210px 120px minmax(0, 1fr) auto auto 24px;
+  align-items: center;
+  column-gap: 8px;
+  padding: 0 20px;
+}
+.lct-help-list-heading {
+  min-height: 38px;
+  background: var(--color-muted);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
 }
 .lct-help-record {
-  border: 1px solid var(--color-border);
-  border-left: 3px solid var(--help-line);
-  border-radius: 10px;
-  padding: 18px;
+  grid-template-rows: minmax(55px, auto);
+  border-top: 1px solid var(--color-border);
+}
+.lct-help-record.open {
+  background: var(--color-opened);
+}
+.lct-help-record > * {
+  grid-row: 1;
+}
+.lct-help-record h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.lct-help-time {
+  font-variant-numeric: tabular-nums;
+}
+.lct-help-time small {
+  margin-left: 8px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.lct-help-reason {
   min-width: 0;
-  background: white;
+  overflow-wrap: anywhere;
 }
-.lct-help-record .lct-section-heading h3 {
-  font-size: 16px;
+.lct-help-reason.empty {
+  color: var(--color-text-secondary);
 }
-.lct-request-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 700;
-  white-space: nowrap;
+.lct-help-record .lct-help-work-button {
+  grid-column: 5;
+}
+.lct-help-record .lct-help-actions {
+  display: contents;
+}
+.lct-help-record .lct-help-actions > .lct-actions {
+  grid-column: 6;
+  grid-row: 1;
+}
+.lct-help-record .lct-help-actions > :is(.lct-help-error, .lct-help-form) {
+  grid-column: 1 / -1;
+}
+.lct-help-record .lct-help-actions > .lct-help-error {
+  margin: 0 0 12px;
+  text-align: right;
+}
+.lct-help-record:not(.open) :is(.lct-help-form, .lct-help-requeue) {
+  display: none;
+}
+.lct-row-toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 30px;
+  padding: 0;
+  border: 0;
   border-radius: 6px;
-  padding: 5px 9px;
-  font-size: 12px;
-  background: var(--help-tint);
-  color: var(--help-ink);
+  background: none;
+  color: var(--color-text-secondary);
 }
-.lct-request-status::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  background: var(--help-ink);
-  border-radius: 50%;
+.lct-actions .lct-row-toggle {
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.lct-help-record > .lct-row-toggle {
+  grid-column: 7;
+}
+.lct-help-detail {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 4px 0 18px;
+}
+.lct-help-record > .lct-help-detail {
+  grid-row: 2;
 }
 .lct-help-details {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
-  gap: 15px 18px;
-  margin: 16px 0;
-  padding: 14px;
-  border-radius: 8px;
-  background: #f8fafc;
-  font-size: 13px;
+  display: flex;
+  flex: 1 1 560px;
+  flex-wrap: wrap;
+  gap: 12px 44px;
+  min-width: 0;
+  margin: 0;
+}
+.lct-help-details > div {
+  min-width: 0;
 }
 .lct-help-details dt {
   color: var(--color-text-secondary);
-  margin-bottom: 5px;
-  font-size: 12px;
+  font-size: 13px;
 }
 .lct-help-details dd {
   margin: 0;
+  font-weight: 500;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.lct-help-actions {
-  margin: 12px 0 0;
-  min-width: 0;
-}
-.lct-help-actions .lct-actions button {
-  min-height: 36px;
-  justify-content: center;
-  padding: 8px 13px;
-  font-weight: 600;
+.lct-help-detail :is(.help-capture, .floating-attachment) {
+  margin: 0;
 }
 .lct-help-form {
   display: grid;
-  gap: 12px;
-  border: 1px solid var(--color-border);
-  border-radius: 9px;
-  background: #f8fafc;
-  padding: 16px;
-  font-size: 13px;
-}
-.lct-help-form label {
-  display: grid;
-  gap: 6px;
-}
-.lct-help-form input,
-.lct-help-form textarea,
-.lct-help-form select,
-.lct-help-list select,
-.lct-help-run-selector select {
-  padding: 9px 12px;
-  font: inherit;
-  color: var(--color-text);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: white;
-  max-width: 100%;
-}
-.lct-help-form textarea {
-  resize: vertical;
-}
-.lct-help-form :is(input, textarea, select):focus-visible,
-.lct-help-page select:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 1px;
-}
-.lct-help-error {
-  color: #b91c1c;
-  font-size: 13px;
-}
-.lct-empty-history {
-  display: grid;
-  justify-items: center;
-  gap: 8px;
-  color: var(--color-text-secondary);
-  text-align: center;
-  padding: 36px 12px;
-  font-size: 13px;
-}
-.lct-empty-history strong {
-  color: var(--color-text);
-  font-size: 14px;
-}
-.lct-empty-history svg {
-  color: #94a3b8;
-}
-
-.lct-help-notifications {
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  max-width: 1500px;
-  margin: 0 auto 18px;
-  display: grid;
-  gap: 8px;
-}
-.lct-help-notifications[hidden] {
-  display: none;
-}
-.lct-pending-notifications {
-  background: #fff;
-  border: 1px solid #f3d28e;
-  border-left: 4px solid #d97706;
-  border-radius: var(--radius-card);
-  padding: 14px 18px;
-  box-shadow: 0 4px 16px #1e293b12;
-}
-.lct-notification-heading {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  color: var(--color-text);
-  font-size: 14px;
-}
-.lct-notification-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  background: #fef3c7;
-  color: #92400e;
-}
-.lct-notification-title {
-  display: grid;
-  flex: 1;
-  gap: 4px;
-  min-width: 150px;
-}
-.lct-notification-title strong {
-  font-size: 15px;
-}
-.lct-notification-title span {
-  color: var(--color-text-secondary);
-  font-size: 12px;
-}
-.lct-notification-count {
-  padding: 5px 9px;
-  border-radius: 6px;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #92400e;
-  font-size: 12px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.lct-notification-offline {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #92400e;
-  font-size: 12px;
-  margin: 10px 0 0;
-}
-.lct-notification-list {
-  list-style: none;
-  padding: 0;
-  margin: 12px 0 0;
-  max-height: 30vh;
-  overflow: auto;
-}
-.lct-notification-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  padding: 10px 2px;
+  grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 10px 12px;
+  margin-bottom: 18px;
+  padding-top: 14px;
   border-top: 1px solid var(--color-border);
 }
-.lct-notification-row:last-child {
-  padding-bottom: 0;
+.lct-help-form > strong {
+  grid-column: 1 / -1;
+  font-size: 15px;
+  font-weight: 600;
 }
-.lct-notification-student {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-size: 14px;
-}
-.lct-notification-seat-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  background: #f1f5f9;
-  color: #475569;
-}
-.lct-notification-student > div {
-  display: grid;
-  gap: 4px;
-}
-.lct-notification-time {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+.lct-help-form > strong small {
+  margin-left: 4px;
   color: var(--color-text-secondary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.lct-notification-row .lct-help-actions {
-  margin: 0;
-}
-.lct-notification-row .lct-help-error {
-  margin: 6px 0 0;
-}
-.lct-accepted-notifications {
-  display: grid;
-  gap: 6px;
-  max-height: 20vh;
-  overflow: auto;
-}
-.lct-accepted-notifications:empty {
-  display: none;
-}
-.lct-accepted-notice {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 16px;
-  border: 1px solid #bfdbfe;
-  border-left: 4px solid #2563eb;
-  border-radius: 10px;
-  background: white;
-  color: #1d4ed8;
   font-size: 13px;
-  box-shadow: 0 3px 12px #1e293b0d;
-}
-.lct-accepted-notice svg {
-  flex-shrink: 0;
-}
-.lct-accepted-notice span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.lct-accepted-state {
-  margin-left: auto;
-  flex: none;
-  padding: 4px 8px;
-  border-radius: 5px;
-  background: #eff6ff;
-  font-size: 11px;
-  font-weight: 700;
-}
-.lct-help-stat-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-.lct-help-stat-heading .lct-help-stat-icon {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  background: var(--help-tint);
-  color: var(--help-ink);
-  flex: none;
-}
-.lct-help-stat strong {
-  color: var(--help-ink);
-  font-variant-numeric: tabular-nums;
-}
-.lct-help-run-selector {
-  display: grid;
-  gap: 8px;
-}
-.lct-help-run-selector label,
-.lct-help-list > .lct-section-heading label {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--color-text-secondary);
-  min-width: 0;
-}
-.lct-help-run-selector p {
-  margin: 0;
-  font-size: 13px;
-  color: var(--color-text-secondary);
-}
-.lct-help-run-selector p.lct-help-error {
-  color: #b91c1c;
-}
-.lct-help-summary {
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-}
-@keyframes lct-help-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.lct-help-spinner {
-  animation: lct-help-spin 0.8s linear infinite;
-}
-.lct-help-record {
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
-  padding: 19px;
-}
-.lct-help-details {
-  border: 1px solid #e5eaf1;
-  padding: 15px;
-}
-.lct-help-details dd {
-  font-weight: 550;
-}
-.lct-help-form {
-  background: var(--color-muted);
-}
-.lct-help-form label {
-  font-weight: 550;
-}
-.lct-help-form input,
-.lct-help-form select,
-.lct-help-form textarea {
-  min-height: 38px;
   font-weight: 400;
 }
-.lct-empty-history {
-  min-height: 160px;
-  align-content: center;
-  background: #f8fafc;
-  border: 1px dashed #d8e1ed;
-  border-radius: 10px;
+.lct-help-form > :is(.lct-help-error, .lct-actions) {
+  grid-column: 1 / -1;
+  margin: 0;
 }
-.lct-pending-notifications {
-  box-shadow: 0 5px 18px #17263a12;
+.lct-help-form > .lct-actions {
+  justify-content: flex-end;
+  margin-top: 4px;
 }
-.lct-notification-row {
-  padding: 12px 2px;
-}
-.lct-request-status {
-  border: 1px solid color-mix(in srgb, var(--help-line) 40%, white);
-}
-.lct-help-actions .lct-actions button {
-  min-height: 38px;
-}
-.lct-help-notifications {
-  max-width: 1600px;
-  margin-bottom: 16px;
-}
-.lct-pending-notifications {
-  padding: 12px 15px;
-  border: 1px solid #edcf97;
-  border-left: 4px solid #c98219;
-  box-shadow: 0 3px 12px #17243b0a;
-}
-.lct-notification-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border: 1px solid #dfd5c4;
-  border-radius: var(--radius-control);
-  background: #fff;
-  color: #76521d;
-  min-height: 32px;
-  padding: 5px 9px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.lct-notification-toggle:hover {
-  background: #fff7e6;
-}
-.lct-notification-list {
-  max-height: 24vh;
-}
-.lct-status-filters {
-  display: flex;
-  flex-wrap: wrap;
+.lct-help-form label {
+  display: grid;
+  align-content: start;
   gap: 6px;
-  padding: 6px;
-  background: #f3f6fa;
-  border: 1px solid #e1e7ef;
-  border-radius: 9px;
-}
-.lct-status-filters button {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 12px;
-  min-height: 36px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: #526178;
+  color: var(--color-text-secondary);
   font-size: 13px;
-  font-weight: 600;
 }
-.lct-status-filters button span {
-  font-size: 11px;
-  padding: 2px 5px;
-  min-width: 20px;
-  text-align: center;
-  background: #e3e9f3;
-  color: #526178;
-  border-radius: 4px;
-  font-variant-numeric: tabular-nums;
+.lct-help-form :is(input, select, textarea) {
+  min-height: 38px;
+  padding: 7px 12px;
+  border: 1px solid var(--color-control);
+  background: var(--color-surface);
+  font-size: 14px;
 }
-.lct-status-filters button[aria-pressed="true"] {
-  background: #fff;
-  color: #1847a7;
-  border-color: #c9d7ef;
-  box-shadow: 0 1px 3px #17243b0a;
+.lct-help-form textarea {
+  height: 38px;
+  resize: vertical;
 }
-.lct-status-filters button[aria-pressed="true"] span {
-  color: #1847a7;
-  background: #e8effe;
+.lct-help-error {
+  color: var(--state-error);
+  font-size: 13px;
 }
-.lct-status-filters button:hover {
-  background: #fff;
+.lct-help-record :is(.lct-help-work-button, .lct-actions button),
+.lct-help-detail button {
+  min-height: 30px;
+  padding: 3px 10px;
+  font-size: 13px;
 }
-.lct-help-record {
-  border-radius: 9px;
-  padding: 16px;
-  box-shadow: none;
-}
-.lct-help-details {
-  background: #f8fafc;
-  border: 1px solid #e4eaf1;
-}
-.lct-help-record {
-  border-radius: var(--radius-card);
-}
-.lct-help-form :is(input, textarea, select):focus {
-  border-color: var(--color-focus);
+.lct-help-record .lct-help-form .lct-actions button {
+  min-height: 36px;
+  padding: 6px 14px;
+  font-size: 14px;
 }
 
 /* 실습 조회는 지원 시작과 구분되는 보조 동작으로 표시한다. */
@@ -515,55 +229,212 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
-  padding: 8px 13px;
-  border: 1px solid var(--color-border);
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid var(--color-control);
   border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-text);
-  font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
-  cursor: pointer;
 }
 .lct-help-work-button:hover {
-  background: var(--brand-soft);
-  border-color: var(--brand-line);
-}
-.lct-help-work-button:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-}
-.lct-help-work-status {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-.lct-help-work-status:not(:empty) {
-  margin-top: 8px;
-}
-.lct-help-work-status .help-capture {
-  margin: 0;
-  max-width: 100%;
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.lct-notification-actions {
-  display: flex;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-left: auto;
-  min-width: 0;
+  background: var(--color-muted);
 }
 
-.lct-notification-actions .help-capture {
-  align-self: center;
+.lct-empty-history {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  color: var(--color-text-secondary);
+  text-align: center;
+  font-size: 13px;
+}
+
+/* 호출 알림은 내용 영역의 상단에 고정하고 좌우 여백까지 흰색으로 덮는다. */
+.lct-help-notifications {
+  position: sticky;
+  top: calc(var(--content-padding-top) * -1);
+  z-index: 20;
+  width: auto;
+  max-width: none;
+  margin: calc(var(--content-padding-top) * -1 + 1px)
+    calc(var(--content-padding-inline) * -1) 0;
+  padding: 11px var(--content-padding-inline);
+  background: var(--color-surface);
+  border-bottom: 1px solid transparent;
+}
+.lct-help-notifications[hidden] {
+  display: none;
+}
+.dashboard-content[data-scrolled] .lct-help-notifications {
+  border-color: var(--color-border);
+}
+.lct-pending-notifications {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: center;
+  gap: 0 12px;
+  max-width: 1600px;
+  min-height: 56px;
+  margin-inline: auto;
+  padding: 8px 10px 8px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+.lct-notification-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  white-space: nowrap;
+}
+.lct-notification-heading strong {
+  font-weight: 600;
+}
+.lct-notification-heading :is(b, svg) {
+  flex: none;
+  color: var(--state-help);
+  font-weight: 600;
+}
+.lct-notification-list {
+  display: grid;
+  grid-column: span 3;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  max-height: 24vh;
   margin: 0;
-  max-width: 100%;
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+  padding: 0 0 0 10px;
+  overflow: auto;
+  list-style: none;
+}
+.lct-notification-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.lct-notification-seat {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-text);
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.lct-notification-seat:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.lct-notification-seat:focus-visible {
+  outline-offset: -2px;
+}
+.lct-notification-seat svg {
+  color: var(--color-text-secondary);
+}
+.lct-notification-time {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lct-notification-row .lct-actions button {
+  min-height: 30px;
+  padding: 3px 10px;
+  font-size: 13px;
+}
+.lct-notification-row .lct-help-error {
+  margin: 4px 0 0;
+}
+/* 재접속 대기는 대기 시간 자리에 표시하므로 같은 안내를 반복하지 않는다. */
+.lct-notification-row .lct-help-error[role="status"] {
+  display: none;
+}
+.lct-notification-row .help-capture {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0;
+  background: none;
+  font-weight: 400;
+}
+.lct-notification-tools {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.lct-notification-tools button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.lct-notification-tools button:hover {
+  background: var(--color-muted);
+}
+.lct-notification-offline {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  color: var(--state-help);
+  font-size: 13px;
+}
+.lct-notification-folded {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 4px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: var(--color-text);
+}
+/* 안내가 여러 건이면 줄을 나누어 모두 표시한다. */
+.lct-accepted-notifications {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  max-height: 58px;
+  overflow: auto;
+}
+.lct-accepted-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.lct-accepted-notice > svg {
+  flex: none;
+  color: var(--state-normal);
+}
+.lct-accepted-notice > span:not(.lct-request-status) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lct-accepted-notice strong {
+  font-weight: 600;
+}
+@keyframes lct-help-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.lct-help-spinner {
+  animation: lct-help-spin 0.8s linear infinite;
 }

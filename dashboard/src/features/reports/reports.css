@@ -1,25 +1,108 @@
 /* 대시보드의 공통 스타일에 없는 리포트 화면의 스타일 */
-.sidebar-help-count.lct-report-count {
-  margin-left: auto;
-}
-.lct-report-cost {
-  margin: 0 0 14px;
-}
 .lct-reports p {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-.lct-reports .lct-section-heading:has(> .lct-report-hint) {
-  align-items: baseline;
-}
-.lct-reports .lct-help-record > .lct-actions,
 .lct-reports .lct-card > .lct-actions {
-  margin-top: 14px;
+  margin-top: 12px;
 }
-.lct-reports .lct-help-record > p,
 .lct-reports .lct-card > p {
   margin: 10px 0 0;
-  font-size: 14px;
+}
+/* 리포트와 강의를 한 줄에 하나씩 표시한다. */
+.lct-report-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.lct-card.lct-report-progress {
+  padding: 12px 20px;
+}
+.lct-report-progress h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.lct-reports .lct-report-progress > p {
+  margin: 0;
+}
+.lct-report-progress > p:not(.lct-report-problem) {
+  margin-left: auto;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.lct-report-progress > .lct-report-problem {
+  flex-basis: 100%;
+}
+.lct-card.lct-report-table {
+  --report-columns: minmax(0, 1fr) minmax(140px, 300px) 48px 110px 112px 262px;
+  overflow: hidden;
+  padding: 0;
+}
+.lct-report-table.blocked {
+  --report-columns: minmax(0, 1fr) minmax(140px, 300px) minmax(0, 1fr) 104px;
+}
+.lct-report-table.lectures {
+  --report-columns: minmax(0, 1fr) 110px 90px 110px 520px;
+}
+.lct-report-table > .lct-section-heading {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--color-border);
+}
+.lct-report-table > .lct-section-heading h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.lct-report-row {
+  display: grid;
+  grid-template-columns: var(--report-columns);
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 70px;
+  padding: 10px 20px;
+}
+.lct-report-row + .lct-report-row {
+  border-top: 1px solid var(--color-border);
+}
+.lct-report-row.heading {
+  min-height: 38px;
+  padding-block: 0;
+  background: var(--color-muted);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.lct-report-row > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lct-report-row h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.lct-report-row p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.lct-report-row > .lct-actions {
+  justify-content: flex-end;
+}
+.lct-report-row > .lct-report-problem {
+  grid-column: 1 / -1;
+}
+.lct-report-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.lct-report-outdated {
+  color: var(--state-help);
+  font-weight: 600;
 }
 .lct-reports .lct-report-hint {
   margin: 0;
@@ -30,8 +113,8 @@
   padding: 10px 12px;
   font-size: 13px;
   white-space: pre-line;
-  color: #b91c1c;
-  background: #fef2f2;
+  color: var(--state-error);
+  background: var(--state-error-background);
   border-radius: 8px;
 }
 /* 버튼과 같은 모양의 링크 및 파일 선택 */
@@ -40,21 +123,29 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 38px;
-  padding: 8px 12px;
-  font-size: 13px;
-  font-weight: 600;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 14px;
+  font-weight: 500;
+  white-space: nowrap;
   color: var(--color-text);
   text-decoration: none;
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control);
   border-radius: var(--radius-control);
   cursor: pointer;
 }
 .lct-report-link:hover,
 .lct-report-upload:hover {
+  background: var(--color-muted);
+}
+.lct-report-upload.soft {
+  color: var(--color-primary);
   background: var(--brand-soft);
-  border-color: var(--brand-line);
+  border-color: var(--brand-soft);
+}
+.lct-report-upload.soft:hover {
+  background: var(--brand-selected);
 }
 .lct-report-upload input {
   position: absolute;
@@ -75,16 +166,13 @@
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
-  color: #166534;
-  background: var(--color-surface);
-  border: 1px solid #bbe5cb;
-  border-left: 4px solid #16a34a;
-  border-radius: 10px;
+  color: var(--state-normal);
+  background: var(--state-normal-background);
+  border-radius: var(--radius-control);
 }
 .lct-report-notice.failed {
-  color: #b91c1c;
-  border-color: #f1d8d5;
-  border-left-color: #dc2626;
+  color: var(--state-error);
+  background: var(--state-error-background);
 }
 .lct-report-notice svg {
   flex: none;
@@ -97,7 +185,7 @@
 .lct-report-notice small {
   display: block;
   margin-top: 2px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--color-text-secondary);
 }
 .lct-report-notice button {
@@ -109,11 +197,15 @@
 }
 
 /* 리포트 상세 */
+.lct-help-notifications:not([hidden]) ~ * .lct-report-checks {
+  top: 80px;
+  max-height: calc(100dvh - var(--header-height) - 92px);
+}
 .lct-report-detail {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) 372px;
   align-items: start;
-  gap: 16px;
+  gap: 12px;
 }
 .lct-report-sheet {
   overflow: hidden;
@@ -140,12 +232,6 @@
 }
 .lct-reports .lct-report-checks p {
   margin: 6px 0 0;
-  font-size: 13px;
-  line-height: 1.55;
-}
-.lct-report-checks .lct-actions > * {
-  flex: 1 1 100%;
-  justify-content: center;
 }
 .lct-report-checks ul {
   display: grid;
@@ -163,39 +249,39 @@
   margin-top: 12px;
 }
 .lct-report-checks strong {
-  font-size: 13px;
+  font-size: 15px;
+  font-weight: 600;
 }
 .lct-report-checks blockquote {
   margin: 8px 0;
-  padding: 10px 12px;
+  padding-left: 10px;
   font-size: 13px;
   line-height: 1.55;
   color: var(--color-text-secondary);
-  background: var(--color-muted);
-  border-radius: 8px;
+  border-left: 2px solid var(--color-border);
 }
 .lct-report-checks li a {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   margin-right: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-primary);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text);
+  text-underline-offset: 3px;
 }
 .lct-report-checks small {
   margin-right: 6px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--color-text-secondary);
 }
 .lct-report-label {
   display: table;
   margin-bottom: 5px;
-  padding: 2px 7px;
-  font-size: 11px;
-  font-weight: 650;
-  color: var(--color-primary);
-  background: var(--brand-soft);
+  padding: 1px 8px;
+  font-size: 13px;
+  color: var(--state-off);
+  background: var(--state-off-background);
   border-radius: 6px;
 }
 .lct-report-checks details {
@@ -214,8 +300,8 @@
   margin: 14px 0 0;
   padding: 14px 14px 14px 34px;
   font-size: 13px;
-  background: #f8fafc;
-  border: 1px solid #e4eaf1;
+  background: var(--color-opened);
+  border: 1px solid var(--color-border);
   border-radius: 8px;
 }
 .lct-report-draft {
@@ -223,13 +309,46 @@
   gap: 18px;
   min-width: 0;
 }
+.lct-report-list {
+  display: grid;
+  gap: 12px;
+}
+.lct-report-record {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+.lct-report-record .lct-section-heading h3 {
+  font-size: 15px;
+}
+.lct-report-record > p {
+  margin: 10px 0 0;
+}
+.lct-report-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 12px 18px;
+  margin: 12px 0 0;
+}
+.lct-report-facts dt {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.lct-report-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .lct-report-warnings {
-  border-left: 4px solid #f59e0b;
+  background: var(--state-help-background);
+  border-color: transparent;
 }
 .lct-report-warnings h3,
 .lct-report-approve h3 {
   margin: 0;
   font-size: 18px;
+  font-weight: 600;
 }
 .lct-report-warnings ul {
   margin: 8px 0 0;
@@ -240,7 +359,7 @@
   margin: 16px 0 0;
   font-size: 14px;
 }
-.lct-report-draft .lct-help-record details,
+.lct-report-draft .lct-report-record details,
 .lct-report-draft details .lct-report-paper {
   margin-top: 12px;
 }
@@ -274,10 +393,10 @@
 }
 .lct-report-compare-head > *,
 .lct-report-compare label {
-  font-size: 12px !important;
+  font-size: 13px !important;
   font-weight: 600;
   color: var(--color-text-secondary);
-  background: #f8fafc !important;
+  background: var(--color-muted) !important;
 }
 .lct-report-compare p {
   white-space: pre-line;
@@ -287,10 +406,10 @@
   display: table;
   margin-top: 3px;
   padding: 1px 6px;
-  font-size: 11px;
+  font-size: 13px;
   font-style: normal;
-  color: #92400e;
-  background: #fff2d7;
+  color: var(--state-help);
+  background: var(--state-help-background);
   border-radius: 5px;
 }
 .lct-reports .lct-report-compare textarea {
@@ -309,7 +428,7 @@
   outline-offset: -2px;
 }
 .lct-report-compare .differs textarea {
-  background: #fffbeb;
+  background: var(--state-help-background);
 }
 .lct-report-slides {
   display: grid;
@@ -329,7 +448,7 @@
   width: 100%;
   aspect-ratio: 16 / 9;
   object-fit: contain;
-  background: #f8fafc;
+  background: var(--color-opened);
   border: 1px solid var(--color-border);
   border-radius: 6px;
 }
@@ -342,7 +461,7 @@
 }
 .lct-report-slides figcaption {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--color-text-secondary);
 }
 .lct-report-check {
@@ -377,7 +496,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  box-shadow: 0 -4px 18px #30234e14;
+  box-shadow: 0 -4px 18px #1f233014;
 }
 .lct-reports .lct-report-approve .lct-actions {
   margin: 0;

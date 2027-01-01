@@ -5,6 +5,7 @@ import DashboardPage from "./features/seating/DashboardPage";
 import OnlineQuestionsPage from "./features/onlineQuestions/OnlineQuestionsPage";
 import HelpRequestsPage from "./features/helpRequests/HelpRequestsPage";
 import HelpRequestNotifications from "./features/helpRequests/components/HelpRequestNotifications";
+import HelpRequestStatus from "./features/helpRequests/components/HelpRequestStatus";
 import { useLiveDashboard } from "./shared/hooks/useLiveDashboard";
 import ActivityLogsPage from "./features/activityLogs/ActivityLogsPage";
 import SeminarAdminPage from "./features/seminarAdmin/SeminarAdminPage";
@@ -26,6 +27,7 @@ export default function App() {
       ? "dashboard"
       : menu;
   const live = useLiveDashboard();
+  const [isHelpExpanded, setIsHelpExpanded] = useState(true);
   // 메뉴별 첫 화면으로 돌아간 횟수. 값이 바뀌면 해당 메뉴의 화면을 새로 연다.
   const [visits, setVisits] = useState<Partial<Record<NavigationId, number>>>(
     {},
@@ -120,13 +122,23 @@ export default function App() {
       pendingQuestionCount={pendingQuestionCount}
       pendingHelpCount={live.pendingHelpRequests.length}
       connectionStatus={live.connectionStatus}
+      headerNotice={
+        <HelpRequestStatus
+          pendingCount={live.pendingHelpRequests.length}
+          studentStatuses={live.studentStatuses}
+          acceptedNotices={live.acceptedNotices}
+          isExpanded={isHelpExpanded}
+          onExpand={() => setIsHelpExpanded(true)}
+        />
+      }
     >
       <HelpRequestNotifications
         onShowWork={showWork}
         pendingRequests={live.pendingHelpRequests}
         studentStatuses={live.studentStatuses}
-        acceptedNotices={live.acceptedNotices}
         connectionStatus={live.connectionStatus}
+        isExpanded={isHelpExpanded}
+        onFold={() => setIsHelpExpanded(false)}
       />
       <ReportFeature activeMenu={activeMenu} visits={visits} />
       <div hidden={activeMenu !== "dashboard"}>

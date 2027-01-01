@@ -229,7 +229,7 @@ function SummarySection({
   const changed = draft.rows.filter((row) => row.changed);
   const same = draft.rows.filter((row) => !row.changed);
   return (
-    <section className="lct-card lct-help-list">
+    <section className="lct-card lct-report-list">
       <div className="lct-section-heading">
         <h3>1. 요약</h3>
         <span className="lct-report-hint">
@@ -240,7 +240,7 @@ function SummarySection({
         <p className="lct-report-hint">바뀐 교시가 없습니다.</p>
       )}
       {changed.map((row) => (
-        <article key={row.period} className={`lct-help-record ${tone}`}>
+        <article key={row.period} className={`lct-report-record ${tone}`}>
           <div className="lct-section-heading">
             <h3>
               {row.period}교시 {row.name}
@@ -256,7 +256,7 @@ function SummarySection({
         </article>
       ))}
       {same.length > 0 && (
-        <details className="lct-help-record completed">
+        <details className="lct-report-record completed">
           <summary>그대로인 교시 {same.length}개 보기</summary>
           {same.map((row) => (
             <div key={row.period}>
@@ -269,7 +269,7 @@ function SummarySection({
         </details>
       )}
       <details
-        className={`lct-help-record ${diff && !words.changed ? "completed" : tone}`}
+        className={`lct-report-record ${diff && !words.changed ? "completed" : tone}`}
         open={words.changed}
       >
         <summary>핵심 용어{diff && words.changed && " (바뀜)"}</summary>
@@ -289,7 +289,7 @@ function SummarySection({
         />
       </details>
       <details
-        className="lct-help-record completed"
+        className="lct-report-record completed"
         onToggle={(event) => setPreviewing(event.currentTarget.open)}
       >
         <summary>리포트에 실릴 요약 보기 (저장한 내용)</summary>
@@ -313,7 +313,7 @@ function ItemSection({
   draft: Draft;
 }) {
   return (
-    <section className="lct-card lct-help-list">
+    <section className="lct-card lct-report-list">
       <div className="lct-section-heading">
         <h3>2. 개념과 실습 ({draft.items.length}개)</h3>
         <span className="lct-report-hint">
@@ -334,7 +334,7 @@ function ItemSection({
         />
       ))}
       {draft.shifted.length > 0 && (
-        <details className="lct-help-record completed">
+        <details className="lct-report-record completed">
           <summary>
             쪽 번호만 바뀐 항목 {draft.shifted.length}개 (AI 비용 없음)
           </summary>
@@ -350,7 +350,7 @@ function ItemSection({
           </dl>
         </details>
       )}
-      <details className="lct-help-record cancelled">
+      <details className="lct-report-record cancelled">
         <summary>리포트에 쓰지 않는 쪽</summary>
         <dl className="lct-report-pages">
           {draft.excluded.map(([pages, reason], index) => (
@@ -376,7 +376,7 @@ function DraftItemRecord({
 }) {
   const removed = item.kind === "removed";
   return (
-    <article className={`lct-help-record ${item.tone}`}>
+    <article className={`lct-report-record ${item.tone}`}>
       <div className="lct-section-heading">
         <div>
           <h3>{item.title}</h3>
@@ -388,7 +388,7 @@ function DraftItemRecord({
       </div>
       {item.reason && <p>{item.reason}</p>}
       {removed ? (
-        <dl className="lct-help-details">
+        <dl className="lct-report-facts">
           {item.fields
             .filter(
               ({ name, old }) =>

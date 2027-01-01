@@ -1,11 +1,5 @@
 import { dashboardMutation } from "../../../shared/dashboardEvents";
-import {
-  ArrowRight,
-  CheckCircle2,
-  LoaderCircle,
-  PencilLine,
-  RotateCcw,
-} from "lucide-react";
+import { LoaderCircle, PencilLine, RotateCcw } from "lucide-react";
 import { useState } from "react";
 import type { HelpRequest } from "../../../shared/types/dashboard";
 
@@ -14,6 +8,7 @@ interface Props {
   disabled: boolean;
   canStart?: boolean;
   runId?: string;
+  onFormOpen?: () => void;
 }
 
 export default function HelpRequestActions({
@@ -21,6 +16,7 @@ export default function HelpRequestActions({
   disabled,
   canStart = true,
   runId,
+  onFormOpen,
 }: Props) {
   const [formMode, setFormMode] = useState<"complete" | "record" | null>(null);
   const isEditing =
@@ -47,6 +43,7 @@ export default function HelpRequestActions({
     setNotes(request.notes);
     setError("");
     setFormMode(request.status === "completed" ? "record" : "complete");
+    onFormOpen?.();
   }
 
   async function update(action: "start" | "requeue" | "complete" | "record") {
@@ -90,15 +87,13 @@ export default function HelpRequestActions({
             disabled={disabled || busy || !canStart}
             onClick={() => void update("start")}
           >
-            {busy ? (
+            {busy && (
               <LoaderCircle
                 size={16}
                 className="lct-help-spinner"
                 aria-hidden="true"
               />
-            ) : (
-              <ArrowRight size={16} aria-hidden="true" />
-            )}{" "}
+            )}
             {busy ? "처리 중" : "지원 시작"}
           </button>
         )}
@@ -109,12 +104,13 @@ export default function HelpRequestActions({
             disabled={disabled || busy}
             onClick={openForm}
           >
-            <CheckCircle2 size={16} /> 지원 완료
+            지원 완료
           </button>
         )}
         {request.status === "in_progress" && !isEditing && (
           <button
             type="button"
+            className="lct-help-requeue"
             disabled={disabled || busy}
             onClick={() => {
               if (
@@ -148,7 +144,9 @@ export default function HelpRequestActions({
             void update(request.status === "completed" ? "record" : "complete");
           }}
         >
-          <strong>지원 완료 기록 (모두 선택 사항)</strong>
+          <strong>
+            지원 완료 기록 <small>모두 선택 사항</small>
+          </strong>
           {draftRevision !== request.revision && (
             <p className="lct-help-error" role="alert">
               다른 조교가 기록을 변경했습니다. 입력 내용을 확인한 뒤 취소하고
@@ -187,19 +185,24 @@ export default function HelpRequestActions({
           </label>
           <div className="lct-actions">
             <button
+              type="button"
+              disabled={busy}
+              onClick={() => setFormMode(null)}
+            >
+              취소
+            </button>
+            <button
               type="submit"
-              className="lct-help-complete"
+              className="primary"
               disabled={disabled || busy || draftRevision !== request.revision}
             >
-              {busy ? (
+              {busy && (
                 <LoaderCircle
                   size={16}
                   className="lct-help-spinner"
                   aria-hidden="true"
                 />
-              ) : (
-                <CheckCircle2 size={16} aria-hidden="true" />
-              )}{" "}
+              )}
               {busy
                 ? "저장 중"
                 : request.status === "completed"
@@ -207,13 +210,6 @@ export default function HelpRequestActions({
                   : hasDraft
                     ? "지원 완료 확정"
                     : "나중에 작성"}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setFormMode(null)}
-            >
-              취소
             </button>
           </div>
         </form>

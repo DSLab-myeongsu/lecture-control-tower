@@ -8,16 +8,17 @@
   margin: 10px 0;
 }
 .floating-attachment button {
-  font-weight: 600;
-  border: 1px solid #c6d8fb;
-  color: #2455ae;
-  background: #edf5ff;
+  font-weight: 500;
+  min-height: 30px;
+  border: 1px solid var(--color-control);
+  color: var(--color-text);
+  background: var(--color-surface);
   border-radius: 8px;
-  padding: 8px 12px;
-  font-size: 14px;
+  padding: 4px 10px;
+  font-size: 13px;
 }
 .floating-attachment button:hover {
-  background: #dae9ff;
+  background: var(--color-muted);
 }
 .floating-attachment dialog {
   width: min(95vw, 1600px);
@@ -51,7 +52,7 @@
   object-fit: contain;
 }
 .floating-attachment small {
-  color: #b32b24;
+  color: var(--state-error);
 }
 
 .help-capture {
@@ -66,12 +67,12 @@
   color: var(--color-primary);
 }
 .help-capture.received {
-  color: #08785a;
-  background: #e7f9f0;
+  color: var(--state-normal);
+  background: var(--state-normal-background);
 }
 .help-capture.unavailable {
-  color: #945800;
-  background: #fff5de;
+  color: var(--state-help);
+  background: var(--state-help-background);
 }
 
 /* 모달 너비에 따라 캡처와 입력 영역의 배치를 전환한다. */

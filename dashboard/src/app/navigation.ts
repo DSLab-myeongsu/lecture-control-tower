@@ -3,7 +3,10 @@ import {
   FileCheck,
   LayoutDashboard,
   Bell,
+  ChartColumn,
   ClipboardList,
+  Files,
+  LayoutGrid,
   MessageSquare,
   Presentation,
   ShieldCheck,
@@ -53,6 +56,22 @@ export const NAVIGATION_ITEMS = [
 ] as const;
 
 export type NavigationId = (typeof NAVIGATION_ITEMS)[number]["id"];
+
+// 사이드바와 상단에 표시하는 메뉴 묶음. first는 묶음의 첫 메뉴이다.
+export const NAVIGATION_GROUPS = [
+  { first: "dashboard", label: "수업 운영", icon: LayoutGrid },
+  { first: "activity-logs", label: "기록과 분석", icon: ChartColumn },
+  { first: "report-approval", label: "수강생 리포트", icon: Files },
+] as const;
+
+export function navigationGroup(menu: NavigationId) {
+  const order = (id: NavigationId) =>
+    NAVIGATION_ITEMS.findIndex((item) => item.id === id);
+  return (
+    NAVIGATION_GROUPS.findLast((group) => order(group.first) <= order(menu)) ??
+    NAVIGATION_GROUPS[0]
+  );
+}
 
 export function isSeminarAdminAvailable(origin: string): boolean {
   return /^https?:\/\//.test(origin);

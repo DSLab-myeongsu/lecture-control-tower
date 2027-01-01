@@ -1,10 +1,9 @@
 .lct-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
-  margin: 18px 0 12px;
+  gap: 4px 14px;
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
 }
 .lct-legend span {
   display: inline-flex;
@@ -12,8 +11,8 @@
   align-items: center;
 }
 .lct-legend i {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #94a3b8;
 }
@@ -202,12 +201,12 @@
   background: #f1f5f9;
 }
 .lct-zoom-controls button.primary {
-  background: var(--color-primary);
-  color: white;
-  border-color: var(--color-primary);
+  background: var(--brand-soft);
+  color: var(--color-primary);
+  border-color: var(--brand-soft);
 }
 .lct-zoom-controls button.primary:hover:not(:disabled) {
-  background: var(--color-primary);
+  background: var(--brand-selected);
 }
 .lct-zoom-controls button:disabled {
   opacity: 0.4;
@@ -287,7 +286,7 @@
   gap: 8px;
   margin: 14px 0 9px;
   padding: 8px;
-  background: #f8fafc;
+  background: var(--color-opened);
   border: 1px solid var(--color-border);
   border-radius: 8px;
 }
@@ -355,7 +354,7 @@
   gap: 8px;
   padding: 9px;
   margin: 8px 0;
-  background: #f8fafc;
+  background: var(--color-opened);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
   font-size: 12px;
@@ -518,16 +517,6 @@
   left: 4px;
   font-size: 8px;
 }
-.lct-legend {
-  gap: 9px 16px;
-  padding: 11px 0;
-  margin: 12px 0 8px;
-}
-.lct-legend i {
-  width: 10px;
-  height: 10px;
-  border: 1px solid #0001;
-}
 .lct-room {
   background-color: #f5f7fa;
   background-image: radial-gradient(#cbd5e1 0.75px, transparent 0.75px);
@@ -687,32 +676,6 @@
 .lct-share-viewer:fullscreen .lct-share-frame {
   max-height: calc(100vh - 56px);
 }
-.lct-seat-layout-group {
-  padding: 18px;
-}
-.lct-seat-group-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-.lct-seat-group-heading h3 {
-  margin: 0;
-  font-size: 18px;
-  letter-spacing: -0.35px;
-}
-.lct-seat-group-heading p {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--color-text-secondary);
-}
-.lct-seat-group-heading .lct-legend {
-  padding: 0;
-  margin: 0;
-  gap: 8px 13px;
-}
 .lct-seat-area {
   --area-accent: #245bc2;
   --area-tint: #eaf0fc;
@@ -722,51 +685,7 @@
   box-shadow: none;
   background: transparent;
 }
-.lct-seat-area-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 48px;
-  margin-bottom: 12px;
-}
-.lct-seat-area-identity {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-}
 
-.lct-seat-area-identity h4 {
-  font-size: 15px;
-  margin: 0;
-  white-space: nowrap;
-  letter-spacing: -0.25px;
-}
-.lct-seat-area-identity p {
-  font-size: 11px;
-  margin: 3px 0 0;
-  color: var(--color-text-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.lct-area-connected {
-  color: #16734b;
-  font-weight: 650;
-}
-.lct-seat-area-heading .lct-actions {
-  flex: none;
-  gap: 4px;
-  flex-wrap: nowrap;
-}
-.lct-seat-area-heading .lct-actions button {
-  font-size: 12px;
-  min-height: 32px;
-  padding: 6px 8px;
-}
-.lct-seat-area-heading .lct-actions button:not(.primary) svg {
-  color: var(--area-accent);
-}
 .lct-seat-area.lct-editor-active {
   border-color: #9cb8e6;
   box-shadow: 0 0 0 1px #dce8fa;
@@ -886,23 +805,6 @@
   color: var(--color-text-secondary);
   font-size: 13px;
 }
-.lct-seat-type-summary {
-  display: flex;
-  align-items: center;
-  gap: 8px 16px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: #475569;
-}
-.lct-seat-type-summary > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-.lct-seat-type-summary .lct-online-type {
-  color: #0e7490;
-}
 .lct-seat-area .lct-seat.online-seat.offline {
   background: #f0f9fa;
   border-color: #acd1d8;
@@ -960,46 +862,6 @@
 .lct-room.editing.selection-enabled .lct-seat-canvas {
   cursor: crosshair;
 }
-.lct-help-page-title,
-.lct-help-record-title,
-.lct-help-heading-icon {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.lct-help-page-icon,
-.lct-help-record-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 46px;
-  height: 46px;
-  border: 1px solid #dbeafe;
-  border-radius: var(--radius-card);
-  color: #2563eb;
-  background: #eff6ff;
-}
-.lct-seat-layout-group {
-  padding: 18px 20px;
-}
-.lct-seat-group-heading {
-  margin-bottom: 10px;
-}
-.lct-seat-group-heading p {
-  font-size: 13px;
-}
-.lct-seat-group-heading .lct-legend {
-  gap: 7px 12px;
-  font-size: 12px;
-}
-.lct-seat-area-heading {
-  min-height: 44px;
-  margin-bottom: 10px;
-  padding-top: 8px;
-  border-top: 1px solid #edf0f5;
-  flex-wrap: wrap;
-}
-/* 좌석 유형별 집계와 미접속 좌석의 배경색을 동일하게 유지한다. */
 .lct-seat-area {
   --onsite-seat-background: #fff;
   --onsite-seat-border: #e4e9f1;
@@ -1008,53 +870,23 @@
   --online-seat-border: #d1e9ed;
   --online-seat-text: #0e6574;
 }
-.lct-seat-type-summary {
-  gap: 6px 8px;
-}
-.lct-seat-type-summary > span {
-  padding: 5px 8px;
-  background: var(--onsite-seat-background);
-  color: var(--onsite-seat-text);
-  border: 1px solid var(--onsite-seat-border);
-  border-radius: 6px;
-  font-size: 12px;
-}
-.lct-seat-type-summary > span.lct-online-type {
-  color: var(--online-seat-text);
-  background: var(--online-seat-background);
-  border-color: var(--online-seat-border);
-}
-.lct-seat-type-summary > span.lct-area-connected {
-  color: #166b46;
-  background: #f0faf4;
-  border-color: #d5ebdf;
-}
-.lct-seat-area-heading .lct-actions {
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-}
-.lct-seat-area-heading .lct-actions button {
-  padding: 7px 10px;
-  min-height: 36px;
-  font-size: 13px;
-}
 .lct-seat-jump {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 13px;
   color: var(--color-text-secondary);
 }
 .lct-seat-jump select {
   min-height: 36px;
   max-width: 145px;
-  padding: 6px 9px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-control);
+  border-radius: var(--radius-control);
   background: #fff;
   color: var(--color-text);
   font: inherit;
+  font-size: 14px;
 }
 .lct-seat-area .lct-layout-zones {
   border-color: #d8e1ed;
@@ -1086,7 +918,7 @@
 .lct-seat-area .lct-seat {
   position: relative;
   box-shadow: 0 1px 2px #14243b0b;
-  border-radius: var(--radius-control);
+  border-radius: 10px;
   gap: 2px;
 }
 .lct-seat-area .lct-seat > svg {
@@ -1147,10 +979,6 @@
   color: #1847a7;
 }
 .lct-detail-anchor,
-.lct-seat-layout-group {
-  scroll-margin-top: 12px;
-  min-width: 0;
-}
 .lct-detail-anchor:focus-visible,
 .lct-seat-layout-group:focus-visible {
   outline: 2px solid var(--color-focus);
@@ -1161,7 +989,7 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
   padding: 16px;
-  background: #f8fafc;
+  background: var(--color-opened);
 }
 .lct-detail > dl > div {
   border-right: 1px solid #dfe5ee;
@@ -1409,7 +1237,6 @@
   cursor: not-allowed;
 }
 
-/* 미접속 좌석은 상단 유형별 집계와 동일한 색상 토큰을 사용한다. */
 .lct-seat-area .lct-room .lct-seat.offline:not(.online-seat):not(.selected) {
   background: var(--onsite-seat-background);
   border-color: var(--onsite-seat-border);
@@ -1461,4 +1288,78 @@
 .lct-seat.share-pending .lct-seat-error-icon {
   position: static;
   flex: none;
+}
+/* 배치도의 바깥쪽은 카드 테두리 하나로 구분하고 좌석의 모양은 그대로 유지한다. */
+.lct-seat-layout-group {
+  padding: 14px 20px;
+}
+.lct-seat-area-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+.lct-seat-area-heading h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+}
+.lct-seat-area-heading .lct-actions {
+  align-items: center;
+  margin-left: auto;
+}
+.lct-seat-area .lct-layout-zones {
+  border: 0;
+}
+.lct-seat-area .lct-room,
+.lct-seat-area .lct-room.editing {
+  background: var(--color-surface);
+}
+.lct-room-orientation {
+  position: relative;
+}
+.lct-seat-counts {
+  position: absolute;
+  inset: 0 -8px;
+  max-width: calc(100% + 16px);
+  margin-inline: auto;
+  pointer-events: none;
+}
+.lct-seat-counts > span {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.lct-seat-counts b {
+  color: var(--color-text);
+  font-weight: 600;
+}
+.lct-seat-area .lct-layout-zones > .lct-editor-footer {
+  min-height: 0;
+  padding: 12px 0 0;
+  border: 0;
+  border-radius: 0;
+}
+.lct-canvas-status {
+  font-size: 13px;
+}
+.lct-seat-area .lct-zoom-controls {
+  gap: 6px;
+}
+.lct-seat-area .lct-zoom-controls button {
+  min-width: 36px;
+  height: 30px;
+  padding: 0 10px;
+  border-color: var(--color-control);
+  font-size: 13px;
+  font-weight: 500;
 }

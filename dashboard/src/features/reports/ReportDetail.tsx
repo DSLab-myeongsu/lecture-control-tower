@@ -1,11 +1,6 @@
-import {
-  ArrowLeft,
-  Download,
-  ExternalLink,
-  FileText,
-  TriangleAlert,
-} from "lucide-react";
-import { EmptyList, PageHeading, Paper, StatusLabel } from "./ReportParts";
+import { ArrowLeft, Download, ExternalLink, TriangleAlert } from "lucide-react";
+import { EmptyState } from "../../shared/components/EmptyState";
+import { PageHeading, Paper, StatusLabel } from "./ReportParts";
 import { formatTime, receivers } from "./reportView";
 import {
   reportUrl,
@@ -32,7 +27,6 @@ export default function ReportDetail({
   return (
     <>
       <PageHeading
-        icon={FileText}
         title={report?.answered.join(" · ") ?? "리포트"}
         description={
           report
@@ -65,10 +59,9 @@ export default function ReportDetail({
                 title="리포트 내용"
               />
             ) : (
-              <EmptyList
-                title="강의 자료가 바뀌어 다시 만들어야 합니다."
-                text="'강의 자료 관리'에서 다시 만들 수 있습니다."
-              />
+              <EmptyState title="강의 자료가 바뀌어 다시 만들어야 합니다.">
+                '강의 자료 관리'에서 다시 만들 수 있습니다.
+              </EmptyState>
             )}
           </section>
           <aside className="lct-report-checks" aria-label="확인할 내용">
@@ -83,14 +76,16 @@ export default function ReportDetail({
             <section className="lct-card">
               <div className="lct-section-heading">
                 <h3>검증에서 걸린 문제</h3>
-                {report.problems.length > 0 && (
-                  <StatusLabel
-                    tone="pending"
-                    text={`${report.problems.length}개`}
-                  />
-                )}
+                <StatusLabel
+                  tone={report.problems.length ? "pending" : "completed"}
+                  text={
+                    report.problems.length
+                      ? `${report.problems.length}개`
+                      : "걸린 문제 없음"
+                  }
+                />
               </div>
-              {report.problems.length ? (
+              {report.problems.length > 0 && (
                 <ul>
                   {report.problems.map((problem, index) => (
                     <li key={index}>
@@ -99,15 +94,15 @@ export default function ReportDetail({
                     </li>
                   ))}
                 </ul>
-              ) : (
-                <p>걸린 문제가 없습니다.</p>
               )}
             </section>
             <section className="lct-card">
               <div className="lct-section-heading">
                 <h3>사례와 출처</h3>
               </div>
-              <p>리포트에 쓴 문장이 원문과 같은 뜻인지 확인해 주세요.</p>
+              <p className="lct-report-hint">
+                리포트에 쓴 문장이 원문과 같은 뜻인지 확인해 주세요.
+              </p>
               <Sources sources={report.sources} />
               {report.others.length > 0 && (
                 <details>
@@ -207,7 +202,11 @@ function Approval({
           {report.held ? "확인용 PDF 내려받기" : "PDF 내려받기"}
         </a>
       </div>
-      {report.held && <p>승인 전 PDF에는 '배포 전' 표시가 붙습니다.</p>}
+      {report.held && (
+        <p className="lct-report-hint">
+          승인 전 PDF에는 '배포 전' 표시가 붙습니다.
+        </p>
+      )}
     </section>
   );
 }

@@ -1,8 +1,4 @@
-import {
-  surveySegments,
-  donutCircles,
-  emptyColor,
-} from "../../../../../shared/survey-chart.mjs";
+import { surveySegments } from "../../../../../shared/survey-chart.mjs";
 import { ONLINE_CODE_HINT } from "../../../../../shared/seat-number.mjs";
 import type { SurveyResultModel } from "../../../../../server/src/survey/summary.js";
 import type {
@@ -269,16 +265,58 @@ function resultSummary(model: SurveyResultModel) {
   )}</section>`;
 }
 
-function renderDonut(segments: ReturnType<typeof surveySegments>, total: number) {
-  const rings = donutCircles(segments).map(
-    (attributes) =>
-      `<circle cx="60" cy="60" r="44" pathLength="100" fill="none" stroke-width="18" transform="rotate(-90 60 60)" ${Object.entries(
-        attributes,
-      )
-        .map(([name, value]) => `${name}="${value}"`)
-        .join(" ")}/>`,
-  );
-  return `<svg class="result-donut" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="44" fill="none" stroke="${emptyColor}" stroke-width="18"/>${join(rings)}<text x="60" y="57" text-anchor="middle" class="donut-count">${total}</text><text x="60" y="72" text-anchor="middle" class="donut-caption">전체 응답</text></svg>`;
+// 차트 색상. 이웃한 조각을 구분할 수 있도록 정한 순서이며 10개를 넘으면 처음부터 반복한다.
+const chartColors = [
+  "#7763c5",
+  "#6baee8",
+  "#74c08c",
+  "#a97bcb",
+  "#ee9a80",
+  "#52bfd8",
+  "#4f72cb",
+  "#e086af",
+  "#ddaa45",
+  "#41b3a6",
+];
+const unansweredColor = "#b4b8c2";
+const emptyColor = "#f0f1f4";
+
+type Segment = ReturnType<typeof surveySegments>[number];
+const isUnanswered = ({ label }: Segment) => label === "미응답";
+
+function paint(segments: Segment[]) {
+  return segments.map((segment, index) => ({
+    ...segment,
+    color: isUnanswered(segment)
+      ? unansweredColor
+      : chartColors[index % chartColors.length],
+  }));
+}
+
+// 응답이 많은 순서로 정렬하고 미응답은 마지막에 둔다.
+const byCount = (first: Segment, second: Segment) =>
+  Number(isUnanswered(first)) - Number(isUnanswered(second)) ||
+  second.count - first.count;
+
+const DONUT_RADIUS = 76;
+const DONUT_WIDTH = 32;
+const DONUT_GAP = 0.42;
+// 비율을 조각 옆에 적는 최소 크기
+const DONUT_LABEL_FRACTION = 0.08;
+
+function renderDonut(segments: Segment[], total: number) {
+  let offset = 0;
+  const slices = segments.map(({ color, fraction, percent }) => {
+    const start = offset;
+    offset += fraction;
+    const length = Math.max(fraction * 100 - DONUT_GAP, 0.3);
+    const ring = `<circle r="${DONUT_RADIUS}" pathLength="100" fill="none" stroke="${color}" stroke-width="${DONUT_WIDTH}" stroke-dasharray="${length} ${100 - length}" stroke-dashoffset="${-(start * 100 + DONUT_GAP / 2)}" transform="rotate(-90)"/>`;
+    if (fraction < DONUT_LABEL_FRACTION) return ring;
+    const angle = (start + fraction / 2) * 2 * Math.PI - Math.PI / 2;
+    const distance = DONUT_RADIUS + DONUT_WIDTH / 2 + 18;
+    return `${ring}<text x="${(distance * Math.cos(angle)).toFixed(1)}" y="${(distance * Math.sin(angle) + 4).toFixed(1)}" text-anchor="middle" class="donut-label">${Math.round(percent)}%</text>`;
+  });
+  return `<svg class="result-donut" viewBox="-128 -120 256 240" aria-hidden="true">${join(slices)}<text y="4" text-anchor="middle" class="donut-count">${total}</text><text y="25" text-anchor="middle" class="donut-caption">전체 응답</text></svg>`;
 }
 
 function renderResults(model: SurveyResultModel) {
@@ -292,18 +330,20 @@ function renderResults(model: SurveyResultModel) {
     const segments = surveySegments(question.options, model.count);
     const donut = question.key === "industry" || question.key === "job";
     // 산업과 직무는 선택지가 많으므로 응답이 있는 항목만 표시한다.
-    const shown = donut ? segments.filter(({ count }) => count) : segments;
+    const shown = paint(
+      donut ? segments.filter(({ count }) => count).sort(byCount) : segments,
+    );
     const items = shown.map(({ label, count, percent, color, fraction }) => {
       const marker = donut
-        ? `<svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="${color}"/></svg>`
+        ? `<svg viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" rx="3" fill="${color}"/></svg>`
         : "";
       const bar = donut
         ? ""
-        : `<svg class="result-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="8" fill="${emptyColor}"/><rect width="${fraction * 100}" height="8" fill="${color}"/></svg>`;
-      return `<li class="${count ? "" : "zero-response"}"><div class="result-label">${marker}<span>${esc(label)}</span><strong>${count}건 · ${percent}%</strong></div>${bar}</li>`;
+        : `<svg class="result-bar" aria-hidden="true"><rect width="100%" height="10" fill="${emptyColor}"/><rect width="${fraction * 100}%" height="10" rx="4" fill="${color}"/></svg>`;
+      return `<li class="${count ? "" : "zero-response"}"><div class="result-label">${marker}<span>${esc(label)}</span><p><strong>${count}건</strong> · ${percent}%</p></div>${bar}</li>`;
     });
     const distribution = donut
-      ? `<div class="result-distribution">${renderDonut(segments, model.count)}<ul class="result-legend">${join(items)}</ul></div>`
+      ? `<div class="result-distribution">${renderDonut(shown, model.count)}<ul class="result-legend">${join(items)}</ul></div>`
       : `<ul class="result-bars">${join(items)}</ul>`;
     return `<section class="result-card"><h3>${esc(question.title)}</h3><div class="question-summary"><span>응답 ${question.answered} / ${model.count}건</span>${average}</div>${distribution}</section>`;
   });
@@ -357,7 +397,7 @@ export function dashboard(model: SurveyResultModel, evaluationOpen = true) {
       : "";
   return page(
     `${formName} 응답 현황`,
-    `${adminTypes(model)}<form class="run-filter" method="get" action="${prefix}"><label for="server-run">서버 실행 <small>한국 시간</small></label><div class="run-controls"><select id="server-run" name="runId">${options}</select><button class="button primary" type="submit">조회</button></div></form><nav class="admin-courses" aria-label="강의 선택">${courseNav}</nav><section aria-labelledby="results-title"><div class="results-heading"><div><h2 id="results-title">${esc(model.courseTitle)}</h2><p>${esc(selectedRun?.label)} · ${formName}</p></div></div>${intake}<div id="survey-result-content">${resultSummary(model)}${renderResults(model)}</div></section>`,
+    `${adminTypes(model)}<form class="run-filter" method="get" action="${prefix}"><label for="server-run">서버 실행 <small>한국 시간</small></label><div class="run-controls"><select id="server-run" name="runId">${options}</select><button class="button outline" type="submit">조회</button></div></form><nav class="admin-courses" aria-label="강의 선택">${courseNav}</nav><section aria-labelledby="results-title"><div class="results-heading"><div><h2 id="results-title">${esc(model.courseTitle)}</h2><p>${esc(selectedRun?.label)} · ${formName}</p></div></div>${intake}<div id="survey-result-content">${resultSummary(model)}${renderResults(model)}</div></section>`,
     true,
   );
 }

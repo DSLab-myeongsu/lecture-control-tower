@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { ShieldCheck } from "lucide-react";
 import { dashboardEvents } from "../../shared/dashboardEvents";
 import { dashboardReadSignal } from "../../shared/dashboardReadTimeout";
 import "./seminarAdmin.css";
@@ -205,15 +204,7 @@ export default function SeminarAdminPage() {
       aria-labelledby="seminar-admin-title"
     >
       <header className="lct-page-heading">
-        <div className="lct-page-title">
-          <span className="lct-page-icon">
-            <ShieldCheck size={23} aria-hidden="true" />
-          </span>
-          <div>
-            <h2 id="seminar-admin-title">설문·평가 관리</h2>
-            <p>서버 실행별 강의 전·후 설문 결과를 확인합니다.</p>
-          </div>
-        </div>
+        <h2 id="seminar-admin-title">설문·평가 관리</h2>
       </header>
       <iframe
         ref={iframeRef}

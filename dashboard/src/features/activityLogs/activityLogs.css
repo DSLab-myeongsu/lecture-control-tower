@@ -1,105 +1,59 @@
 .lct-activity-logs {
-  display: grid;
-  gap: 16px;
+  overflow: hidden;
   min-width: 0;
-}
-
-.lct-log-heading {
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.lct-log-caption {
-  display: block;
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--color-text-secondary);
-}
-
-.lct-log-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+  padding: 0;
 }
 
 /* 필터 툴바 */
 .lct-log-filters {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px 16px;
-  padding: 14px 16px;
-  background: linear-gradient(180deg, #f8fafd 0%, #f3f6fb 100%);
-  border: 1px solid #dde5f0;
-  border-radius: 12px;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
 }
 
 .lct-log-filter-fields {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: 12px;
   min-width: 0;
 }
 
 .lct-log-field {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
 .lct-log-field > span {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  color: #4b5d76;
-  padding-left: 2px;
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: 13px;
 }
 
 .lct-log-filters select,
 .lct-log-filters input {
-  height: 38px;
+  height: 36px;
   padding: 0 12px;
-  border: 1px solid #cfd9e6;
-  border-radius: 9px;
+  border: 1px solid var(--color-control);
   background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
 }
 
 .lct-log-filters select {
-  min-width: 180px;
-  padding-right: 28px;
+  min-width: 150px;
   cursor: pointer;
 }
 
 .lct-log-filters input.lct-log-seat-input {
-  width: 116px;
+  width: 150px;
   font-variant-numeric: tabular-nums;
 }
 
-.lct-log-filters select:hover,
-.lct-log-filters input:hover {
-  border-color: #9cb2cf;
-}
-
-.lct-log-filters select:focus,
-.lct-log-filters input:focus {
-  outline: none;
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
-}
-
 .lct-log-filters input[aria-invalid="true"] {
-  border-color: #dc2626;
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.1);
+  border-color: var(--state-error);
 }
 
 .lct-log-filter-actions {
@@ -110,14 +64,11 @@
 
 .lct-log-filter-error {
   width: 100%;
-  font-size: 12px;
-  font-weight: 600;
-  color: #b91c1c;
-  padding-left: 2px;
+  color: var(--state-error);
+  font-size: 13px;
 }
 
 /* 버튼 공통 */
-.lct-log-actions button,
 .lct-log-filter-actions button,
 .lct-log-pagination button,
 .lct-log-pagination select {
@@ -125,53 +76,69 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
+  min-height: 36px;
   padding: 0 14px;
-  border: 1px solid #cfd9e6;
-  border-radius: 9px;
+  border: 1px solid var(--color-control);
+  border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-text);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
+  font-weight: 500;
 }
 
-.lct-log-btn-primary {
-  background: var(--color-primary) !important;
-  border-color: var(--color-primary) !important;
-  color: #ffffff !important;
-  min-width: 82px;
+.lct-log-filter-actions .lct-log-btn-primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #fff;
 }
 
-.lct-log-btn-primary:hover:not(:disabled) {
-  background: var(--color-primary-hover) !important;
-  border-color: var(--color-primary-hover) !important;
+.lct-log-filter-actions .lct-log-btn-primary:hover:not(:disabled) {
+  background: var(--color-primary-hover);
 }
 
-.lct-log-actions button:hover:not(:disabled),
 .lct-log-btn-secondary:hover:not(:disabled),
 .lct-log-pagination button:hover:not(:disabled) {
-  background: #edf3fc;
-  border-color: #a9bee0;
+  background: var(--color-muted);
 }
 
-.lct-log-actions button:disabled,
-.lct-log-filter-actions button:disabled,
-.lct-log-pagination button:disabled {
-  opacity: 0.48;
-  cursor: default;
+/* 조회 결과 요약 */
+.lct-log-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 28px;
+  margin: 0;
+  padding: 11px 20px;
+  border-top: 1px solid var(--color-border);
+}
+
+.lct-log-summary > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.lct-log-summary dt {
+  color: var(--color-text-secondary);
+}
+
+.lct-log-summary dd {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.lct-log-summary p {
+  margin: 0 0 0 auto;
+  color: var(--color-text-secondary);
+  font-size: 13px;
 }
 
 /* 테이블 */
 .lct-log-table-wrapper {
   overflow-x: auto;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
+  border-top: 1px solid var(--color-border);
 }
 
 .lct-log-table {
@@ -179,35 +146,43 @@
   min-width: 720px;
   table-layout: fixed;
   border-collapse: collapse;
-  font-size: 13px;
   text-align: left;
 }
 
 .lct-log-table th:nth-child(1) {
-  width: 170px;
+  width: 176px;
 }
 
 .lct-log-table th:nth-child(2) {
-  width: 132px;
+  width: 172px;
 }
 
 .lct-log-table th:nth-child(3) {
-  width: 96px;
+  width: 132px;
 }
 
 .lct-log-table th,
 .lct-log-table td {
-  padding: 13px 12px;
+  height: 52px;
+  padding: 9px 6px;
   border-bottom: 1px solid var(--color-border);
-  vertical-align: top;
+}
+
+.lct-log-table :is(th, td):first-child {
+  padding-left: 20px;
+}
+
+.lct-log-table :is(th, td):last-child {
+  padding-right: 20px;
 }
 
 .lct-log-table th {
-  color: #40536c;
-  background: #edf2f8;
+  height: 38px;
+  color: var(--color-text-secondary);
+  background: var(--color-muted);
   white-space: nowrap;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .lct-log-table td:first-child {
@@ -215,154 +190,93 @@
   font-variant-numeric: tabular-nums;
 }
 
-.lct-log-table tbody tr:nth-child(even) {
-  background: #fafbfd;
-}
-
-.lct-log-table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.lct-log-table tbody tr:hover {
-  background: #eaf1fc;
-}
-
-/* 이벤트 유형 배지 */
-.lct-log-type {
-  display: inline-block;
-  border-radius: 6px;
-  padding: 4px 8px;
-  white-space: nowrap;
-  font-size: 11px;
-  font-weight: 650;
-  background: #f1f5f9;
-  color: #334155;
-}
-
-.lct-log-type.student_connected,
-.lct-log-type.help_completed {
-  background: #dcfce7;
-  color: #166534;
-}
-
-.lct-log-type.student_disconnected {
-  background: #f1f5f9;
-  color: #475569;
-}
-
-.lct-log-type.error_analysis {
-  background: #fee2e2;
-  color: #991b1b;
-}
-
-.lct-log-type.student_question {
-  background: #dbeafe;
-  color: #1d4ed8;
-}
-
-.lct-log-type.help_capture {
-  background: #fef3c7;
-  color: #92400e;
-}
-
-/* 상세 내용 시각화 */
+/* 상세 내용. 첨부 화면 버튼은 줄의 오른쪽 끝에 표시한다. */
 .lct-log-detail {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .lct-log-detail-stack {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+}
+
+.lct-log-detail-stack .floating-attachment {
+  margin: 0 0 0 auto;
+}
+
+.lct-log-detail-stack .floating-attachment > button {
+  min-height: 30px;
+  padding: 3px 10px;
+  font-size: 13px;
 }
 
 .lct-log-detail-text {
   white-space: pre-wrap;
-  line-height: 1.5;
-  color: var(--color-text);
 }
 
-.lct-log-muted-text {
-  font-size: 12px;
-  color: var(--color-text-secondary);
+.lct-log-error-type {
+  flex-basis: 100%;
+  font-weight: 600;
 }
 
 .lct-log-structured {
-  display: grid;
-  gap: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 320px;
+  gap: 0 20px;
+  min-width: 0;
   margin: 0;
-  width: 100%;
 }
 
 .lct-log-structured > div {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
+  display: flex;
+  align-items: baseline;
   gap: 8px;
-  align-items: start;
+  min-width: 0;
+}
+
+.lct-log-error-type + .lct-log-structured {
+  flex-direction: column;
 }
 
 .lct-log-structured dt {
-  font-size: 12px;
-  font-weight: 700;
-  color: #4b5d76;
-  line-height: 1.5;
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: 13px;
 }
 
 .lct-log-structured dd {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--color-text);
+  min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .lct-log-chip {
   display: inline-block;
-  border-radius: 5px;
-  padding: 2px 7px;
-  font-size: 11px;
-  font-weight: 700;
+  border-radius: 6px;
+  padding: 1px 8px;
+  background: var(--state-off-background);
+  color: var(--state-off);
+  font-size: 13px;
+  font-weight: 400;
 }
 
-.lct-log-chip.error {
-  background: #fee2e2;
-  color: #991b1b;
+.lct-log-error-type .lct-log-chip {
+  margin-left: 8px;
 }
 
 .lct-log-chip.warn {
-  background: #fef3c7;
-  color: #92400e;
-}
-
-.lct-log-chip.neutral {
-  background: #e2e8f0;
-  color: #334155;
+  background: var(--state-help-background);
+  color: var(--state-help);
 }
 
 .lct-log-edited-note {
-  font-size: 11px;
-  font-weight: 600;
-  color: #64748b;
-}
-
-.lct-log-level {
-  display: inline-block;
-  padding: 3px 7px;
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.lct-log-level.info {
-  background: #e0f2fe;
-  color: #075985;
-}
-
-.lct-log-level.warn {
-  background: #fef3c7;
-  color: #92400e;
+  color: var(--color-text-secondary);
+  font-size: 13px;
 }
 
 /* 빈 상태 / 에러 / 페이지네이션 */
@@ -374,13 +288,12 @@
 }
 
 .lct-log-error {
-  color: #b91c1c;
-  font-size: 13px;
+  margin: 0 20px 14px;
   padding: 10px 12px;
-  margin: 0;
-  border: 1px solid #fecaca;
-  border-radius: 8px;
-  background: #fff1f1;
+  border-radius: var(--radius-control);
+  background: var(--state-error-background);
+  color: var(--state-error);
+  font-size: 13px;
 }
 
 .lct-log-pagination {
@@ -388,8 +301,20 @@
   flex-wrap: wrap;
   justify-content: center;
   align-items: center;
-  gap: 12px;
-  padding-top: 4px;
+  gap: 10px;
+  padding: 12px 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lct-log-pagination :is(button, select) {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.lct-log-pagination label {
+  margin-left: 16px;
+  color: var(--color-text-secondary);
   font-size: 13px;
 }
 
@@ -413,10 +338,5 @@
   .lct-log-filter-actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
-  }
-
-  .lct-log-structured > div {
-    grid-template-columns: 1fr;
-    gap: 2px;
   }
 }

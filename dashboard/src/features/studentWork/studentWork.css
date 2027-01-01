@@ -544,7 +544,6 @@
 }
 .lct-work-card {
   border-radius: 11px;
-  box-shadow: var(--shadow-card);
 }
 .lct-work-card-heading {
   background: #f8fafc;

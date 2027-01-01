@@ -14,6 +14,7 @@ interface DashboardLayoutProps {
   professorCount: number;
   pendingQuestionCount: number;
   connectionStatus: ConnectionStatus;
+  headerNotice?: ReactNode;
   children?: ReactNode;
 }
 
@@ -25,6 +26,7 @@ export default function DashboardLayout({
   professorCount,
   pendingQuestionCount,
   connectionStatus,
+  headerNotice,
   children,
 }: DashboardLayoutProps) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -53,6 +55,7 @@ export default function DashboardLayout({
         activeMenu={activeMenu}
         connectionStatus={connectionStatus}
         isSidebarOpen={isSidebarOpen}
+        notice={headerNotice}
         onSidebarToggle={toggleSidebar}
         onHome={() => onMenuOpen("dashboard")}
       />
@@ -64,15 +67,21 @@ export default function DashboardLayout({
           pendingHelpCount={pendingHelpCount}
           professorCount={professorCount}
           pendingQuestionCount={pendingQuestionCount}
+          connectionStatus={connectionStatus}
         />
       )}
 
       <main
         ref={contentRef}
         className="dashboard-content"
-        onScroll={(event) =>
-          scrollPositions.current.set(scrollKey, event.currentTarget.scrollTop)
-        }
+        onScroll={({ currentTarget }) => {
+          scrollPositions.current.set(scrollKey, currentTarget.scrollTop);
+          // 내용을 내리면 상단에 고정된 호출 알림 아래에 선을 표시한다.
+          currentTarget.toggleAttribute(
+            "data-scrolled",
+            currentTarget.scrollTop > 0,
+          );
+        }}
       >
         {children}
       </main>

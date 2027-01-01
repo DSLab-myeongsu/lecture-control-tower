@@ -2,14 +2,9 @@ import {
   parseOnlineCode,
   seatNumberText,
 } from "../../../../shared/seat-number.mjs";
-import {
-  ClipboardList,
-  Download,
-  RefreshCw,
-  RotateCcw,
-  Search,
-} from "lucide-react";
+import { Download, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { formatDayClock } from "../../shared/formatTime";
 import { StudentAttachment } from "../../shared/components/StudentAttachment";
 import {
   dashboardReadSignal,
@@ -30,6 +25,15 @@ const EVENT_LABELS: Record<ActivityLogType, string> = {
   student_question: "수강생 질문",
   help_capture: "조교 호출 캡처",
   help_completed: "지원 완료",
+};
+
+const EVENT_TONES: Record<ActivityLogType, string> = {
+  student_connected: "cancelled",
+  student_disconnected: "cancelled",
+  error_analysis: "failed",
+  student_question: "in_progress",
+  help_capture: "pending",
+  help_completed: "completed",
 };
 
 const EMPTY_SUMMARY = {
@@ -79,18 +83,13 @@ function renderLogDetail(
     if (errorType || estimatedCause || solution) {
       return (
         <div className="lct-log-detail-stack">
-          {isAutoHelp && (
-            <span className="lct-log-chip neutral">조교 호출 자동 진단</span>
-          )}
+          <strong className="lct-log-error-type">
+            {errorType || "unknown"}
+            {isAutoHelp && (
+              <span className="lct-log-chip">조교 호출 자동 진단</span>
+            )}
+          </strong>
           <dl className="lct-log-structured">
-            <div>
-              <dt>오류 유형</dt>
-              <dd>
-                <span className="lct-log-chip error">
-                  {errorType || "unknown"}
-                </span>
-              </dd>
-            </div>
             <div>
               <dt>추정 오류 원인</dt>
               <dd>{estimatedCause || "원인 추정 불가"}</dd>
@@ -141,9 +140,7 @@ function renderLogDetail(
             {label?.errorType && (
               <div>
                 <dt>오류 유형</dt>
-                <dd>
-                  <span className="lct-log-chip warn">{label.errorType}</span>
-                </dd>
+                <dd>{label.errorType}</dd>
               </div>
             )}
             {label?.captureNote && (
@@ -154,9 +151,7 @@ function renderLogDetail(
             )}
           </dl>
         ) : (
-          <span className="lct-log-muted-text">
-            {log.detail || "조교 호출 캡처 이미지가 첨부되었습니다."}
-          </span>
+          <span>{log.detail || "조교 호출 캡처 이미지가 첨부되었습니다."}</span>
         )}
         {wasEdited && label?.labelUpdatedAt && (
           <span className="lct-log-edited-note">
@@ -194,13 +189,7 @@ function renderLogDetail(
             {record.errorRelated !== null && (
               <div>
                 <dt>오류 관련</dt>
-                <dd>
-                  <span
-                    className={`lct-log-chip ${record.errorRelated ? "warn" : "neutral"}`}
-                  >
-                    {record.errorRelated ? "예" : "아니오"}
-                  </span>
-                </dd>
+                <dd>{record.errorRelated ? "예" : "아니오"}</dd>
               </div>
             )}
             {record.reason && (
@@ -232,7 +221,7 @@ function renderLogDetail(
     <div className="lct-log-detail-stack">
       <div className="lct-log-detail-text">{log.detail || "—"}</div>
       {log.level === "warn" && (
-        <span className="lct-log-level warn">응답 시간 초과</span>
+        <span className="lct-log-chip warn">응답 시간 초과</span>
       )}
     </div>
   );
@@ -436,76 +425,38 @@ export default function ActivityLogsPage({
   return (
     <div className="lct-dashboard-page">
       <header className="lct-page-heading">
-        <div className="lct-page-title">
-          <span className="lct-page-icon">
-            <ClipboardList size={23} aria-hidden="true" />
-          </span>
-          <div>
-            <h2>로그 관리</h2>
-            <p>수강생의 활동 기록을 조회하고 필요한 기록을 파일로 저장해요.</p>
-          </div>
+        <h2>로그 관리</h2>
+        <div className="lct-actions">
+          <button
+            type="button"
+            onClick={() => setRefreshRevision((revision) => revision + 1)}
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            새로고침
+          </button>
+          <button
+            type="button"
+            onClick={exportLogs}
+            disabled={
+              exporting || !selectedRunId || connectionStatus !== "connected"
+            }
+          >
+            <Download size={15} aria-hidden="true" />
+            {exporting ? "내보내는 중" : "JSONL 내보내기"}
+          </button>
         </div>
       </header>
       {connectionStatus !== "connected" && (
-        <p role="status" className="lct-card">
+        <p role="status" className="lct-connection-notice">
           서버 연결 대기 중 · 표시된 로그는 최신 상태가 아닐 수 있습니다.
         </p>
       )}
       {runsError && connectionStatus === "connected" && (
-        <p role="status" className="lct-card">
+        <p role="status" className="lct-connection-notice">
           {runsError}
         </p>
       )}
-      <section className="lct-summary" aria-label="조회 결과 요약">
-        {(
-          [
-            ["전체 이벤트", summary.total],
-            ["연결", summary.connected],
-            ["연결 해제", summary.disconnected],
-            ["실습 오류 분석", summary.analysis],
-            ["수강생 질문", summary.questions],
-            ["호출 캡처", summary.helpCaptures ?? 0],
-            ["지원 완료", summary.helpCompleted ?? 0],
-          ] as const
-        ).map(([label, count]) => (
-          <article key={label} className="lct-card lct-stat">
-            <span>{label}</span>
-            <strong>
-              {result ? count : "—"}
-              <small>건</small>
-            </strong>
-          </article>
-        ))}
-      </section>
       <section className="lct-card lct-activity-logs">
-        <div className="lct-section-heading lct-log-heading">
-          <div>
-            <h3>활동 로그</h3>
-            <span className="lct-log-caption">
-              {isCurrentRun ? "현재 서버 실행 기준" : "이전 서버 실행 기준"} ·
-              조회 결과 {summary.total}건 · 최신순 · 발생 시각은 PC 현지 시간
-            </span>
-          </div>
-          <div className="lct-log-actions">
-            <button
-              type="button"
-              onClick={() => setRefreshRevision((revision) => revision + 1)}
-            >
-              <RefreshCw size={15} aria-hidden="true" />
-              새로고침
-            </button>
-            <button
-              type="button"
-              onClick={exportLogs}
-              disabled={
-                exporting || !selectedRunId || connectionStatus !== "connected"
-              }
-            >
-              <Download size={15} aria-hidden="true" />
-              {exporting ? "내보내는 중" : "JSONL 내보내기"}
-            </button>
-          </div>
-        </div>
         <form
           className="lct-log-filters"
           onSubmit={(event) => {
@@ -603,6 +554,28 @@ export default function ActivityLogsPage({
             {exportError}
           </p>
         )}
+        <dl className="lct-log-summary" aria-label="조회 결과 요약">
+          {(
+            [
+              ["전체 이벤트", summary.total],
+              ["연결", summary.connected],
+              ["연결 해제", summary.disconnected],
+              ["실습 오류 분석", summary.analysis],
+              ["수강생 질문", summary.questions],
+              ["호출 캡처", summary.helpCaptures ?? 0],
+              ["지원 완료", summary.helpCompleted ?? 0],
+            ] as const
+          ).map(([label, count]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{result ? count : "—"}</dd>
+            </div>
+          ))}
+          <p>
+            {isCurrentRun ? "현재 서버 실행 기준" : "이전 서버 실행 기준"} ·
+            최신순 · 발생 시각은 PC 현지 시간
+          </p>
+        </dl>
         <div className="lct-log-table-wrapper" aria-busy={loading}>
           <table className="lct-log-table">
             <thead>
@@ -616,9 +589,13 @@ export default function ActivityLogsPage({
             <tbody>
               {result?.items.map((log) => (
                 <tr key={log.id}>
-                  <td>{formatDateTime(log.occurredAt)}</td>
+                  <td title={formatDateTime(log.occurredAt)}>
+                    {formatDayClock(log.occurredAt)}
+                  </td>
                   <td>
-                    <span className={`lct-log-type ${log.type}`}>
+                    <span
+                      className={`lct-request-status ${EVENT_TONES[log.type]}`}
+                    >
                       {EVENT_LABELS[log.type]}
                     </span>
                   </td>

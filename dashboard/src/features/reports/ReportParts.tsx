@@ -1,37 +1,24 @@
 import { useRef, type ReactNode } from "react";
-import {
-  CircleAlert,
-  CircleCheck,
-  Inbox,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { CircleAlert, CircleCheck, X, type LucideIcon } from "lucide-react";
 import type { Notice } from "./reportsApi";
 
 // 리포트 한 쪽의 너비(px). A4 용지의 96dpi 기준이다.
 const PAPER_WIDTH = 794;
 
 export function PageHeading({
-  icon: Icon,
   title,
   description,
   children,
 }: {
-  icon: LucideIcon;
   title: string;
-  description: string;
+  description?: string;
   children?: ReactNode;
 }) {
   return (
     <header className="lct-page-heading">
-      <div className="lct-page-title">
-        <span className="lct-page-icon">
-          <Icon size={23} aria-hidden="true" />
-        </span>
-        <div>
-          <h2>{title}</h2>
-          <p>{description}</p>
-        </div>
+      <div>
+        <h2>{title}</h2>
+        {description && <p>{description}</p>}
       </div>
       {children}
     </header>
@@ -56,26 +43,20 @@ export function Stat({
   icon: LucideIcon;
 }) {
   return (
-    <article className={`lct-card lct-stat lct-help-stat ${tone}`}>
-      <span>{label}</span>
-      <i className="lct-help-stat-icon">
-        <Icon size={18} aria-hidden="true" />
-      </i>
-      <strong>
-        {count}
-        <small>{unit}</small>
-      </strong>
+    <article
+      className={`lct-card lct-stat ${tone} ${count > 0 ? "has-activity" : ""}`}
+    >
+      <div>
+        <span className="lct-stat-label">{label}</span>
+        <strong>
+          {count}
+          <small>{unit}</small>
+        </strong>
+      </div>
+      <span className="lct-stat-icon">
+        <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
+      </span>
     </article>
-  );
-}
-
-export function EmptyList({ title, text }: { title: string; text?: string }) {
-  return (
-    <div className="lct-empty-history">
-      <Inbox aria-hidden="true" />
-      <strong>{title}</strong>
-      {text && <span>{text}</span>}
-    </div>
   );
 }
 

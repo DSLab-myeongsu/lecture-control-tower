@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, Download, TriangleAlert, Upload } from "lucide-react";
+import { Download, TriangleAlert, Upload } from "lucide-react";
 import LectureDetail from "./LectureDetail";
 import { NoticeMessage, PageHeading, StatusLabel } from "./ReportParts";
 import { LECTURE_STATES } from "./lectureView";
@@ -61,11 +61,7 @@ export default function LectureMaterialsPage() {
 
   return (
     <div className="lct-dashboard-page lct-reports">
-      <PageHeading
-        icon={BookOpen}
-        title="강의 자료 관리"
-        description="강의 자료가 새로 나오거나 바뀌면 PDF를 넣습니다. 바뀐 부분만 초안을 만들고, 승인하면 리포트에 반영합니다."
-      />
+      <PageHeading title="강의 자료 관리" />
       <NoticeMessage notice={notice} onClose={() => setNotice(null)} />
       {error && (
         <p className="lct-connection-notice" role="status">
@@ -74,9 +70,12 @@ export default function LectureMaterialsPage() {
         </p>
       )}
       {data && (
-        <section className="lct-card lct-help-list">
-          <div className="lct-section-heading">
-            <h3>강의 ({data.length}개)</h3>
+        <section className="lct-card lct-report-table lectures">
+          <div className="lct-report-row heading">
+            <span>강의 ({data.length}개)</span>
+            <span>상태</span>
+            <span>만든 리포트</span>
+            <span>다시 만들 리포트</span>
           </div>
           {data.map((lecture) => (
             <LectureRecord
@@ -117,50 +116,40 @@ function LectureRecord({
   const { registered, job } = lecture;
   const openLabel = OPEN_LABELS[lecture.state];
   return (
-    <article className={`lct-help-record ${tone}`}>
-      <div className="lct-section-heading">
-        <div>
-          <h3>{lecture.title}</h3>
-          <p>
-            {registered
-              ? `${registered.pages}쪽`
-              : "강의 자료를 넣으면 이 강의의 리포트를 만들 수 있습니다."}
-          </p>
-        </div>
-        <StatusLabel tone={tone} text={text} />
-      </div>
-      {registered && (
-        <dl className="lct-help-details">
-          <div>
-            <dt>개념</dt>
-            <dd>{registered.concepts}개</dd>
-          </div>
-          <div>
-            <dt>실습</dt>
-            <dd>{registered.practices}개</dd>
-          </div>
-          <div>
-            <dt>만든 리포트</dt>
-            <dd>{lecture.reports}종</dd>
-          </div>
-          <div>
-            <dt>다시 만들 리포트</dt>
-            <dd>{lecture.outdated}종</dd>
-          </div>
-        </dl>
-      )}
-      {job?.error && (
-        <p className="lct-report-problem">
-          {job.name}: {job.error}
+    <article className="lct-report-row">
+      <div>
+        <h3>{lecture.title}</h3>
+        <p>
+          {registered
+            ? `${registered.pages}쪽 · 개념 ${registered.concepts}개 · 실습 ${registered.practices}개`
+            : "강의 자료를 넣으면 이 강의의 리포트를 만들 수 있습니다."}
         </p>
-      )}
+      </div>
+      <span>
+        <StatusLabel tone={tone} text={text} />
+      </span>
+      <span>{registered ? `${lecture.reports}종` : "—"}</span>
+      <span className={lecture.outdated ? "lct-report-outdated" : ""}>
+        {registered ? `${lecture.outdated}종` : "—"}
+      </span>
       <div className="lct-actions">
+        {registered && (
+          <a
+            className="lct-report-link"
+            href={reportUrl("/lecture/summary.pdf", { lecture: lecture.id })}
+          >
+            <Download size={16} aria-hidden="true" />
+            요약본 PDF 내려받기
+          </a>
+        )}
         {openLabel ? (
-          <button type="button" className="primary" onClick={onOpen}>
+          <button type="button" className="soft" onClick={onOpen}>
             {openLabel}
           </button>
         ) : (
-          <label className={`lct-report-upload ${sending ? "disabled" : ""}`}>
+          <label
+            className={`lct-report-upload ${registered ? "" : "soft"} ${sending ? "disabled" : ""}`}
+          >
             <Upload size={16} aria-hidden="true" />
             {sending
               ? "처리하는 중"
@@ -180,18 +169,10 @@ function LectureRecord({
             />
           </label>
         )}
-        {registered && (
-          <a
-            className="lct-report-link"
-            href={reportUrl("/lecture/summary.pdf", { lecture: lecture.id })}
-          >
-            <Download size={16} aria-hidden="true" />
-            요약본 PDF 내려받기
-          </a>
-        )}
         {lecture.state === "registered" && lecture.remake > 0 && (
           <button
             type="button"
+            className="soft"
             disabled={sending}
             onClick={() => {
               if (
@@ -206,6 +187,11 @@ function LectureRecord({
           </button>
         )}
       </div>
+      {job?.error && (
+        <p className="lct-report-problem">
+          {job.name}: {job.error}
+        </p>
+      )}
     </article>
   );
 }

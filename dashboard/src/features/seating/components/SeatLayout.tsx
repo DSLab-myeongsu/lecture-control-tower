@@ -30,6 +30,16 @@ const SEAT_WIDTH = 76,
   SEAT_GAP = 8,
   CANVAS_PADDING = 10,
   HEADER_SIZE = 36;
+// 좌석 상태 범례의 색상과 이름
+const SEAT_LEGEND = [
+  ["normal", "접속 중"],
+  ["help", "조교 호출"],
+  ["in_progress", "지원 중"],
+  ["error", "오류 발생"],
+  ["recovering", "재접속 대기"],
+  ["offline", "미접속"],
+  ["unknown", "확인 불가"],
+];
 interface SeatLayoutProps {
   layout: ReturnType<typeof useSeatLayout>;
   selectedMonitoringSeatId: string | null;
@@ -145,9 +155,6 @@ export default function SeatLayout({
     seats.map((seat) => [`${seat.row}-${seat.column}`, seat]),
   );
   const seatHelpStatuses = getSeatHelpStatuses(helpRequests, studentStatuses);
-  const connectedCount = seats.filter(
-    (seat) => studentStatuses[seat.id]?.isConnected,
-  ).length;
   const protectedCount = seats.filter((seat) =>
     isSeatProtected(studentStatuses[seat.id]),
   ).length;
@@ -190,6 +197,18 @@ export default function SeatLayout({
     Number.isFinite(firstOnlineColumn) &&
     currentLine.index > lastOnsiteColumn &&
     currentLine.index < firstOnlineColumn;
+  const canvasWidth =
+    ((gridWidth + headerSize) * zoom) / 100 + CANVAS_PADDING * 2;
+  // 좌석 수를 해당 좌석의 첫 열에 맞춘다. 열이 가까우면 오른쪽 끝에 표시한다.
+  const firstOnsiteColumn = Math.min(
+    Infinity,
+    ...seatLookupGroups.onsite.map((seat) => seat.column),
+  );
+  const isOnlineApart = firstOnlineColumn - firstOnsiteColumn > 3;
+  const columnOffset = (column: number) => {
+    const left = headerSize + (column - firstColumn) * (SEAT_WIDTH + SEAT_GAP);
+    return `${((CANVAS_PADDING + (left * zoom) / 100) / canvasWidth) * 100}%`;
+  };
   function chooseLine(axis: "row" | "column", index: number) {
     resetGesture();
     setLine({ axis, index });
@@ -205,18 +224,14 @@ export default function SeatLayout({
       className={`lct-layout-card lct-seat-area lct-seat-area-unified ${isEditing ? "lct-editor-active" : ""}`}
     >
       <div className="lct-seat-area-heading">
-        <div className="lct-seat-area-identity">
-          <div className="lct-seat-type-summary">
-            <span>
-              <Monitor size={16} /> 현장 {seats.length - onlineCount}석
+        <h3>좌석 배치도</h3>
+        <div className="lct-legend" aria-label="좌석 상태 범례">
+          {SEAT_LEGEND.map(([tone, label]) => (
+            <span key={tone}>
+              <i className={tone} aria-hidden="true" />
+              {label}
             </span>
-            <span className="lct-online-type">
-              <Globe size={16} /> 온라인 {onlineCount}석
-            </span>
-            <span className="lct-area-connected">
-              {statusKnown ? `${connectedCount}석 접속` : "접속 상태 확인 불가"}
-            </span>
-          </div>
+          ))}
         </div>
         <div className="lct-actions">
           {!isEditing && (
@@ -469,6 +484,26 @@ export default function SeatLayout({
             <span className="lct-room-orientation-line" />
             <span className="lct-screen">스크린</span>
             <span className="lct-room-orientation-line" />
+            <div className="lct-seat-counts" style={{ width: canvasWidth }}>
+              {seatLookupGroups.onsite.length > 0 && (
+                <span style={{ left: columnOffset(firstOnsiteColumn) }}>
+                  <Monitor size={16} aria-hidden="true" /> 현장{" "}
+                  <b>{seats.length - onlineCount}석</b>
+                </span>
+              )}
+              {onlineCount > 0 && (
+                <span
+                  style={
+                    isOnlineApart || !seatLookupGroups.onsite.length
+                      ? { left: columnOffset(firstOnlineColumn) }
+                      : { right: 0 }
+                  }
+                >
+                  <Globe size={16} aria-hidden="true" /> 온라인{" "}
+                  <b>{onlineCount}석</b>
+                </span>
+              )}
+            </div>
           </div>
           <div className="lct-room-scroll" ref={seatViewportRef}>
             {!isEditing && seats.length === 0 && (
@@ -477,8 +512,7 @@ export default function SeatLayout({
             <div
               className="lct-seat-canvas"
               style={{
-                width:
-                  ((gridWidth + headerSize) * zoom) / 100 + CANVAS_PADDING * 2,
+                width: canvasWidth,
                 padding: CANVAS_PADDING,
               }}
             >
